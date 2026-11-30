@@ -822,7 +822,7 @@ named.
 | `environment` | `'kis'`, `'kis-combined'` or `'local-paper'` | engine / `combined-context.cjs` / `context()` `:366` | always | M |
 | `market`, `currency`, `baseCurrency` | market and currency; combined: `MULTI` / `KRW` | engine; `combined-context.cjs` | always | M |
 | `executionEnabled`, `automaticExecutionEnabled` | whether orders, and automatic orders, are on (per market in `markets[]` when combined) | `live-engine.cjs` `context()` | KIS | M |
-| `marketSession` | open, status, session; combined: `open` and `'open'/'mixed'/'closed'` | engine; `combined-context.cjs` | KIS | M |
+| `marketSession` | open, status, session (`id`, `label`, `regular`, `endsAt`; regular session: `ordersTrackedUntil`, when the app stops tracking and revising orders today); combined: `open` and `'open'/'mixed'/'closed'` | engine; `combined-context.cjs` | KIS | M |
 | `markets[]` | per-market equity, cash, session, buying power, product risk, settlement notes | `combined-context.cjs` | combined | M |
 | `equity`, `cash`, `depositCash`, `pendingSaleProceeds`, `unsettledKRW`, `unsettledUncertainKRW`, `unsettledUSBuysKRW`, `buyingPower`, `fx` | money figures (Part 2 §3.13, §4). Combined `equity` is replaced by the valuation's low bound when both markets are in it (`:594-595`) | engine; `combined-context.cjs`; `valuation.cjs` | KIS | M |
 | `equityUncertainty`, `equityReliability` | how much equity may be understated and why; whether weights can be trusted | `:594-599` | KIS | M |

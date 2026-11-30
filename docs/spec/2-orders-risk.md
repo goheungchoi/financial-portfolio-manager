@@ -438,7 +438,8 @@ Runs every 3 seconds while the app runs, auto trading on or not, unless `orderTr
 - For each of today's open, regular-session app orders (not taken over, not paused, not cancelling):
   - its stop time passed or a cancel condition is met → cancel. A stop time from the app's session end (15:20 in Korea,
     `appEndAt`; the tracker stops there) up to, not including, the market's close (`closeAt`, both from market-sessions
-    via `Automation.sessionEnds`) is acted on in the last 90 seconds before the app's end; before 2026-12 such an order
+    via `Automation.sessionEnds`; the review sees the app's end as `marketSession.session.ordersTrackedUntil`) is acted
+    on in the last 90 seconds before the app's end; before 2026-12 such an order
     ran into the closing auction uncancelled (found in live use). A stop time at or after the close, or on a later day,
     is left to KIS's end of the day, as before. Such an order is therefore cancelled up to 90 seconds before the time it
     named, and an order first seen inside those 90 seconds is cancelled at first sight.
@@ -543,7 +544,8 @@ read is refused (`RISK_DATA_UNAVAILABLE`); a sale falls back to KIS's total.
 ### 3.13 What the AI is given — `context()` (`live-engine.cjs:79-92`)
 
 Per market: `environment:'kis'`, `executionEnabled`, `automaticExecutionEnabled`, `market`, `currency`,
-`marketSession` (open, status, the session and when it ends), `equity`, `cash` (settled cash where known),
+`marketSession` (open, status, the session and when it ends, `session.endsAt`; for the regular session also
+`session.ordersTrackedUntil`, when the app stops tracking and revising orders today, the tracker's `appEndAt`), `equity`, `cash` (settled cash where known),
 `depositCash`, `pendingSaleProceeds`, `positions` (quantity and total cost), `universe` and `quotes` (≤ 20), `orders`
 (open ones with status and last confirmation), `orderReconciliation` (when open-order statuses are unconfirmed),
 `risk` (the policy, with the baseline adjusted for deposits and withdrawals), and `productRisk` (leveraged-product

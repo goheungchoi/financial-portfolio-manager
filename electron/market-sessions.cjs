@@ -68,7 +68,9 @@ const rank=x=>x.regular?0:x.id.startsWith('nxt')?1:2;
 function tradableNow(market,now=Date.now(),opts={}){
   const tz=market==='KR'?'Asia/Seoul':'America/New_York';const today=localDay(now,tz);const all=[];for(let i=-1;i<=1;i++)all.push(...sessionsOn(market,addDays(today,i),opts));
   const live=all.filter(x=>x.tradable==='app'&&x.startAt<=now&&now<(x.regular?x.appEndAt:x.endAt-5*60000)).sort((a,b)=>rank(a)-rank(b));
-  const s=live[0];return s?{id:s.id,label:s.label,regular:s.regular,startAt:s.startAt,endAt:s.endAt,route:ROUTES[s.id],approval:Boolean(ROUTES[s.id]?.approval)}:null;
+  // appEndAt (the regular session only): when the app stops tracking and revising orders today (15:20 in Korea, 10 minutes
+  // before the U.S. close), the value the order tracker uses.
+  const s=live[0];return s?{id:s.id,label:s.label,regular:s.regular,startAt:s.startAt,endAt:s.endAt,...(s.regular?{appEndAt:s.appEndAt}:{}),route:ROUTES[s.id],approval:Boolean(ROUTES[s.id]?.approval)}:null;
 }
 // The dated session table, for the facts list and the settings screen.
 const sessionTable=()=>({KR:KR_SESSIONS.map(({regular,appEnd,...s})=>s),US:US_SESSIONS('2026-01-05').map(({regular,appEndMinutesBefore,early,startDay,...s})=>s),ended:ENDED_SESSIONS});

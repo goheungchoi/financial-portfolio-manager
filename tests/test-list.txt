@@ -302,3 +302,4 @@ tests/console-outcome.test.mjs
 tests/linked-stop-settle.test.cjs
 tests/stops-several.test.cjs
 tests/phone-read.test.cjs
+tests/orders-tracked-until.test.cjs
