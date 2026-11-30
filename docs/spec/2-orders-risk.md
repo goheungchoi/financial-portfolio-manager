@@ -1669,7 +1669,8 @@ Stage P1, the command core (`electron/phone-core.cjs` `PhoneCore`, no network; a
     the account value only with "Show amounts in snapshots" on (`config.phoneAmounts`; the combined value, else
     Korea's); the last review (`lastRun`) and the next (`nextReviewAt`, "not while stopped" when stopped); the armed
     orders and whether they are watched (running: watched; stopped: `auto-launch.cjs watchedWords` while kept working,
-    else "not watched until you start auto trading"); orders waiting for approval (status Ready) and with a lost KIS
+    else "not watched until you start auto trading"); orders waiting for approval (status Ready and still inside their approval time, as Home counts them; an
+    expired proposal stays Ready in the record but is not counted, found in live use) and with a lost KIS
     reply (Uncertain); provider waits (`providerWaitState`).
   - Stop calls `auto-launch.cjs stop(automation)` and Stop everything `automation.stopEverything()`, the desktop
     buttons' functions; the reply is their own sentence. As with the buttons: a Start in progress is cancelled (the

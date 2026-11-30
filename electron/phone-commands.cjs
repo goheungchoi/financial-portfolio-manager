@@ -39,7 +39,9 @@ function statusText(automation,{equity=()=>null}={}){if(!automation||typeof auto
     let w=null;try{w=a.watchingWhileStopped?.()?a.whileStoppedState():null;}catch{w=null;}
     if(w&&typeof w==='object'){try{const t=L.watchedWords(w);if(typeof t==='string'&&t)return t;}catch{}}return `${many} not watched until you start auto trading.`;});
   let orders=null;try{if(typeof a.live?.orders==='function')orders=[...(a.live?.orders?.()??[]),...(a.usLive?.orders?.()??[])].filter(o=>o&&typeof o==='object');}catch{orders=null;}
-  if(orders){known++;const n=orders.filter(o=>o.status==='Ready').length,u=orders.filter(o=>o.status==='Uncertain').length;
+  // Waiting for approval: a proposal still inside its approval time, as Home counts it (main.cjs attentionState). An expired
+  // one stays Ready in the record but can no longer be sent (found in live use: Status counted expired proposals as waiting for approval).
+  const nowMs=Date.now();if(orders){known++;const n=orders.filter(o=>o.status==='Ready'&&o.expiresAt>nowMs).length,u=orders.filter(o=>o.status==='Uncertain').length;
     if(n)line(()=>`${plural(n,'order waits','orders wait')} for your approval on the PC.`);
     if(u)line(()=>`${plural(u,'order has','orders have')} a lost KIS reply (/orders lists them).`);}
   let waits=[];try{waits=a.providerWaitState?.()??[];}catch{waits=[];}

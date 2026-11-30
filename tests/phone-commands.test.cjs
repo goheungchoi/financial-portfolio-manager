@@ -10,7 +10,7 @@ function fakeAutomation(over={}){const now=Date.parse('2026-11-26T01:00:00Z');re
   desk:{orders:()=>over.armed??[]},watchScope:()=>'kis:x',watchingWhileStopped:()=>over.watching??false,whileStoppedState:()=>over.whileStopped,providerWaitState:()=>over.waits??[]};}
 
 test('Status: running or stopped, the scope and account kind, the last and next review, armed orders and whether watched, approvals, lost replies, provider waits',()=>{
-  const t=C.statusText(fakeAutomation({running:true,armed:[{symbol:'990001'},{symbol:'990002'}],orders:[{status:'Ready'},{status:'Uncertain'},{status:'Filled'}],waits:[{name:'Anthropic',nextTry:'11:30'}]}));
+  const t=C.statusText(fakeAutomation({running:true,armed:[{symbol:'990001'},{symbol:'990002'}],orders:[{status:'Ready',expiresAt:Date.now()+60000},{status:'Uncertain'},{status:'Filled'}],waits:[{name:'Anthropic',nextTry:'11:30'}]}));
   assert.equal(t,['Auto trading: running · Korea (live account).','Last review: 09:30 KST. Next review: 10:30 KST.','2 armed orders are watched.','1 order waits for your approval on the PC.','1 order has a lost KIS reply (/orders lists them).','Anthropic: waiting, next try 11:30 KST.'].join('\n'));
   assert.match(C.statusText(fakeAutomation({armed:[{symbol:'990001'}]})),/Auto trading: stopped[\s\S]*Next review: not while stopped\.[\s\S]*1 armed order is not watched until you start auto trading\./);
   const w={sentByThemselves:1,proposedOnly:0,buys:0,covers:0,waiting:[],notStarted:[]};
@@ -177,4 +177,16 @@ test('follow-up D: each launch starts with no core; since P5, link and nottaken 
   r.svc.core.setPin('482913');const s=r.svc.core.pinState();r.svc.core.writePin({...s,wrong:5,locked:true});
   for(const cmd of ['nottaken']){await r.svc.handle({type:'interaction',ref:'c'.repeat(24),interaction:r.data(cmd,{options:cmd==='start'?[]:[{name:'order',value:'A1'}]})});assert.equal(r.sent.at(-1).text,require('../electron/phone-core.cjs').SENTENCES.locked,cmd+', PIN locked (P5: the core sentence)');}
   await r.svc.handle({type:'interaction',ref:'d'.repeat(24),interaction:r.data('status')});assert.match(r.sent.at(-1).text,/^Auto trading:/,'Status still works');
+});
+
+// Found in live use: Status counted expired proposals as waiting for approval.
+test('Status counts only proposals still inside their approval time, as Home does; expired ones give no line',()=>{
+  const now=Date.now();const ready=at=>({status:'Ready',expiresAt:at});
+  assert.match(C.statusText(fakeAutomation({orders:[ready(now+60000),ready(now-1),ready(now-86400000),ready(now-30*86400000)]})),/^1 order waits for your approval on the PC\.$/m);
+  assert.doesNotMatch(C.statusText(fakeAutomation({orders:[ready(now-1),ready(now-86400000),ready(now-30*86400000)]})),/wait/,'none unexpired: no line');
+  assert.doesNotMatch(C.statusText(fakeAutomation({orders:[{status:'Ready'}]})),/wait/,'no approval time: not counted, as Home');
+  const src=require('node:fs').readFileSync(require('node:path').join(__dirname,'../electron/main.cjs'),'utf8');assert.ok(src.includes("engine.orders().filter(o=>o.status==='Ready'&&o.expiresAt>now)"),'the same rule as Home');
+  const ui=require('node:fs').readFileSync(require('node:path').join(__dirname,'../src/LiveTrading.tsx'),'utf8');
+  assert.ok(ui.includes("const expired=order.status==='Ready'&&Number.isFinite(order.expiresAt)&&order.expiresAt!<=Date.now();"));
+  assert.ok(ui.includes("{order.status==='Ready'&&!expired&&<button className=\"primary\""),'no Approve button on an expired proposal');assert.ok(ui.includes("{expired?'Expired, not sent':order.status}"));
 });
