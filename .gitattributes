@@ -1,0 +1,10 @@
+# Line endings: LF in every checkout and export, so tests that read source text match on Windows too
+# (found 2026-12-01: a CRLF export failed tests/short-rules.test.cjs).
+* text=auto eol=lf
+# Text files git already detects as binary (control bytes in fixtures): kept byte for byte.
+tests/agent-desk.test.cjs -text
+tests/dry-run.test.cjs -text
+tests/overseas.test.cjs -text
+tests/portfolio-risk.test.cjs -text
+tests/runtime.test.cjs -text
+tests/fixtures/dart-preliminary-005930-20261008.html -text
