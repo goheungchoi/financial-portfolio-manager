@@ -1,3 +1,4 @@
+require('./helpers/start-clock.cjs')('2026-10-16T01:00:00Z');// fixed-date fixtures: runs as on the day it was written (2026-12-01)
 const test=require('node:test');const assert=require('node:assert/strict');const {DatabaseSync}=require('node:sqlite');
 const {Scoreboard,stances,closesFromCandles}=require('../electron/scoreboard.cjs');const {LearningMemory}=require('../electron/learning-memory.cjs');
 const DAY=86400000;const kst=(day,hour=10)=>Date.parse(`${day}T${String(hour).padStart(2,'0')}:00:00+09:00`);

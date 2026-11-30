@@ -1,6 +1,7 @@
 // Shorts on, stage 3 (the planner's (a), 2026-11-25): the app's cover stop and loan-end buy-back are conditional orders,
 // so with conditional orders off an app short is listed unprotected (Home, Short positions, the review's coverStop) and
 // the words say what the switches make them now; nothing the app may send changes. Made-up codes (99xxxx) and dates.
+require('./helpers/start-clock.cjs')('2026-11-25T01:00:00Z');// fixed-date fixtures: runs as on the day it was written (2026-12-01)
 const test=require('node:test');const assert=require('node:assert/strict');const {DatabaseSync}=require('node:sqlite');
 const fs=require('fs'),path=require('path');
 const WORDS="conditional orders are off, so it has no cover stop and no loan-end buy-back; turn them on in Engine settings or buy it back in KIS's own app";

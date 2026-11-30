@@ -1,5 +1,6 @@
 // Short selling B3d-2: the cover stop (armed at the short's fill, reduced and closed with its lot), unprotected shorts,
 // and the cover stop under orders-while-stopped. Fake engines; made-up codes, prices, quantities and dates.
+require('./helpers/start-clock.cjs')('2026-11-24T01:00:00Z');// fixed-date fixtures: runs as on the day it was written (2026-12-01)
 const test=require('node:test');const assert=require('node:assert/strict');const {DatabaseSync}=require('node:sqlite');
 const SS=require('../electron/short-stops.cjs');
 const LOT={symbol:'990010',quantity:5,loanDate:'2026-10-09',entryPrice:1000,source:'distribution'};

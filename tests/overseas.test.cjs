@@ -1,3 +1,4 @@
+require('./helpers/start-clock.cjs')('2026-10-16T01:00:00Z');// fixed-date fixtures (a 2026 tax year): runs as on the day it was written (2026-12-01)
 const test=require('node:test');const assert=require('node:assert/strict');const {DatabaseSync}=require('node:sqlite');require('./fixtures/order-book.cjs');
 const {OverseasClient,instrument,usSession}=require('../electron/kis-overseas.cjs');
 const {KisReadOnlyClient}=require('../electron/kis-client.cjs');const {LiveEngine}=require('../electron/live-engine.cjs');

@@ -14,9 +14,9 @@ async function decide(ctx,options){const reply={status:'completed',output:[{type
   const c=new AiClient('k'.repeat(20),async()=>({ok:true,status:200,text:async()=>JSON.stringify(reply),headers:new Map()}));return c.decide(ctx,options);}
 test('finding 1: the same unexplained re-entry is held back at every compression tier, validated against the full memory',async()=>{
   const tiers=[70000,4000,600].map(limit=>shape(context,{limit}));assert.ok(tiers.some(t=>t.steps.some(s=>s.section==='positionMemory'&&s.kind==='referenced')),'one tier makes position memory a reference');
-  for(const t of tiers){const r=await decide(t.context,{research:false,validation:{positionMemory:memory,quotes:context.quotes}});assert.equal(r.decision.action,'Hold');assert.equal(r.decision.withheld.kind,'reversal');}
+  for(const t of tiers){const r=await decide(t.context,{research:false,validation:{positionMemory:memory,quotes:context.quotes,now}});assert.equal(r.decision.action,'Hold');assert.equal(r.decision.withheld.kind,'reversal');}
   // Continuations and repair rounds carry the same snapshot.
-  const r=await decide(tiers[2].context,{research:true,continuation:[{role:'user',content:'x'}],validation:{positionMemory:memory,quotes:context.quotes}});assert.equal(r.decision.action,'Hold');
+  const r=await decide(tiers[2].context,{research:true,continuation:[{role:'user',content:'x'}],validation:{positionMemory:memory,quotes:context.quotes,now}});assert.equal(r.decision.action,'Hold');
 });
 test('finding 1: malformed validation state is an explicit failure, never "no earlier trade"',async()=>{
   const ref=shape(context,{limit:600}).context;assert.ok(!Array.isArray(ref.positionMemory));

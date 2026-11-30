@@ -2,6 +2,7 @@
 // it; no cover date names another lot, first or alternate; the app's own short is tied to its lot by either date and its
 // counterpart; turning short selling on while Claude trades is refused. Fake broker and fake transport; made-up codes
 // (99xxxx), prices, quantities and dates.
+require('./helpers/start-clock.cjs')('2026-11-25T01:00:00Z');// fixed-date fixtures: runs as on the day it was written (2026-12-01)
 const test=require('node:test');const assert=require('node:assert/strict');const {DatabaseSync}=require('node:sqlite');
 const {KisReadOnlyClient}=require('../electron/kis-client.cjs');const {Exposure}=require('../electron/exposure.cjs');const {LiveEngine}=require('../electron/live-engine.cjs');
 const LD=require('../electron/short-loan-date.cjs');const SS=require('../electron/short-stops.cjs');const R=require('../electron/short-rules.cjs');

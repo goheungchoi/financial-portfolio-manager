@@ -1,3 +1,4 @@
+require('./helpers/start-clock.cjs')('2026-10-19T01:00:00Z');// fixed-date fixtures: runs as on the day it was written (2026-12-01)
 const test=require('node:test');const assert=require('node:assert/strict');const {DatabaseSync}=require('node:sqlite');
 const n=require('../electron/narrative.cjs');const {EpisodeLibrary}=require('../electron/episodes.cjs');
 const days=(start,count)=>{const out=[];let t=Date.parse(start+'T00:00:00Z');while(out.length<count){const d=new Date(t);if(d.getUTCDay()%6)out.push(d.toISOString().slice(0,10));t+=86400000;}return out;};
