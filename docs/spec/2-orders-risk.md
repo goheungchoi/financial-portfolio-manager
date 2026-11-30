@@ -1291,7 +1291,9 @@ or the user dismisses it (`unprotected`, `agent-desk.cjs:194-205`).
 
 **Shares sold outside the app** (`closeStopsNotHeld`, at each Korean balance reading, monitoring or not). An armed Sell
 order on a Korean stock acts only on evidence, shown on two balance readings at least 3 minutes apart, with no app order
-to explain it (none open, none made in the last 10 minutes, no app sale filled since it was armed). The evidence is the
+to explain it (none open, none made in the last 10 minutes, no app sale filled since it was armed). A proposal counts as
+open only while inside its approval time, as Home counts it; an expired one stays Ready in the record but explains nothing
+(found in live use: it kept such a stop armed). The evidence is the
 stock's outside sales less its outside purchases (`outside-fills.cjs`), placed after the last reading that showed the
 higher count (`lastHeldAt` plus a minute for the difference between KIS's clock and this PC's; at least the order's arming),
 covering the fall from that count (`lastHeld`). Orders are judged per purpose, as `setOrder` covers: a stop loss and a take

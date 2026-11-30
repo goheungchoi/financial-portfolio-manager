@@ -2284,7 +2284,9 @@ class Automation {
     const ask=(o,held,words)=>{if(o.notice?.kind==='ask'&&o.notice.held===held)return;this.desk.update(o,{notice:{kind:'ask',held,words,at:now}});this.log(o.id,'System','Conditional order · check',words);changed.push(o.id);};
     // Judged per purpose, as setOrder covers: a stop loss and a take profit on the same shares are each judged against them.
     for(const group of [...new Set(eligible.map(o=>o.symbol+'|'+o.purpose))]){const [symbol]=group.split('|');const stops=eligible.filter(o=>o.symbol+'|'+o.purpose===group),held=balance.holdings.find(h=>h.symbol===symbol)?.quantity??0,need=stops.reduce((n,o)=>n+o.quantity,0);
-      const app=mine.some(r=>r.symbol===symbol&&(OPEN.includes(r.status)||now-(r.createdAt??0)<600000||r.side==='Sell'&&r.filled>0&&stops.some(o=>(r.createdAt??0)>=(o.createdAt??0))));
+      // An app order still open explains a change in the count; a proposal past its approval time does not (it stays Ready
+      // in the record but can no longer be sent: Home's rule, found in live use).
+      const app=mine.some(r=>r.symbol===symbol&&(OPEN.includes(r.status)&&!(r.status==='Ready'&&!(r.expiresAt>now))||now-(r.createdAt??0)<600000||r.side==='Sell'&&r.filled>0&&stops.some(o=>(r.createdAt??0)>=(o.createdAt??0))));
       // Covered (or the app's own orders explain it): the count held is the new baseline; a question about an older count goes.
       if(app||held>=need){for(const o of stops){const patch={};if(o.shortSince)patch.shortSince=null;if(held>=1&&o.lastHeld!==held){patch.lastHeld=held;patch.lastHeldAt=at;}if(o.notice?.kind==='ask')patch.notice=null;if(Object.keys(patch).length)this.desk.update(o,patch);}continue;}
       const ready=stops.filter(o=>{if(!Number.isFinite(o.shortSince)){this.desk.update(o,{shortSince:at});return false;}return at-o.shortSince>=180000;});if(ready.length<stops.length)continue;

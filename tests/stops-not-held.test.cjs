@@ -150,3 +150,14 @@ test('fifth review: fee reads take the newest rows first and skip rows the detec
   for(const [id,day] of [['1','2026-10-01'],['2','2026-10-02'],['3','2026-10-03'],['4','2026-10-12']])e.recordHistory({orders:[rowOf(id,day)]},day);e.recordHistory({orders:[rowOf('5','2026-10-12',{creditName:undefined})]},'2026-10-12');
   await e.refreshOutsideCharges(Date.now());assert.deepEqual(asked,['2026-10-12|4','2026-10-03|3','2026-10-02|2'],'today\'s first; the unnamed row is not read');
 });
+
+// Found in live use: an expired proposal stays Ready in the record; it counted as an open app order, so a
+// stop on shares sold outside the app stayed armed. It is open only while inside its approval time, as Home counts it.
+test('an app proposal on the stock keeps the stop only while it can still be approved; an expired one does not',()=>{
+  for(const [expiresAt,closes] of [[T('13:00'),false],[T('08:02'),true]]){
+    const {a,arm,find,setApp}=setup();const o=arm();const f=[trade('0000911','Sell',3,'09:30')];
+    setApp([{id:'p1',symbol:'123450',side:'Buy',status:'Ready',quantity:1,createdAt:T('08:00'),expiresAt}]);
+    a.closeStopsNotHeld(read('09:00',3),now,[]);const out=[];for(const [t,q] of [['09:50',0],['09:55',0],['09:59',0]])out.push(...a.closeStopsNotHeld(read(t,q),now,f));
+    assert.deepEqual(out,closes?[o.id]:[],closes?'expired: the stop is closed as not held':'still open for approval: the stop is kept');
+    assert.equal(find(o.id).status,closes?'cancelled':'armed');}
+});
