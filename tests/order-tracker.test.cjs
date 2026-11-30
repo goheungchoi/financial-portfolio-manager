@@ -1,9 +1,9 @@
 const test=require('node:test');const assert=require('node:assert/strict');const {DatabaseSync}=require('node:sqlite');
 // The tracker with a real LiveEngine over a fake KIS broker, a controllable order book and an open U.S. session.
-function setup({market='US',history={orders:[]},revise}={}){
+function setup({market='US',history={orders:[]},revise,cash=1e6}={}){
   const {Automation}=require('../electron/automation.cjs');const {PaperEngine}=require('../electron/paper-engine.cjs');const {LiveEngine}=require('../electron/live-engine.cjs');
   const db=new DatabaseSync(':memory:');const sent=[];const events=[];let n=0;
-  const snapshot={accountKey:market==='US'?'acct:US':'acct',environment:'mock',reportedTotal:1e6,cash:1e6,holdings:[]};
+  const snapshot={accountKey:market==='US'?'acct:US':'acct',environment:'mock',reportedTotal:cash,cash,holdings:[]};
   const engine=new LiveEngine(db,{request:async(op,data)=>{sent.push([op,data?.command??data]);if(op==='orders')return history;if(op==='revise-order'){if(revise)return revise(data.command);n++;return {brokerOrderId:'R'+n};}return {};}},()=>({status:'connected',snapshot}),{market});
   // Trading is on with today's limits saved, as when the app tracks its orders; a stopped engine refuses raising a buy
   // (tests/shared-funding.test.cjs), and a raise is checked against the saved limits (1.5.48 audit, A1).
@@ -95,4 +95,92 @@ test('your revision in KIS, as the mock account recorded it, stops the tracker a
   add({symbol:'NASD:AAPL',side:'Buy',limitPrice:171.25,brokerOrderId:'0000040100'});await engine.reconcile();const o=engine.orders()[0];
   assert.deepEqual([o.status,o.currentBrokerOrderId,o.currentPrice],['Accepted','0000040200',175],'open, under your number and price');assert.equal(o.handsOff.changes[0].kind,'revision');
   await a.trackOrders();assert.deepEqual(revisions(),[],'left to you');const view=a.openOrderView(o);assert.deepEqual([view.price,view.tracked,view.takenOverByUser],[175,false,true]);
+});
+// Found in live use: a Korean ETF buy inside its bound stayed below the ask all day, and its stop time near the close was
+// never acted on. Made-up values; with the six points of the item 5 review.
+const P=require('../electron/order-pricing.cjs');
+const kr=()=>{const s=setup({market:'KR',cash:1e8});s.book.bid=1051000;s.book.ask=1051075;return s;};
+const etfBuy=(s,extra={})=>s.add({side:'Buy',symbol:'990005',limitPrice:1051000,quantity:3,tracking:{bound:1051600},...extra});
+test('live case: an ask within the bound on a finer tick than the stock table is reached, at KIS\'s own price',async()=>{
+  assert.deepEqual(P.target({side:'Buy',book:{bid:1051000,ask:1051075},bound:1051600,market:'KR'}),{price:1051075,best:1051075,atBound:false});
+  assert.deepEqual(P.target({side:'Sell',book:{bid:1051025,ask:1051100},bound:1050600,market:'KR'}),{price:1051025,best:1051025,atBound:false},'a sale at the bid, not rounded below it');
+  // The U.S.: a quote in fractions of a cent is rounded to the cent, and the rounding never crosses the bound.
+  assert.equal(P.target({side:'Buy',book:{bid:200,ask:200.001},bound:null,market:'US'}).price,200.01);
+  assert.equal(P.target({side:'Buy',book:{bid:200,ask:200.004},bound:200.005,market:'US'}).price,200,'rounding up would pass the bound: held at it, rounded down');
+  // Beyond the bound: held at the bound, rounded so it is never crossed (a purchase's down, a sale's up).
+  const over=P.target({side:'Buy',book:{bid:1051500,ask:1051700},bound:1051600,market:'KR'});assert.equal(over.atBound,true);assert.ok(over.price<=1051600);
+  const under=P.target({side:'Sell',book:{bid:1050400,ask:1050500},bound:1050600,market:'KR'});assert.equal(under.atBound,true);assert.ok(under.price>=1050600);
+  // Through the tracker, with a real engine: a minute after it became unable to fill, at the ask; never "held at your bound".
+  const s=kr();etfBuy(s);const t0=Date.now();
+  await s.a.trackOrders(t0);assert.deepEqual(s.revisions(),[],'first sight: waits');
+  await s.a.trackOrders(t0+30000);assert.deepEqual(s.revisions(),[],'30 s: still waits');
+  await s.a.trackOrders(t0+61000);assert.deepEqual(s.revisions(),[1051075],'after 60 s: at the ask');
+  assert.ok(!s.events.some(e=>/held at your bound/.test(e.body)),'never "held at your bound" below the ask');
+});
+test('review 3: a flickering or creeping ask does not restart the wait; the move goes to the target of that moment, at most once a minute',async()=>{
+  const s=kr();etfBuy(s);const t0=Date.now();
+  for(let k=0;k<=20;k++){s.book.ask=k%2?1051080:1051075;await s.a.trackOrders(t0+k*3000);}
+  assert.deepEqual(s.revisions(),[1051075],'moved at 60 s to the ask of that moment, though the ask changed every tick');
+  s.book.ask=1051090;await s.a.trackOrders(t0+90000);assert.deepEqual(s.revisions(),[1051075],'30 s after a move: waits');
+  await s.a.trackOrders(t0+121000);assert.deepEqual(s.revisions(),[1051075,1051090],'a minute after the move: once more');
+  // A sale above the bid the same way; within the minute a 0.11% dip still waits (the first test).
+  const d=kr();d.add({side:'Sell',symbol:'990005',limitPrice:1051100,quantity:3});d.book.bid=1051050;d.book.ask=1051100;
+  await d.a.trackOrders(t0);await d.a.trackOrders(t0+61000);assert.deepEqual(d.revisions(),[1051050]);
+});
+test('review 2: a refused revision waits 60 seconds before the next try, counts toward the cap, and is said once; an unclear reply is not counted',async()=>{
+  const s=setup({market:'KR',revise:()=>{throw new Error('BROKER_REJECTED');}});s.add({side:'Buy',symbol:'990005',limitPrice:1000,quantity:3});s.book.bid=1100;s.book.ask=1110;
+  const t0=Date.now();for(let k=0;k<200;k++)await s.a.trackOrders(t0+k*3000);// 10 minutes at the tracker's 3-second pace
+  assert.equal(s.revisions().length,10,'one try a minute, not one a tick');assert.equal(s.engine.orders()[0].failedRevisions,10);
+  assert.equal(s.events.filter(e=>e.title==='Order not revised').length,1,'the reason said at the first failure only');
+  const many=n=>Array.from({length:n},(_,i)=>({at:i,from:'B'+i,to:'B'+(i+1),price:1000+i}));
+  const c=setup({market:'KR'});c.add({side:'Buy',symbol:'990005',limitPrice:1000,quantity:3,revisions:many(50),failedRevisions:10});c.book.bid=1100;c.book.ask=1110;
+  await c.a.trackOrders();assert.deepEqual(c.revisions(),[],'50 revisions and 10 refused tries: the cap');
+  assert.match(c.events.find(e=>e.title==='Order tracking stopped').body,/50 revisions and 10 refused tries today, the most the app does for one order/);
+  const u=setup({market:'KR',revise:()=>{throw new Error('ORDER_UNCERTAIN');}});u.add({side:'Buy',symbol:'990005',limitPrice:1000,quantity:3});u.book.bid=1100;u.book.ask=1110;
+  await u.a.trackOrders();assert.equal(u.engine.orders()[0].failedRevisions,undefined,'paused, not counted');
+});
+test('at most 60 revisions for one order: past them it stays at its price, said once; the stop time still cancels it; review 1: a short is still raised to its floor',async()=>{
+  assert.equal(P.MAX_REVISIONS_PER_ORDER,60,'one constant');
+  const many=Array.from({length:60},(_,i)=>({at:i,from:'B'+i,to:'B'+(i+1),price:274-i*0.01}));
+  const s=setup();s.add({revisions:many});s.book.bid=260;await s.a.trackOrders();await s.a.trackOrders();assert.deepEqual(s.revisions(),[],'not moved, however far the bid');
+  assert.equal(s.events.filter(e=>e.title==='Order tracking stopped').length,1,'said once');
+  assert.match(s.events.find(e=>e.title==='Order tracking stopped').body,/60 revisions today, the most the app does for one order; it stays at its price\. Its stop time and cancel conditions still apply\./);
+  const c=setup();c.add({revisions:[...many.slice(0,59),{at:99,from:'X',to:'Y',cancel:true}]});c.book.bid=260;await c.a.trackOrders();assert.deepEqual(c.revisions(),[260],'59 price revisions and a cancel: still tracked');
+  const t=setup();t.add({revisions:many,tracking:{cancelAfter:new Date(Date.now()-1000).toISOString()}});await t.a.trackOrders();assert.deepEqual(t.revisions(),['cancel']);
+  // The uptick floor raise of a short is a rule, not a chase: it passes the cap. Any other move of a capped short does not.
+  const k=setup({market:'KR'});k.add({side:'Sell',symbol:'990010',limitPrice:1000,quantity:1,credit:{kind:'short',type:'22'},revisions:many});k.book.bid=990;k.book.ask=995;
+  let last=1004;k.a.krShortSession=()=>'regular';k.a.marketQuotes=()=>[{symbol:'990010',price:last,retrievedAt:Date.now()}];const sent=[];k.engine.revise=async(id,{price})=>{sent.push(price);return {};};
+  await k.a.trackOrders();assert.deepEqual(sent,[1005],'raised to the floor past the cap');
+  k.engine.save({...k.engine.orders()[0],currentPrice:1005});last=900;await k.a.trackOrders();assert.deepEqual(sent,[1005],'no chase down past the cap');
+});
+test('N1: a refused move does not delay a short\'s uptick floor raise; a refused raise waits its own 60 seconds',async()=>{
+  const k=setup({market:'KR'});k.add({side:'Sell',symbol:'990010',limitPrice:1010,quantity:1,credit:{kind:'short',type:'22'}});k.book.bid=1000;k.book.ask=1001;
+  const t0=Date.now();let last=1004,at=t0+3000;k.a.krShortSession=()=>'regular';k.a.marketQuotes=()=>[{symbol:'990010',price:last,retrievedAt:at}];
+  const tries=[];let refuse=true;k.engine.revise=async(id,{price})=>{tries.push(price);if(refuse)throw new Error('BROKER_REJECTED');return {};};k.engine.reconcile=async()=>{};
+  await k.a.trackOrders(at);assert.deepEqual(tries,[1005],'a move down to the floor, refused');
+  last=1012;at=t0+12000;await k.a.trackOrders(at);assert.deepEqual(tries,[1005,1013],'the floor passed the price: raised at once, not at 63 s');
+  at=t0+15000;await k.a.trackOrders(at);assert.deepEqual(tries,[1005,1013],'the refused raise waits');
+  refuse=false;at=t0+73000;await k.a.trackOrders(at);assert.deepEqual(tries,[1005,1013,1013],'tried again 60 s after its own refusal');
+});
+test('review 4: the early cancel acts only for a stop time from the tracker\'s end up to the close; a refused cancel is tried every 15 seconds',async()=>{
+  const END=Date.parse('2026-11-25T06:20:00Z'),CLOSE=Date.parse('2026-11-25T06:30:00Z');// 15:20 and 15:30 KST, a Wednesday
+  const run=async(cancelAfter,at)=>{const s=kr();s.a.sessionEnds=()=>({appEndAt:END,closeAt:CLOSE});etfBuy(s,{tracking:{cancelAfter}});s.book.ask=1051000;await s.a.trackOrders(at);return s;};
+  assert.deepEqual((await run('2026-11-25T06:20:00.000Z',END-5*60000)).revisions(),[],'15:15: kept');
+  const at1519=await run('2026-11-25T06:20:00.000Z',END-60000);assert.deepEqual(at1519.revisions(),['cancel'],'15:19 with a 15:20 stop time: cancelled');
+  assert.ok(at1519.events.some(e=>e.title==='Order cancelled'&&/falls after the app stops tracking orders and before the close, so it is cancelled before then/.test(e.body)));
+  assert.deepEqual((await run('2026-11-25T06:25:00.000Z',END-60000)).revisions(),['cancel'],'15:25, before the close: cancelled');
+  assert.deepEqual((await run('2026-11-25T06:30:00.000Z',END-60000)).revisions(),[],'at the close: left to KIS\'s end of day');
+  assert.deepEqual((await run('2026-11-26T03:00:00.000Z',END-60000)).revisions(),[],'tomorrow: left alone');
+  const r=setup({market:'KR',revise:c=>{if(c.cancel)throw new Error('BROKER_REJECTED');return {};}});r.a.sessionEnds=()=>({appEndAt:END,closeAt:CLOSE});
+  r.add({side:'Buy',symbol:'990005',limitPrice:1000,quantity:3,tracking:{cancelAfter:'2026-11-25T06:20:00.000Z'}});r.book.bid=1000;r.book.ask=1000;
+  for(let k=0;k<30;k++)await r.a.trackOrders(END-90000+k*3000);assert.equal(r.sent.filter(x=>x[0]==='revise-order').length,6,'90 seconds: one try every 15 seconds');
+  // The ends are the market's own: 15:20 and 15:30 KST on a Korean trading day.
+  assert.deepEqual(setup({market:'KR'}).a.sessionEnds('KR',Date.parse('2026-11-25T05:00:00Z')),{appEndAt:END,closeAt:CLOSE});
+});
+test('review 5 and 6: a book of strings or half won is not usable; an order that ends leaves the stranded clock',async()=>{
+  const reply=(bid,ask)=>({status:'available',retrievedAt:Date.now(),data:{bid,ask}});
+  assert.equal(P.usableBook(reply(1000.5,1001),Date.now(),'KR'),null,'half a won');assert.equal(P.usableBook(reply('1000',1001),Date.now(),'KR'),null,'a string');
+  assert.equal(P.usableBook(reply(NaN,1001),Date.now(),'US'),null);assert.ok(P.usableBook(reply(200.005,200.01),Date.now(),'US'),'the U.S. takes fractions of a cent');
+  const s=kr();etfBuy(s);await s.a.trackOrders();assert.equal(s.a.strandedSince.has('o1'),true);
+  s.engine.save({...s.engine.orders()[0],status:'Filled',filled:3});await s.a.trackOrders();assert.equal(s.a.strandedSince.has('o1'),false,'filled: removed');
 });

@@ -436,9 +436,38 @@ Runs every 3 seconds while the app runs, auto trading on or not, unless `orderTr
 
 - Every 60 s while a market's session is open it reads and stores the day's KIS order history.
 - For each of today's open, regular-session app orders (not taken over, not paused, not cancelling):
-  - its stop time passed or a cancel condition is met → cancel;
+  - its stop time passed or a cancel condition is met → cancel. A stop time from the app's session end (15:20 in Korea,
+    `appEndAt`; the tracker stops there) up to, not including, the market's close (`closeAt`, both from market-sessions
+    via `Automation.sessionEnds`) is acted on in the last 90 seconds before the app's end; before 2026-12 such an order
+    ran into the closing auction uncancelled (found in live use). A stop time at or after the close, or on a later day,
+    is left to KIS's end of the day, as before. Such an order is therefore cancelled up to 90 seconds before the time it
+    named, and an order first seen inside those 90 seconds is cancelled at first sight.
+    A cancel KIS refuses is tried again 15 seconds later, not every tick; its reason is said at the first failure only;
   - otherwise read the order book; move the order to the best bid (sale) or ask (buy) when that is **0.2% or more**
-    from its price, never past the AI's bound (`order-pricing.cjs:6`, `:17-21`).
+    from its price, never past the AI's bound (`order-pricing.cjs:6`, `:17-21`). In Korea the best price is KIS's book
+    price, whole won on the instrument's own tick, used as it is; in the U.S. it is rounded to the cent (quotes can carry
+    fractions of a cent); no rounding passes the bound, and the best price is compared with the bound itself. Found in live use: a
+    Korean ETF's ask lay inside the bound on a finer tick than the stock tick table, and compared with the bound
+    rounded to that table it looked beyond it, so the order was "held at your bound" below the ask all day.
+    A book is usable only with finite numeric prices, and in Korea whole won (`usableBook`; a string or half-won price
+    is no book).
+  - an order that cannot fill where it is (a purchase below the ask, a sale above the bid) moves, 60 seconds after it
+    became so, to the target of that moment however small the step; a target that changes meanwhile does not restart the
+    minute (a flickering ask would otherwise hold it forever). After such a move the next is at least a minute later, so a
+    gap under 0.2% costs at most one revision a minute. The clock is kept per order in memory (`strandedSince`) and
+    dropped when the order is no longer tracked.
+  - a refused price revision is tried again no sooner than 60 seconds later (`reviseRetryAt`) and counts as a try
+    (`failedRevisions`); its reason is said at the first failure only, later refusals only read the order's status. Every
+    refusal counts, including those where nothing reached KIS (its request limit, an expired sign-in) and the app's own
+    holds (the daily loss check, a price that needs your approval, a session KIS will not revise in). An unclear reply
+    (`ORDER_UNCERTAIN`) pauses the order as before and is not counted; another order being sent (`KIS_ORDER_BUSY`) just
+    waits, not counted. A short's uptick floor raise does not wait on a refused move: it has its own 60 seconds after its
+    own refusal (`floorRetryAt`).
+  - at most 60 revisions for one order (`order-pricing.cjs MAX_REVISIONS_PER_ORDER`; price revisions plus refused tries;
+    cancels are not counted; orders are day orders, so a day): past them the order stays at its price, with one Activity
+    line ("Order tracking stopped … N revisions and M refused tries today, the most the app does for one order"); its
+    stop time and cancel conditions still act, and a short sale is still raised to the uptick floor (a rule, not a
+    chase); any other move of a capped short is not made.
 - Failures (`trackFailed`, `:1227-1234`): a logged note at most every 5 minutes; KIS refusing a change triggers a
   reconcile.
 

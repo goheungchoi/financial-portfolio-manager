@@ -279,6 +279,12 @@ class Automation {
     let next=base.next;for(const m of markets){const s=ms.marketStatus(m,now,opts(m));const start=[...s.sessions,...ms.sessionsOn(m,ms.localDay(now+86400000,s.timeZone),opts(m))].filter(x=>x.tradable==='app'&&x.startAt>now).sort((a,b)=>a.startAt-b.startAt)[0];if(start&&(!next||start.startAt<next.at))next={market:m,at:start.startAt};}
     const preOpen=next&&next.at-now<=mh.PRE_OPEN_MS?{market:next.market,at:next.at-mh.PRE_OPEN_MS,key:`${next.market}:${next.at}`}:null;return {...base,next,preOpen};}
   // Whether a session the app can trade is open in this market now (an extended session counts when you switched it on).
+  // The end of the app's own regular session today (appEndAt: 15:20 in Korea, 10 minutes before the U.S. close) and the
+  // market's close (closeAt), or null.
+  sessionEnds(market,now=Date.now()){try{const ms=require('./market-sessions.cjs');const environment=this.live?.getConnection?.()?.snapshot?.environment??'mock';
+    const closed=new Set([...(this.closedDays??[]),...(this.officialClosedDays?.()??[])]);const r=ms.marketStatus(market,now,{environment,enabled:this.sessionOptions(),...(market==='KR'?{closedDays:closed}:{})}).regular;
+    return Number.isFinite(r?.appEndAt)&&Number.isFinite(r?.endAt)?{appEndAt:r.appEndAt,closeAt:r.endAt}:null;}catch{return null;}}
+  appEndAt(market,now=Date.now()){return this.sessionEnds(market,now)?.appEndAt??null;}
   sessionOpen(market,now=Date.now()){const ms=require('./market-sessions.cjs');const environment=this.live?.getConnection?.()?.snapshot?.environment??'mock';
     const closed=new Set([...(this.closedDays??[]),...(this.officialClosedDays?.()??[])]);return Boolean(ms.tradableNow(market,now,{environment,enabled:this.sessionOptions(),...(market==='KR'?{closedDays:closed}:{})}));}
   noteSessions(context){const {krOpen,seoulDay}=require('./market-hours.cjs');const kr=context?.environment==='kis-combined'?context.markets?.find(m=>m.market==='KR')?.marketSession:this.config.scope==='kis'?context?.marketSession:null;
@@ -1606,11 +1612,11 @@ class Automation {
   // order-pricing MAX_BOOK_AGE_MS) is read again. An order with no book is listed in missed (one follow-up review).
   bookFeed(symbols,{id}){const P=require('./order-pricing.cjs'),reads=new Map(),missed=[];
     const read=k=>{const p=(async()=>{let why=null;for(let attempt=0;;attempt++){let reply=null;try{reply=await this.orderBook?.(symbols[k]);}catch(error){reply={status:'unavailable',reason:error.message};}
-      if(P.usableBook(reply))return {reply};if(!why)why=reply?.reason??(reply?.status==='available'?'stale or one-sided book':'no order book');
+      if(P.usableBook(reply,Date.now(),/:/.test(symbols[k]??'')?'US':'KR'))return {reply};if(!why)why=reply?.reason??(reply?.status==='available'?'stale or one-sided book':'no order book');
       if(attempt>=20)return {reply:null,why};await this.wait(3000);}})();reads.set(k,p);return p;};
     return {missed,ahead:k=>{if(k<symbols.length&&!reads.has(k))read(k);},
-      price:async(k,{symbol,side,bound=null,still=()=>true})=>{const market=/:/.test(symbol)?'US':'KR';let r=await (reads.get(k)??read(k)),book=r.reply?P.usableBook(r.reply):null;
-        if(r.reply&&!book){r=await read(k);book=r.reply?P.usableBook(r.reply):null;}
+      price:async(k,{symbol,side,bound=null,still=()=>true})=>{const market=/:/.test(symbol)?'US':'KR';let r=await (reads.get(k)??read(k)),book=r.reply?P.usableBook(r.reply,Date.now(),market):null;
+        if(r.reply&&!book){r=await read(k);book=r.reply?P.usableBook(r.reply,Date.now(),market):null;}
         if(!book||!still()){if(!book){missed.push(`${side} ${symbol} (no order book: ${r.why??'unusable'})`);this.log(id,'System','Order waits for the order book',`${side} ${symbol}: ${r.why??'unusable'}; no usable book within a minute.`);}return null;}
         const t=P.target({side,book,bound,market});this.log(id,'System','Order priced',`${side} ${symbol} at ${t.price}: ${side==='Sell'?'best bid':'best ask'} ${t.best}${t.atBound?`, held at your bound ${bound}`:''} (book read ${new Date(book.retrievedAt).toLocaleTimeString('en-GB',{timeZone:'Asia/Seoul'})} KST).`);return {...t,book};}};
   }
@@ -1701,7 +1707,7 @@ class Automation {
   async placementPrice({symbol,side,bound=null,id,still=()=>true,quiet=false}){const P=require('./order-pricing.cjs');const market=/:/.test(symbol)?'US':'KR';let why=null;
     // 21 reads 3 seconds apart: 0, 3, ... 60 seconds.
     for(let attempt=0;;attempt++){let reply=null;try{reply=await this.orderBook?.(symbol);}catch(error){reply={status:'unavailable',reason:error.message};}
-      const book=P.usableBook(reply);if(book){const t=P.target({side,book,bound,market});if(!quiet)this.log(id,'System','Order priced',`${side} ${symbol} at ${t.price}: ${side==='Sell'?'best bid':'best ask'} ${t.best}${t.atBound?`, held at your bound ${bound}`:''} (book read ${new Date(book.retrievedAt).toLocaleTimeString('en-GB',{timeZone:'Asia/Seoul'})} KST).`);return {...t,book};}
+      const book=P.usableBook(reply,Date.now(),market);if(book){const t=P.target({side,book,bound,market});if(!quiet)this.log(id,'System','Order priced',`${side} ${symbol} at ${t.price}: ${side==='Sell'?'best bid':'best ask'} ${t.best}${t.atBound?`, held at your bound ${bound}`:''} (book read ${new Date(book.retrievedAt).toLocaleTimeString('en-GB',{timeZone:'Asia/Seoul'})} KST).`);return {...t,book};}
       if(!why){why=reply?.reason??(reply?.status==='available'?'stale or one-sided book':'no order book');this.log(id,'System','Order waits for the order book',`${side} ${symbol}: ${why}. Trying again every 3 seconds for up to a minute.`);}
       if(attempt>=20||!still()){if(still())this.requestReview('Order not placed',`${side} ${symbol} could not be priced for a minute (${why}); decide again.`,symbol);return null;}
       await this.wait(3000);}}
@@ -1759,7 +1765,7 @@ class Automation {
         catch(error){const code=/^[A-Z_]{3,40}$/.test(error?.message??'')?error.message:'CANCEL_FAILED';const handed=Boolean(o.handsOff)||code==='FEATURE_UNAVAILABLE';engine.annotate?.(o.id,{buybackCancel:{attempts,nextAt:now+Math.min(15,2**(attempts-1))*60000,lastError:code,...(handed?{handedToYou:true}:{})}});
           if(handed&&o.handsOff&&code!=='FEATURE_UNAVAILABLE'){this.log(o.id,'System','Buy-back block · cancel it in KIS',`${o.side} ${remaining} ${o.symbol}: you changed this order in KIS and the app could not cancel it (${code}); cancel it in the KIS app. You sold ${o.symbol} outside the app; the app's own buys of it are blocked until ${b.blockedUntil}.`);continue;}
           if(attempts===1||attempts%4===0)this.log(o.id,'System','Buy-back block · cancel failed',`${o.side} ${remaining} ${o.symbol}: the cancel failed (${code})${code==='FEATURE_UNAVAILABLE'?'; this order (an extended-session order) cannot be cancelled by the app: cancel it in the KIS app':`; trying again in ${Math.min(15,2**(attempts-1))} minutes`}. You sold ${o.symbol} outside the app; the app's own buys of it are blocked until ${b.blockedUntil}.`);}}}}
-  async trackOrders(now=Date.now()){const P=require('./order-pricing.cjs');await this.syncHistories(now);
+  async trackOrders(now=Date.now()){const P=require('./order-pricing.cjs');await this.syncHistories(now);const active=new Set();
     for(const [market,engine] of [['KR',this.live],['US',this.usLive]]){if(!engine)continue;const open=this.sessionOpen(market,now);
       if(!open)continue;let orders;try{orders=engine.orders();}catch{continue;}
       for(const o of orders){
@@ -1767,22 +1773,51 @@ class Automation {
         if(engine.busy)break;const t=o.tracking??{},remaining=o.quantity-(o.filled??0);
         // A buy the buy-back block cancels is not chased (cancelBlockedBuys does the cancel).
         if(o.side==='Buy'&&o.buybackCancel){if(require('./buyback.cjs').check(engine,o.symbol,market))continue;engine.annotate?.(o.id,{buybackCancel:null});}
-        const stop=this.restrictionStop(t,now);
-        if(stop){try{await engine.revise(o.id,{cancel:true});this.log(o.id,'System','Order cancelled',`${o.side} ${remaining} ${o.symbol}: ${stop}.`);}catch(error){await this.trackFailed(engine,o,error);}continue;}
-        let reply=null;try{reply=await this.orderBook?.(o.symbol);}catch{}const book=P.usableBook(reply);if(!book){this.noteTrack(o,'no usable order book; it stays at its price');continue;}
+        active.add(o.id);
+        // A stop time from the app's session end (15:20 in Korea) up to, not including, that day's close would never be
+        // reached while orders are tracked (found in live use: an order whose stop time was near the close ran into the closing auction
+        // and ended unfilled, uncancelled): it is acted on in the last 90 seconds before the app's end. A stop time at or
+        // after the close is left to KIS's own end of the day, as before. A cancel KIS refuses is tried again 15 seconds
+        // later, not every tick.
+        let stop=this.restrictionStop(t,now);const ends=t.cancelAfter?this.sessionEnds(market,now):null,cancelAt=Date.parse(t.cancelAfter??'');
+        if(!stop&&ends&&cancelAt>=ends.appEndAt&&cancelAt<ends.closeAt&&now>=ends.appEndAt-90000)stop=`its stop time ${t.cancelAfter} falls after the app stops tracking orders and before the close, so it is cancelled before then`;
+        if(stop){if(now<(o.cancelRetryAt??0))continue;try{await engine.revise(o.id,{cancel:true});this.log(o.id,'System','Order cancelled',`${o.side} ${remaining} ${o.symbol}: ${stop}.`);}
+          catch(error){const first=!o.cancelRetryAt;engine.annotate?.(o.id,{cancelRetryAt:now+15000});if(first)await this.trackFailed(engine,o,error,{cancel:true});}continue;}
+        // A failed revision is tried again no sooner than 60 seconds later (review of item 5: refused revisions were
+        // retried every tick, 181 requests in 10 minutes). The cap (order-pricing.cjs MAX_REVISIONS_PER_ORDER) counts
+        // price revisions and failed tries; the stop time and cancel conditions above still act past it. A short's uptick
+        // floor raise does not wait on a refused move: it keeps its own 60 seconds after its own refusal (floorRetryAt).
+        const isShort=o.side==='Sell'&&o.credit?.kind==='short',waiting=now<(o.reviseRetryAt??0);if(waiting&&!isShort)continue;
+        const revised=(o.revisions??[]).filter(r=>r&&!r.cancel).length,failed=o.failedRevisions??0,capped=revised+failed>=P.MAX_REVISIONS_PER_ORDER;
+        const capLine=()=>{if(o.revisionCapAt)return;engine.annotate?.(o.id,{revisionCapAt:now});this.log(o.id,'System','Order tracking stopped',`${o.side} ${o.symbol}: ${revised} revisions${failed?` and ${failed} refused ${failed===1?'try':'tries'}`:''} today, the most the app does for one order; it stays at its price. Its stop time and cancel conditions still apply.`);};
+        if(capped&&!isShort){capLine();continue;}
+        let reply=null;try{reply=await this.orderBook?.(o.symbol);}catch{}const book=P.usableBook(reply,Date.now(),market);if(!book){this.noteTrack(o,'no usable order book; it stays at its price');continue;}
         const target=P.target({side:o.side,book,bound:t.bound??null,market}),current=o.currentPrice??o.limitPrice;
         // Short selling B3c: a short sale's every revised price is at or above the uptick floor read now (short-rules
         // reviseShort): raised when the floor passes it, never moved below it, not repriced on a stale trade or outside the
-        // regular session.
-        if(o.side==='Sell'&&o.credit?.kind==='short'){const q=(this.marketQuotes?.()??[]).find(x=>x?.symbol===o.symbol);const r=require('./short-rules.cjs').reviseShort({current,target:target.price,session:this.krShortSession(now),last:q?.price,lastAt:require('./armed-quotes.cjs').quoteTime(q),now});
-          if(r.price==null){if(r.why)this.noteTrack(o,r.why);continue;}if(r.why!=='raised to the uptick floor'&&!P.shouldRevise(current,r.price))continue;
-          try{await engine.revise(o.id,{price:r.price});this.log(o.id,'System','Order revised',`${o.side} ${remaining} ${o.symbol} (short sale): ${current} → ${r.price}${r.why?` (${r.why})`:''}.`);}catch(error){await this.trackFailed(engine,o,error);}continue;}
-        if(!P.shouldRevise(current,target.price)){if(target.atBound&&current===target.price)this.noteTrack(o,`held at your bound ${t.bound} (${o.side==='Sell'?'best bid':'best ask'} ${target.best})`);continue;}
-        try{await engine.revise(o.id,{price:target.price});this.log(o.id,'System','Order revised',`${o.side} ${remaining} ${o.symbol}: ${current} → ${target.price} (${o.side==='Sell'?'best bid':'best ask'} ${target.best}${target.atBound?`, held at your bound ${t.bound}`:''}).`);}
-        catch(error){await this.trackFailed(engine,o,error);}}}}
+        // regular session. The floor raise is a rule, not a chase: it passes the cap; any other move of a short does not.
+        if(isShort){const q=(this.marketQuotes?.()??[]).find(x=>x?.symbol===o.symbol);const r=require('./short-rules.cjs').reviseShort({current,target:target.price,session:this.krShortSession(now),last:q?.price,lastAt:require('./armed-quotes.cjs').quoteTime(q),now});
+          if(r.price==null){if(r.why)this.noteTrack(o,r.why);continue;}const raise=r.why==='raised to the uptick floor';if(raise?now<(o.floorRetryAt??0):waiting)continue;if(capped&&!raise){capLine();continue;}if(!raise&&!P.shouldRevise(current,r.price))continue;
+          try{await engine.revise(o.id,{price:r.price});this.log(o.id,'System','Order revised',`${o.side} ${remaining} ${o.symbol} (short sale): ${current} → ${r.price}${r.why?` (${r.why})`:''}.`);}catch(error){await this.trackFailed(engine,o,error,{now,retryKey:raise?'floorRetryAt':'reviseRetryAt'});}continue;}
+        // The 0.2% step keeps an order from chasing every tick. But a purchase below the ask, or a sale above the bid,
+        // cannot fill where it is: a minute after it became so it moves to the target of that moment, however small the
+        // step, at most once a minute, never past the bound (found in live use: a 0.007% gap on a high-priced ETF kept a buy
+        // below the ask all day; the review of item 5: a flickering ask must not restart the wait).
+        const stranded=o.side==='Sell'?current>target.best&&target.price<current:current<target.best&&target.price>current;
+        this.strandedSince??=new Map();if(!stranded)this.strandedSince.delete(o.id);else if(!this.strandedSince.has(o.id))this.strandedSince.set(o.id,now);
+        const waited=stranded&&now-this.strandedSince.get(o.id)>=60000;
+        if(!waited&&!P.shouldRevise(current,target.price)){if(target.atBound&&current===target.price)this.noteTrack(o,`held at your bound ${t.bound} (${o.side==='Sell'?'best bid':'best ask'} ${target.best})`);continue;}
+        try{await engine.revise(o.id,{price:target.price});if(stranded)this.strandedSince.set(o.id,now);this.log(o.id,'System','Order revised',`${o.side} ${remaining} ${o.symbol}: ${current} → ${target.price} (${o.side==='Sell'?'best bid':'best ask'} ${target.best}${target.atBound?`, held at your bound ${t.bound}`:''}).`);}
+        catch(error){await this.trackFailed(engine,o,error,{now});}}}
+    // An order no longer tracked (filled, cancelled, ended, another day) leaves the stranded clock (review of item 5).
+    if(this.strandedSince)for(const id of [...this.strandedSince.keys()])if(!active.has(id))this.strandedSince.delete(id);}
   // A refused revision usually means the order just filled or closed: its status is read now. An unclear reply pauses
   // the order until history shows what happened (electron/live-engine.cjs). Another order being sent just waits.
-  async trackFailed(engine,o,error){const code=/^[A-Z_]{3,40}$/.test(error?.message)?error.message:'REVISE_FAILED';if(code==='KIS_ORDER_BUSY')return;
+  // A failed price revision (not a cancel, not another order being sent, not an unclear reply, which pauses the order) is
+  // counted toward the cap and waits 60 seconds before the next try; its reason is said at the first failure only
+  // (review of item 5). A cancel's reason is said once by the caller's first failure.
+  async trackFailed(engine,o,error,{now=Date.now(),cancel=false,retryKey='reviseRetryAt'}={}){const code=/^[A-Z_]{3,40}$/.test(error?.message)?error.message:'REVISE_FAILED';if(code==='KIS_ORDER_BUSY')return;
+    if(!cancel&&code!=='ORDER_UNCERTAIN'){const failed=(o.failedRevisions??0)+1;engine.annotate?.(o.id,{failedRevisions:failed,[retryKey]:now+60000});if(failed>1){if(code==='BROKER_REJECTED')try{await engine.reconcile();}catch{}return;}}
     if(code==='DAILY_LOSS_RESTRICTED'){this.noteTrack(o,'the daily loss check cannot clear a higher price right now (unavailable, or today\'s opening value was not read); it stays at its price');return;}
     if(code==='APPROVAL_REQUIRED'){this.noteTrack(o,'a higher price now needs your approval under the product rules; it stays at its price');return;}
     // M-1.5a: KIS's request limit refused the change before it was sent: nothing changed at KIS; tried again later.
