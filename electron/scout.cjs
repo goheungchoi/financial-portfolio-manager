@@ -70,6 +70,8 @@ class ScoutStore {
   noteRequest(scope,day,now=Date.now()){this.db.prepare('INSERT INTO scout_requests VALUES(?,?,1,?) ON CONFLICT(scope,day) DO UPDATE SET count=count+1,lastAt=excluded.lastAt').run(scope,day,now);}
   save(scope,plan,meta={}){const record={id:randomUUID(),scope,timestamp:Date.now(),...meta,plan};this.db.prepare('INSERT INTO scout_plans VALUES(?,?,?,?)').run(record.id,scope,record.timestamp,JSON.stringify(record));this.db.prepare('DELETE FROM scout_plans WHERE scope=? AND id NOT IN (SELECT id FROM scout_plans WHERE scope=? ORDER BY timestamp DESC LIMIT 30)').run(scope,scope);return record;}
   latest(scope){const row=this.db.prepare('SELECT payload FROM scout_plans WHERE scope=? ORDER BY timestamp DESC LIMIT 1').get(scope);return row?JSON.parse(row.payload):null;}
+  // The scope's saved plans, newest first (phone control /scouts and /scout; the store keeps the last 30).
+  recent(scope,limit=30){return this.db.prepare('SELECT payload FROM scout_plans WHERE scope=? ORDER BY timestamp DESC LIMIT ?').all(scope,Math.max(1,Math.min(30,limit))).map(r=>{try{return JSON.parse(r.payload);}catch{return null;}}).filter(Boolean);}
   // The scout's own notes from earlier runs, newest first.
   retrospectives(scope,limit=3){return this.db.prepare('SELECT payload FROM scout_plans WHERE scope=? ORDER BY timestamp DESC LIMIT 15').all(scope).map(r=>JSON.parse(r.payload)).filter(r=>r.plan.retrospective).slice(0,limit).map(r=>({asOf:new Date(r.timestamp).toISOString(),note:r.plan.retrospective}));}
   lastSlot(scope){return this.db.prepare('SELECT slot FROM scout_slots WHERE scope=?').get(scope)?.slot??null;}

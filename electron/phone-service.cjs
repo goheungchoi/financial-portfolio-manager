@@ -69,7 +69,7 @@ class PhoneService{
       if(act.step==='summary'){const s=await this.executor.summary(act);if(s?.ok&&s.held){this.core.attach(act.nonce,s.held);this.send({ref,kind:'summary',text:String(s.text??''),nonce:act.nonce});line('Phone command · '+act.command,act.command==='start'?'Showed what Start would start.':'Showed the order to confirm.');}
         else{this.core.takePending?.(act.nonce);const t=String(s?.text??NOT_YET);this.send({ref,kind:'message',text:t});line('Phone command · '+act.command,t);}return;}
       // run() gives a sentence, or {text, changed}: changed only when the desktop function carried the command out.
-      const out=await this.executor.run(act);const text=String((out&&typeof out==='object'?out.text:out)??NOT_YET);this.send({ref,kind:'message',text});line('Phone command · '+act.command,act.command==='status'?'Status sent.':act.command==='orders'?'Lost orders listed.':text);
+      const out=await this.executor.run(act);const text=String((out&&typeof out==='object'?out.text:out)??NOT_YET);this.send({ref,kind:'message',text});line('Phone command · '+act.command,({status:'Status sent.',orders:'Lost orders listed.',decisions:'Decisions listed.',decision:'A decision sent.',scouts:'Scout runs listed.',scout:'A scout run sent.'})[act.command]??text);
       // The alert only for a command that did change the app's state, never after "Not stopped: …" (P3 follow-up C).
       const alert=ALERTS[act.command];if(alert&&out?.changed===true)try{this.notify(alert,act.command);}catch{}}
     catch{this.send({ref,kind:'message',text:'The app could not carry out this command.'});}}

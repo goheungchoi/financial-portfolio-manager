@@ -18,6 +18,8 @@ const PIN_FORM_FIRST=new Set();
 const NO_MENTIONS=Object.freeze({parse:[]});
 // The commands, for the one server only; usable by the server's administrators only (default_member_permissions "0").
 const s=(name,description,required=true)=>({type:3,name,description,required,max_length:64});
+// A whole number (Discord type 4) with its range; Discord's picker keeps it in range, and the app checks it again.
+const int=(name,description,max)=>({type:4,name,description,required:false,min_value:1,max_value:max});
 const COMMANDS=Object.freeze([
   {name:'status',description:'Auto trading status, armed orders and lost order replies'},
   {name:'stop',description:'Stop auto trading'},
@@ -25,7 +27,13 @@ const COMMANDS=Object.freeze([
   {name:'start',description:'Start auto trading (shows what would start; confirm with your PIN)'},
   {name:'orders',description:'Orders whose KIS reply was lost'},
   {name:'link',description:'Link a lost order reply to a KIS order number (PIN)',options:[s('order','The app order id'),s('number','The KIS order number')]},
-  {name:'nottaken',description:'Mark a lost order as never placed (PIN)',options:[s('order','The app order id')]}].map(c=>({...c,type:1,default_member_permissions:'0'})));
+  {name:'nottaken',description:'Mark a lost order as never placed (PIN)',options:[s('order','The app order id')]},
+  // Read-only (the user, 2026-12-01: "A command that shows any trading agent's decision.", "A command that shows any
+  // scout run result."; no PIN): the AI's stored words, shown whatever the amounts switch says.
+  {name:'decisions',description:'The last 10 trading decisions'},
+  {name:'decision',description:'One trading decision in full',options:[int('n','How many back: 1 is the latest',50)]},
+  {name:'scouts',description:'The last 5 scout runs'},
+  {name:'scout',description:'One scout run, or one of its stocks in full',options:[int('n','How many back: 1 is the latest',30),s('stock','A stock of that run, exactly as listed',false)]}].map(c=>({...c,type:1,default_member_permissions:'0'})));
 const commandsHash=()=>crypto.createHash('sha256').update(JSON.stringify(COMMANDS)).digest('hex').slice(0,16);
 // The five keys, checked; errors name the key, never the value.
 function readKeys(text){let v;try{v=JSON.parse(text);}catch{return {ok:false,problems:['the provider file is not valid JSON']};}
@@ -61,7 +69,7 @@ class PhoneWorker{
     const ref=crypto.randomBytes(12).toString('hex');const name=d.type===2&&typeof d.data?.name==='string'?d.data.name:null;
     const formFirst=(d.type===2&&PIN_FORM_FIRST.has(name))||d.type===3;this.refs.set(ref,{id:d.id,token:d.token,at:this.clock(),deferred:false,timer:null});
     const data={id:d.id,type:d.type,applicationId:d.application_id,serverId:d.guild_id,channelId:d.channel_id,userId,
-      ...(name?{command:name.slice(0,20)}:{}),...(Array.isArray(d.data?.options)?{options:d.data.options.slice(0,5).map(o=>({name:String(o?.name??'').slice(0,20),value:typeof o?.value==='string'?o.value.slice(0,64):null}))}:{}),
+      ...(name?{command:name.slice(0,20)}:{}),...(Array.isArray(d.data?.options)?{options:d.data.options.slice(0,5).map(o=>({name:String(o?.name??'').slice(0,20),value:typeof o?.value==='string'?o.value.slice(0,64):Number.isInteger(o?.value)?o.value:null}))}:{}),
       ...(typeof d.data?.custom_id==='string'?{customId:d.data.custom_id.slice(0,100)}:{}),...(d.type===5?{pin:pinOf(d.data?.components)}:{})};
     if(formFirst){const r=this.refs.get(ref);r.timer=this.st(()=>{if(!this.refs.has(ref)||this.refs.get(ref).answered)return;this.refs.get(ref).answered=true;
         void this.callback(ref,{type:4,data:{content:'The app did not answer in time. Try again.',flags:64,allowed_mentions:NO_MENTIONS}}).catch(e=>this.replyFailed(e)).finally(()=>this.refs.delete(ref));},MODAL_WAIT_MS);}

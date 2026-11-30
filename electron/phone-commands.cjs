@@ -162,6 +162,55 @@ const LOST_REFUSALS={BROKER_ORDER_MISMATCH:'KIS lists no order with that number 
   UNKNOWN_ORDER:'That order is not waiting on a lost KIS reply any more. Nothing was changed.',KIS_ORDER_BUSY:'An order is being processed. Try again after it completes.',
   KIS_NOT_CONNECTED:'Connect your KIS account first.',APPROVAL_REQUIRED:'The app could not confirm this. Nothing was changed.'};
 const lostRefusal=error=>{const code=typeof error?.message==='string'&&/^[A-Z_]{3,40}$/.test(error.message)?error.message:null;return LOST_REFUSALS[code]??`Not done${code?` (${code})`:''}. Check the order on the PC.`;};
+// ---- Read-only views of the AI's work (the user, 2026-12-01: "A command that shows any trading agent's decision." and
+// "A command that shows any scout run result."; no PIN). The texts are the AI's own stored words: they show quantities,
+// prices and its reasoning whatever "Show amounts in snapshots" says (told to the user, not objected). Reviews of the
+// connected account as the Journal lists them (automation.reviewHistory); scout plans of the watched scope as the Scout
+// panel reads them (scoutStore). A long text is cut at whole sentences with "…continued on the PC." (fitReply).
+const kstAt=t=>{if(!Number.isFinite(t))return 'time not known';const d=new Date(t);return `${d.toLocaleDateString('en-CA',{timeZone:'Asia/Seoul'}).slice(5)} ${d.toLocaleTimeString('en-GB',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',hour12:false})} KST`;};
+const sentences=text=>String(text??'').replace(/\s+/g,' ').trim().split(/(?<=[.!?])\s+(?=[A-Z0-9"'(₩$])/).filter(Boolean).map(s=>[s]);
+const CONTINUED=()=>'…continued on the PC.';
+// A stored field shown only when it is a string, spaces collapsed and cut to a sane length; an action only when it is one
+// of the app's own (review of item 2: an object printed "[object Object]").
+const str=(v,n)=>{if(typeof v!=='string')return null;const s=v.replace(/\s+/g,' ').trim();return s?s.slice(0,n):null;};
+const ACTIONS=new Set(['Buy','Sell','Hold']);const actionOf=d=>ACTIONS.has(d?.action)?d.action:'?';
+// A text cut to about max characters at whole sentences, then "…" (a first sentence longer than max is cut inside it).
+const upTo=(text,max)=>{const all=sentences(text).map(s=>s[0]);let out='';for(const s of all){const next=out?`${out} ${s}`:s;if(next.length>max)break;out=next;}
+  if(!out&&all.length)return all[0].slice(0,max-1)+'…';return out.length<all.join(' ').length?`${out} …`:out;};
+const pick=(list,n,max)=>{const i=n==null?1:n;if(!Number.isInteger(i)||i<1||i>max)return {text:`Choose a number from 1 to ${max}: 1 is the latest.`};const row=list[i-1];return row?{row}:{text:`There are only ${list.length} to choose from.`};};
+const reviewsOf=a=>{try{const r=a.reviewHistory?.(50);return Array.isArray(r)?r.filter(x=>x&&typeof x==='object'):[];}catch{return null;}};
+function decisionLine(r){const d=r.decision&&typeof r.decision==='object'?r.decision:{};const action=actionOf(d);const act=d.withheld?`${action} held back (${str(d.withheld.kind,30)??'held'})`:action;
+  const what=action==='Buy'||action==='Sell'?` ${str(d.symbol,24)??''}${Number.isFinite(d.quantity)?` × ${d.quantity}`:''}`:'';const more=Array.isArray(r.orders)&&r.orders.length?` (+${r.orders.length} more)`:'';
+  return `${kstAt(r.timestamp)} · ${str(r.trigger,40)??'review'} · ${act}${what}${more}`;}
+function decisionsText(a){const list=reviewsOf(a);if(list===null)return 'The decisions could not be read. Check the Journal on the PC.';if(!list.length)return 'No trading decisions yet.';
+  return fitReply(['The last decisions, newest first (/decision n for one in full):'],list.slice(0,10).map((r,i)=>[`${i+1}. ${decisionLine(r)}`]),[]);}
+function decisionText(a,n){const list=reviewsOf(a);if(list===null)return 'The decisions could not be read. Check the Journal on the PC.';if(!list.length)return 'No trading decisions yet.';
+  const p=pick(list,n,50);if(p.text)return p.text;const r=p.row,d=r.decision&&typeof r.decision==='object'?r.decision:{};const head=[decisionLine(r),`Model: ${str(r.model,60)??'not recorded'}.`];
+  // The price is the order's (the decision carries none): the review's order or proposal, from the engines' records.
+  const action=actionOf(d),symbol=str(d.symbol,24)??'';
+  if(action==='Buy'||action==='Sell'){let ord=null;try{ord=[a.live,a.usLive].flatMap(e=>{try{return e?.orders?.()??[];}catch{return [];}}).find(o=>o&&(o.id===r.orderId||o.id===r.proposalId))??null;}catch{ord=null;}
+    const at=Number.isFinite(ord?.limitPrice)?` at ${/:/.test(symbol)?'$'+ord.limitPrice:won(ord.limitPrice)}`:'';head.push(`${action} ${Number.isFinite(d.quantity)?d.quantity:'?'} ${symbol}${at}.`);}
+  const status=str(r.orderOutcome?.status,40),reason=str(r.orderOutcome?.reason,200),note=str(r.executionNote,300),held=str(d.withheld?.reason,300);
+  if(status)head.push(`Order: ${status.toLowerCase()}${reason?` (${reason})`:''}.`);else if(note)head.push(note);
+  if(held)head.push(`Held back: ${held}`);
+  return fitReply(head,sentences(typeof d.explanation==='string'?d.explanation:''),[],CONTINUED);}
+const plansOf=a=>{try{const r=a.scoutStore?.recent?.(a.watchScope(),30);return Array.isArray(r)?r:[];}catch{return null;}};
+const planLine=p=>`${kstAt(p.timestamp)} · ${str(p.plan?.focus,80)??'no focus'} · ${plural(Array.isArray(p.plan?.targets)?p.plan.targets.length:0,'target','targets')}`;
+function scoutsText(a){const list=plansOf(a);if(list===null)return 'The scout runs could not be read. Check the Scout panel on the PC.';if(!list.length)return 'No scout runs yet.';
+  return fitReply(['The last scout runs, newest first (/scout n for one in full):'],list.slice(0,5).map((p,i)=>[`${i+1}. ${planLine(p)}`]),[]);}
+function scoutText(a,n,stock){const list=plansOf(a);if(list===null)return 'The scout runs could not be read. Check the Scout panel on the PC.';if(!list.length)return 'No scout runs yet.';
+  const p=pick(list,n,30);if(p.text)return p.text;const plan=p.row.plan??{},targets=Array.isArray(plan.targets)?plan.targets.filter(t=>t&&typeof t==='object'):[];
+  if(stock!=null){const t=targets.find(x=>typeof x.symbol==='string'&&x.symbol.toUpperCase()===String(stock).toUpperCase());if(!t)return 'That run has no target with that stock code. /scout n lists its targets.';
+    // The thesis at most about 1,000 characters, so the risks keep room; the risks then fill what is left, at whole
+    // sentences (review of item 2).
+    const thesis=typeof t.thesis==='string'?upTo(t.thesis,1000):'';const risks=sentences(typeof t.risks==='string'?t.risks:'');if(risks.length)risks[0]=[`Risks: ${risks[0][0]}`];
+    return fitReply([targetLine(t)+(Number.isFinite(t.targetWeightPct)?` · weight ${t.targetWeightPct}%`:''),`From the run of ${kstAt(p.row.timestamp)}.`,...(thesis?[thesis]:[])],risks,[],CONTINUED);}
+  // The summary at most about 600 characters, then every target line that fits (the targets are the point of the
+  // command; review of item 2), then "and N more; see the PC." for any left.
+  const summary=typeof plan.summary==='string'?upTo(plan.summary,600):'';
+  const head=[planLine(p.row),...(Number.isFinite(plan.cashTargetPct)?[`Cash target: ${plan.cashTargetPct}%.`]:[]),...(summary?[summary]:[])];
+  return fitReply(head,targets.map(t=>[targetLine(t)]),['/scout n stock for one target in full.']);}
+const targetLine=t=>`${str(t.role,20)??'target'} · ${str(t.symbol,24)??'?'} ${str(t.name,60)??''}`.trim();
 function createExecutor({automation,equity=()=>null,launch=L}){
   const handling=new Set();// orders a /link or /nottaken is working on now: a second one waits its turn by refusing
   return {
@@ -175,6 +224,10 @@ function createExecutor({automation,equity=()=>null,launch=L}){
     async run(act){
       if(act.command==='status')return statusText(automation,{equity});
       if(act.command==='orders'){try{return lostOrdersText(automation);}catch{return 'The orders could not be read. Try again, or check on the PC.';}}
+      // Read-only: nothing changes, no alert.
+      try{if(act.command==='decisions')return decisionsText(automation);if(act.command==='decision')return decisionText(automation,act.options?.n);
+        if(act.command==='scouts')return scoutsText(automation);if(act.command==='scout')return scoutText(automation,act.options?.n,act.options?.stock);}
+      catch{return 'That could not be read. Check on the PC.';}
       // /link and /nottaken: the desktop's handlers, line by line (main.cjs live:link and live:not-taken, and us:link and
       // us:not-taken): the engine's linkUncertain, or automation.markNotTaken, with the desktop's confirmation phrase; on
       // Korea liveAction then refreshes the watch record (the U.S. twins do not). Only an order still Uncertain (the
@@ -207,4 +260,4 @@ function createExecutor({automation,equity=()=>null,launch=L}){
       if(act.command==='stop'){try{return {text:String(launch.stop(automation)),changed:true};}catch(error){return {text:`Not stopped: ${error?.text??error?.message??'error'}.`,changed:false};}}
       if(act.command==='stopall'){try{return {text:String(automation.stopEverything()),changed:true};}catch(error){return {text:`Not stopped: ${error?.text??error?.message??'error'}.`,changed:false};}}
       return NOT_YET;}};}
-module.exports={createExecutor,statusText,startSummary,phoneFingerprint,lostOrdersText,resolveLost,notTakenEvidence,notTakenDone,shortId,LOST_REFUSALS,NOT_YET,START_CONFIRM,MODEL_NAMES,CHANGED};
+module.exports={decisionsText,decisionText,scoutsText,scoutText,createExecutor,statusText,startSummary,phoneFingerprint,lostOrdersText,resolveLost,notTakenEvidence,notTakenDone,shortId,LOST_REFUSALS,NOT_YET,START_CONFIRM,MODEL_NAMES,CHANGED};

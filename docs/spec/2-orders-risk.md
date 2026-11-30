@@ -1792,3 +1792,21 @@ Stage P1, the command core (`electron/phone-core.cjs` `PhoneCore`, no network; a
     clock may be wrong (the core's clock flag). Tone 'action' for those the user must act on; Home shows one line
     ("Phone control: " and the sentence) only then.
   - The setup guide behind More (`PHONE_GUIDE`, ten steps, checked against Discord's documentation on 2026-11-26).
+- Read-only views of the AI's work (after 1.6.1; the user, 2026-12-01: "A command that shows any trading agent's
+  decision." and "A command that shows any scout run result."; no PIN). The allowed user only, ephemeral, nothing
+  changes, no alert, built to fit (`fitReply`); Activity says only which view was sent, never the AI's text.
+  - `/decisions`: the connected account's last 10 reviews, newest first (`automation.reviewHistory`, as the Journal):
+    time (KST), trigger, action (held back and why, when the app held it), stock, quantity, "+N more" for further orders.
+  - `/decision [n]` (1–50, default 1 = the latest): one review: the line above, the model, the order with its price from
+    the engine's record of the review's order or proposal, the order's outcome or the execution note, why it was held
+    back, then the explanation as stored, cut at whole sentences with "…continued on the PC.".
+  - `/scouts`: the watched scope's last 5 scout plans (`scoutStore.recent`, as the Scout panel): time, focus, targets.
+  - `/scout [n] [stock]` (1–30): one plan: time, focus, cash target, the summary (at most about 600 characters, whole
+    sentences, then "…"), then one line per target (role, stock, name) as many as fit, then "and N more; see the PC.";
+    with `stock` (a target's code exactly, case aside), that target in full: role, weight, the thesis (at most about
+    1,000 characters, whole sentences), then the risks in what is left, cut at whole sentences.
+  - A stored field is shown only when it is text (cut to a sane length), and an action only when it is the app's own
+    (Buy, Sell, Hold), else "?"; anything else is left out, never printed as an object.
+  - A number out of range: "Choose a number from 1 to 50: 1 is the latest." (30 for /scout); past the list: "There are
+    only N to choose from."; a stock not in the run is said. These replies show quantities, prices and the AI's own
+    reasoning whatever "Show amounts in snapshots" says (told to the user; also in the confirmation's More).

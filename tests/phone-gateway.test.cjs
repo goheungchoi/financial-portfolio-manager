@@ -72,9 +72,9 @@ function worker({state=null}={}){const posted=[],api=[],t=timers();let dispatch,
   return {w,posted,api,t,dispatch:d=>dispatch('INTERACTION_CREATE',d),ready:()=>onState({state:'ready'}),get state(){return state;}};}
 const ix=(extra={})=>({id:'1400000000000000000',token:ITOKEN,type:2,application_id:allow.application,guild_id:allow.server,channel_id:allow.channel,member:{user:{id:allow.user}},data:{name:'status'},...extra});
 
-test('the worker registers the seven commands for the one server once, admins only; again only when they change',async()=>{
+test('the worker registers the eleven commands for the one server once, admins only; again only when they change',async()=>{
   const k=worker();k.ready();await tick();assert.equal(k.api[0].method,'PUT');assert.equal(k.api[0].path,`/applications/${allow.application}/guilds/${allow.server}/commands`);
-  assert.deepEqual(k.api[0].body.map(c=>c.name),['status','stop','stopall','start','orders','link','nottaken']);assert.ok(k.api[0].body.every(c=>c.default_member_permissions==='0'&&c.type===1));
+  assert.deepEqual(k.api[0].body.map(c=>c.name),['status','stop','stopall','start','orders','link','nottaken','decisions','decision','scouts','scout']);assert.ok(k.api[0].body.every(c=>c.default_member_permissions==='0'&&c.type===1));
   k.ready();await tick();assert.equal(k.api.length,1,'unchanged: not registered again');
 });
 

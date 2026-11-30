@@ -7,7 +7,7 @@
 // returned object, record, log line or error. The commands themselves are wired in later stages to the desktop's own
 // functions.
 const crypto=require('node:crypto');
-const COMMANDS=Object.freeze(['status','stop','stopall','start','orders','link','nottaken']);
+const COMMANDS=Object.freeze(['status','stop','stopall','start','orders','link','nottaken','decisions','decision','scouts','scout']);
 const PIN_COMMANDS=new Set(['start','link','nottaken']);
 const MAX_AGE_MS=60000,PENDING_MS=120000,PENDING_MAX=20,RECORD_KEEP=1000,LOCK_AFTER=5,CLOCK_WARN_AFTER=3,PER_MINUTE=10,SEEN_KEEP_MS=3600000;
 // scrypt cost: N 2^15, r 8, p 1 (about 32 MB and some tens of milliseconds per check on a desktop); 64-byte key.
@@ -100,6 +100,10 @@ class PhoneCore{
   optionsOf(command,raw){const o=Array.isArray(raw)?Object.fromEntries(raw.filter(v=>v&&typeof v.name==='string').map(v=>[v.name,v.value])):{};
     if(command==='link'){const order=str(o.order,64),number=str(o.number,32);return order&&/^[A-Za-z0-9-]{1,64}$/.test(order)&&number&&/^[A-Za-z0-9-]{1,32}$/.test(number)?{order,number}:null;}
     if(command==='nottaken'){const order=str(o.order,64);return order&&/^[A-Za-z0-9-]{1,64}$/.test(order)?{order}:null;}
+    // decision and scout: n is passed on as a whole number or not at all (the executor answers a number out of range in
+    // words); a stock is a listed code's characters only.
+    if(command==='decision'||command==='scout'){const out={};if(o.n!=null){if(!Number.isInteger(o.n)&&!(typeof o.n==='string'&&/^\d{1,4}$/.test(o.n)))return null;out.n=Number(o.n);}
+      if(command==='scout'&&o.stock!=null){const st=str(o.stock,24);if(!st||!/^[A-Za-z0-9:.-]{1,24}$/.test(st))return null;out.stock=st;}return out;}
     return {};}
   // Held commands: expired ones dropped on every hold; at most PENDING_MAX (the oldest goes).
   hold(command,options){const now=this.clock();for(const [k,p] of this.pending)if(now-p.at>PENDING_MS)this.pending.delete(k);
