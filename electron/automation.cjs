@@ -707,6 +707,9 @@ class Automation {
   // stop held only by its own purchase says so.
   holdReason(order,engine,market){const why0=this.oneOpenWait(engine,market);if(!why0)return null;let rows=[];try{rows=(engine.orders?.()??[]).filter(o=>typeof o.symbol==='string'&&(/:/.test(o.symbol)?'US':'KR')===market);}catch{rows=[];}
     const open=rows.filter(o=>['Submitting','Uncertain','Accepted','Partially filled','Cancellation uncertain'].includes(o.status)),sameSale=order.side==='Sell'&&open.some(o=>o.side==='Sell'&&o.symbol===order.symbol);
+    // Item 9 (review, N2): a hit cash stop held only by app sales of its own stock that it may take back is not held here:
+    // the take-back decides (it takes them, or the stop waits further on). Your orders in KIS's app still hold it.
+    if(order.purpose==='stop_loss'&&order.side==='Sell'&&!order.credit&&open.length&&open.every(o=>this.stopCanTake(order,o,order.scope))&&!this.outsideOpen(engine,rows).length)return null;
     if(sameSale){if(order.credit)return null;let free=1;try{const bal=engine.riskBalance??engine.getConnection?.()?.snapshot;if(bal?.holdings)free=require('./credit-paths.cjs').remaining(bal,{symbol:order.symbol,side:'Sell'},engine.orders?.()??[]).available;}catch{}if(free<1)return null;}
     let why=why0;if(order.linkedBuy&&!open.some(o=>o.id!==order.linkedBuy.id)){const lp=this.linkedPurchase(order);why=lp&&lp.filled<1?'its purchase has not filled':'its purchase is still open';}
     const b=open.find(o=>o.status==='Uncertain')??open.find(o=>o.id!==order.linkedBuy?.id)??open[0]??null;
@@ -927,6 +930,83 @@ class Automation {
       const covered=unknown?null:Math.max(0,mine.reduce((n,o)=>n+(Number(o.quantity)||0),0)-buying);if(covered!=null&&covered>=held)continue;
       if(this.desk.uncoveredSeen(scope,symbol)===`${held}|${covered??'unknown'}`)continue;out.push({symbol,heldQuantity:held,coveredQuantity:covered,uncovered:true,...(unknown?{coverUnknown:true}:{})});}
     return out;}
+  // Item 9 (the user, 2026-12-01: "The app cancels its own waiting sale and sends the stop at once."; the planner's rulings).
+  // A fired cash stop short of free shares because open sales of the same stock hold them takes back, from sales the app's
+  // agents made, just enough: a review's sale or proposal (madeBy 'review') or a conditional order's sale that is not a
+  // stop's. Never your own (a ticket, or any order you placed in KIS's app or took over), never another stop's, never an
+  // extended-session order or one in an unclear state. Proposals first (withdrawn at once), then sales at KIS from the
+  // highest price (cancelled; nothing is sent for those shares until the order record shows the cancel). Nothing is taken
+  // back when the stop's own send is not allowed now. At most once per firing (takeBack on the stop, cleared when its
+  // condition stops holding); a cancel in flight is followed from the orders' own records, also after a restart, and a
+  // refused cancel is tried once more after 60 seconds only while the order is still open at KIS with no cancel pending.
+  // Returns 'wait' (the stop waits for a cancel), 'freed' (a proposal was withdrawn or every cancel is confirmed: size again)
+  // or null (nothing to do).
+  // An open app order a hit cash stop may take back: a sale of its stock made by the app's agents (a review's, or a
+  // conditional order's that is not a stop's), not yours, not taken over, regular session, with shares left: a proposal
+  // inside its time, or an order at KIS with no cancel pending.
+  stopCanTake(stop,o,scope,now=Date.now()){if(!o||o.symbol!==stop.symbol||o.side!=='Sell'||o.credit||o.handsOff)return false;
+    const left=Math.max(0,(o.quantity??0)-(o.filled??0));if(left<1||o.session&&!/regular/.test(o.session))return false;
+    let by=o.madeBy==='review';if(!by&&o.madeBy==='conditional'){try{const c=this.desk.rows('conditional_orders',scope).find(x=>x.id===o.conditionalId);by=Boolean(c&&c.purpose!=='stop_loss');}catch{by=false;}}if(!by)return false;
+    return o.status==='Ready'&&Number.isFinite(o.expiresAt)&&o.expiresAt>now||['Accepted','Partially filled'].includes(o.status)&&Boolean(o.brokerOrderId)&&!o.cancelRequestedAt;}
+  // Open orders in KIS's day history that are not the app's (yours in KIS's app). Order numbers are compared without
+  // their leading zeros (order-chain norm: KIS gives "0000000101" at the place reply and lists "101" in history; review
+  // of item 9, N1), and a row descended from an app order (a revision or cancellation of it) is the app's too. KIS's numbers
+  // restart each day, so only the app's records of the engine's current trading day are matched (engine.day(): Seoul's date
+  // in Korea, New York's in the U.S., the day the history covers; P1): a record of another day can only make a row read as
+  // not the app's, the safe side (a holder: nothing is taken).
+  outsideOpen(engine,rows){const {norm}=require('./order-chain.cjs');let hist=[];try{hist=engine.history?.()??[];}catch{return [];}
+    let today=null;try{today=typeof engine.day==='function'?engine.day():null;}catch{today=null;}const mine=today?rows.filter(o=>o.day===today):rows;
+    const known=new Set(mine.flatMap(o=>[o.brokerOrderId,o.currentBrokerOrderId,...(o.brokerOrderIds??[]),...(o.revisions??[]).map(r=>r?.to)].map(norm).filter(Boolean)));
+    for(let grew=true;grew;){grew=false;for(const h of hist){const id=norm(h?.orderId);if(id&&!known.has(id)&&known.has(norm(h.originalOrderId))){known.add(id);grew=true;}}}
+    return hist.filter(h=>h&&Number(h.remaining)>0&&['Pending','Partially filled'].includes(h.status)&&!known.has(norm(h.orderId)));}
+  async stopTakeBack(order,engine,{need,market,scope,mark={}}){const now=Date.now(),rec=id=>{try{return engine.orders?.().find(o=>o.id===id)??null;}catch{return null;}};
+    const tb=order.takeBack;// The KIS order number, as the other lines show it (review of item 9: the internal id was shown).
+    const W=ids=>`waiting for the cancel of the app's sale (${ids.map(id=>{const o=rec(id);return o?.currentBrokerOrderId??o?.brokerOrderId??id;}).join(', ')})`;
+    if(tb?.pending?.length){const open=tb.pending.filter(id=>{const o=rec(id);return o&&!['Canceled','Filled','Rejected'].includes(o.status);});
+      if(!open.length){this.desk.update(order,{takeBack:{...tb,pending:[],confirmedAt:now},waiting:null});order.takeBack={...tb,pending:[],confirmedAt:now};return 'freed';}
+      // A refused cancel (still open at KIS, no cancel pending, not unclear): once more after 60 seconds.
+      for(const id of open){const o=rec(id);if(o&&['Accepted','Partially filled'].includes(o.status)&&!o.cancelRequestedAt&&!(tb.retried??[]).includes(id)&&now>=(tb.retryAt??0)){
+        try{await engine.revise(id,{cancel:true});}catch{}tb.retried=[...(tb.retried??[]),id];}}
+      this.desk.update(order,{status:'armed',takeBack:{...tb,pending:open},waiting:W(open),nextCheckAt:now+10000});return 'wait';}
+    if(tb)return null;
+    // The stop's own send must be allowed now: sent by itself (auto trading's or the stopped-watch's permission), no KIS
+    // request-limit or service wait. (The session, the holds and a busy engine are checked before this point.)
+    let auto=false;try{auto=Boolean(this.recordDecides(engine,market)?this.autoWhileStopped(market):this.config.conditionalAutoSubmit&&this.config.autoSubmit&&engine.autoEnabled!==false);}catch{auto=false;}
+    let paused=null;try{paused=this.armedPause?.()??null;}catch{}if(!auto||paused||engine.busy)return null;
+    let rows=[];try{rows=engine.orders?.()??[];}catch{rows=[];}
+    const left=o=>Math.max(0,(o.quantity??0)-(o.filled??0)),price=o=>Number(o.currentPrice??o.limitPrice)||0;
+    const can=rows.filter(o=>this.stopCanTake(order,o,scope,now)).sort((x,y)=>(x.status==='Ready'?0:1)-(y.status==='Ready'?0:1)||price(y)-price(x));
+    // Review of item 9 (F1): decide first what would still hold the stop after the take-back. An open order at KIS holds it
+    // (any in this market under one open order at a time; one of the same stock when several are allowed, as KIS's guard
+    // refuses), whoever placed it: the app's records and KIS's history of the day (your orders in KIS's app). If one that
+    // cannot be taken would still hold it, nothing is taken and the stop waits as before. Every takeable order at KIS that
+    // holds it is taken in the same decision (it would hold the stop otherwise); proposals only as far as the shares need.
+    const OPENREC=['Submitting','Uncertain','Accepted','Partially filled','Cancellation uncertain'],takeable=new Set(can.map(o=>o.id));
+    const several=engine.severalOpen===true,same=require('./broker-open-orders.cjs').sameStock,inMarket=o=>(/:/.test(String(o.symbol))?'US':'KR')===market;
+    const holders=[...rows.filter(o=>inMarket(o)&&OPENREC.includes(o.status)&&!takeable.has(o.id)),...this.outsideOpen(engine,rows)];
+    if(holders.some(o=>several?same(o.symbol,order.symbol):true))return null;
+    const atKis=can.filter(o=>o.status!=='Ready');const picked=[];let still=need;
+    for(const o of atKis){picked.push({o,took:Math.max(0,Math.min(left(o),still))});still-=left(o);}
+    for(const o of can.filter(o=>o.status==='Ready')){if(still<=0)break;picked.push({o,took:Math.min(left(o),still)});still-=left(o);}
+    if(!picked.length)return null;const taken=[],pending=[];
+    for(const {o,took} of picked){const by={stopId:order.id,at:now},label=o.status==='Ready'?`proposal ${o.id}`:`sale ${o.brokerOrderId??o.id}`;
+      if(o.status==='Ready'){try{// Expired before now (credit-paths stops reserving a proposal only once expiresAt is past; at the same millisecond it
+        // still held the shares and the stop waited behind its own withdrawal).
+        engine.annotate?.(o.id,{expiresAt:now-1,reason:'TAKEN_BY_STOP',takenByStop:by});}catch{continue;}
+        this.log(order.id,'System','Stop takes back a sale',`Stop for ${order.symbol} hit: withdrew the app's ${label} (Sell ${left(o)}) to sell at once; the stop takes ${took} of its ${left(o)} shares.`);taken.push({id:o.id,label,shares:left(o),took});continue;}
+      try{engine.annotate?.(o.id,{takenByStop:by});await engine.revise(o.id,{cancel:true});pending.push(o.id);
+        this.log(order.id,'System','Stop takes back a sale',`Stop for ${order.symbol} hit: asked KIS to cancel the app's ${label} (Sell ${left(o)} at ${price(o)}); ${took>0?`the stop takes ${took} of its ${left(o)} shares`:`it would hold the stop at KIS; the stop takes none of its ${left(o)} shares`}. Nothing is sent for them until KIS confirms the cancel.`);taken.push({id:o.id,label,shares:left(o),took});}
+      catch(error){const code=require('./broker-errors.cjs').classify(error).code;
+        this.log(order.id,'System','Stop takes back a sale',`Stop for ${order.symbol} hit: KIS did not cancel the app's ${label} (${code}); the stop waits behind it.`);
+        // Refused (still open, no cancel pending): followed like a pending one, with its one retry after 60 seconds; an unclear
+        // reply (Cancellation uncertain) is never retried, only followed from the order history.
+        const after=rec(o.id);if(after&&!['Canceled','Filled','Rejected'].includes(after.status))pending.push(o.id);}}
+    const next={at:now,taken,pending,retryAt:now+60000};order.takeBack=next;
+    if(pending.length){this.desk.update(order,{status:'armed',takeBack:next,waiting:W(pending),nextCheckAt:now+10000});return 'wait';}
+    this.desk.update(order,{takeBack:next});return 'freed';}
+  // The condition of a stop that took back a sale no longer holds: the stop stays armed and the sale stays cancelled (said once).
+  endTakeBack(order){const tb=order.takeBack;if(!tb)return null;const what=(tb.taken??[]).map(t=>t.label).join(', ')||'the app\'s sale';
+    this.log(order.id,'System','Stop takes back a sale',`Stop for ${order.symbol}: its condition no longer holds, so it stays armed; ${what} stays ${(tb.taken??[]).every(t=>/^proposal/.test(t.label))?'withdrawn':'cancelled'} and is not placed again.`);return {takeBack:null};}
   // The user dismisses a holding's "fewer shares covered" row at its counts now; it comes back once they change.
   dismissUncovered(scope,symbol){const row=this.uncoveredHoldings(scope,this.brokerPositions()).find(u=>u.symbol===symbol);if(!row)throw new Error('NOT_FOUND');this.desk.dismissUncovered(scope,symbol,`${row.heldQuantity}|${row.coveredQuantity??'unknown'}`);return row;}
   // Short selling B3d-1: a short's limit, its placement price raised to the uptick floor from the polled last trade (the
@@ -2109,7 +2189,7 @@ class Automation {
   // (review of item 3, points 1 and 2).
   // A stop's condition read as not met: its run ends at once (with the row's "tried again shortly" text); its episode ends
   // once that has lasted 5 minutes on end (stopUnmetSince). Returns the patch, or null when there is nothing to change.
-  stopUnmetPatch(order,now=Date.now()){const patch={};
+  stopUnmetPatch(order,now=Date.now()){const patch={};if(order.takeBack)Object.assign(patch,this.endTakeBack(order)??{});if(order.hitWaitSince!=null||order.hitWaitNoticeAt!=null)Object.assign(patch,{hitWaitSince:null,hitWaitNoticeAt:null});
     if(order.stopRetries||order.stopRetrySince!=null||order.stopRetryLastAt!=null||order.freeCap!=null||order.signInSince!=null)Object.assign(patch,{stopRetries:0,stopRetrySince:null,stopRetryLastAt:null,freeCap:null,signInSince:null,signInNoticeAt:null});
     if(/^tried again shortly/.test(order.waiting??''))patch.waiting=null;
     if(order.stopEpisodeTries>0||order.stopEpisodeSince!=null){const since=Number.isFinite(order.stopUnmetSince)?order.stopUnmetSince:now;
@@ -2118,7 +2198,21 @@ class Automation {
   async fireConditional(order){const mark={retried:false,signIn:false};try{return await this.fireConditionalOnce(order,mark);}finally{
     try{const row=this.desk.rows('conditional_orders',order.scope).find(o=>o.id===order.id);
       if(row?.status==='armed'){const patch={};if(!mark.retried&&(row.stopRetries||row.stopRetrySince!=null||row.stopRetryLastAt!=null||row.freeCap!=null))Object.assign(patch,{stopRetries:0,stopRetrySince:null,stopRetryLastAt:null,freeCap:null,...(/^tried again shortly/.test(row.waiting??'')?{waiting:null}:{})});
-        if(!mark.signIn&&(row.signInSince!=null||row.signInNoticeAt!=null))Object.assign(patch,{signInSince:null,signInNoticeAt:null});if(Object.keys(patch).length)this.desk.update(row,patch);}}catch{}}}
+        if(!mark.signIn&&(row.signInSince!=null||row.signInNoticeAt!=null))Object.assign(patch,{signInSince:null,signInNoticeAt:null});
+        Object.assign(patch,this.hitWaitPatch(row,patch,mark));if(Object.keys(patch).length)this.desk.update(row,patch);}}catch{}}}
+  // Review of item 9 (N3): one rule for every wait a hit stop can be in (behind another order, behind a sale that holds its
+  // shares, for a cancel, behind KIS's open-order guard, held but none free, no fresh quote or book). Once it has been hit
+  // and waiting for 5 minutes on end it is said once, with the reason of that moment, in Activity, on Home (deskState
+  // hitWaits) and in a phone alert; it keeps waiting, and the mark clears when it sells, is closed, or its condition no
+  // longer holds. Not a wait: the market closed (waiting for the session), a retry run (its own episode and alert) or an
+  // expired sign-in (its own notice). Each fire is a hit: the tick fires a stop only when its condition is met.
+  hitWaitPatch(row,pending={},mark={},now=Date.now()){if(row.purpose!=='stop_loss')return {};const w=pending.waiting!==undefined?pending.waiting:row.waiting;
+    const clear=row.hitWaitSince!=null||row.hitWaitNoticeAt!=null?{hitWaitSince:null,hitWaitNoticeAt:null}:{};
+    if(mark.unmet||!w||/^(tried again shortly|market closed)|sign-in/.test(w))return clear;
+    const since=Number.isFinite(row.hitWaitSince)?row.hitWaitSince:now;if(!Number.isFinite(row.hitWaitSince))return {hitWaitSince:since};
+    if(now-since<STOP_RETRY_MS||row.hitWaitNoticeAt!=null)return {};
+    const text=`The stop for ${row.symbol} was hit and is waiting: ${w}.`;this.log(row.id,'System','Stop hit and waiting',text);try{this.notify?.('stop-hit-wait-'+row.id,text);}catch{}
+    return {hitWaitNoticeAt:now};}
   async fireConditionalOnce(order,mark={}){
     // A stop's retry state from tries that no longer follow one another (an app restart, a Stop and Start, a long wait) is
     // read as none (review of item 3, point 2).
@@ -2127,6 +2221,8 @@ class Automation {
     const scope=this.watchScope();if(order.scope!==scope)return;const note=(status,outcome,extra={})=>{if(order.trail)outcome+=require('./trailing-stops.cjs').firedText(order);
       // Tries in all within the stop's episode (this one included when it is not itself a failed try).
       {const tries=extra.stopEpisodeTries!=null?extra.stopEpisodeTries:(order.stopEpisodeTries??0)+1;if(tries>1&&['submitted','rejected','proposed'].includes(status))outcome+=` It was tried ${tries} times.`;}
+      // Item 9: what the stop took back, by order, with the shares each had and the shares the stop took.
+      if((order.takeBack?.taken??[]).length&&['submitted','proposed'].includes(status))outcome+=` It took back ${order.takeBack.taken.map(t=>`the app's ${t.label} (${t.took} of its ${t.shares} shares)`).join(', ')}.`;
       // Review of item 3, point 3: a stop sent (or proposed) for fewer shares than its quantity because fewer were free,
       // with shares still held after it: a stop for the rest stays armed at the same level (and trail). Never more than the
       // original quantity in total.
@@ -2143,7 +2239,8 @@ class Automation {
     // A proposal this order made that never reached KIS is retired before the order is retried, so a retry never leaves two
     // proposals for one order. status: the engine's record of it (null before any proposal or when the engine has none).
     let proposal=null,slot=null;const status=id=>{try{return engine.orders?.().find(r=>r.id===id)?.status??null;}catch{return null;}};
-    const retire=()=>{if(proposal&&status(proposal.id)==='Ready')try{engine.annotate?.(proposal.id,{expiresAt:Date.now(),reason:'SUPERSEDED'});}catch{}};
+    // Expired before now: a proposal stops reserving its shares only once expiresAt is past (the item 9 finding).
+    const retire=()=>{if(proposal&&status(proposal.id)==='Ready')try{engine.annotate?.(proposal.id,{expiresAt:Date.now()-1,reason:'SUPERSEDED'});}catch{}};
     const BUSY='another order in progress';const busy=()=>{retire();if(order.waiting!==BUSY)this.log(order.id,'System','Conditional order · waiting',`${order.side} ${order.quantity} ${order.symbol} (${order.purpose}): another order for this market is being sent; checking again in 10 seconds.`);this.desk.update(order,{status:'armed',waiting:BUSY,nextCheckAt:Date.now()+10000});};
     // A passing refusal before anything reached KIS (rate limit, timeout, network, server): armed again for up to three
     // attempts a minute apart, each logged as not executed, then closed as rejected (temporary).
@@ -2204,7 +2301,7 @@ class Automation {
       const quote=ctx.quotes.find(q=>q.symbol===order.symbol);if(!(quote?.price>0)){this.desk.update(order,{status:'armed',waiting:'no fresh quote',nextCheckAt:Date.now()+60000});return;}
       const formula=require('./formula.cjs');const base=this.formulaData(ctx.quotes);const check=formula.checkConditions(order.conditions,order.combine,{...base,price:sym=>ctx.quotes.find(q=>q.symbol===sym&&q.price>0)?.price??null});
       // A condition no longer met ends a stop's retries (item 3): a later hit starts afresh.
-      if(!check.met){const read=!(check.results??[]).some(r=>r.error||r.actual==null);this.desk.update(order,{status:'armed',waiting:null,retries:0,stopRetries:0,stopRetrySince:null,stopRetryLastAt:null,freeCap:null,...(read?this.stopUnmetPatch(order)??{}:{}),lastCheck:check.results,nextCheckAt:Date.now()+60000});return;}
+      if(!check.met){mark.unmet=true;const read=!(check.results??[]).some(r=>r.error||r.actual==null);this.desk.update(order,{status:'armed',waiting:null,retries:0,stopRetries:0,stopRetrySince:null,stopRetryLastAt:null,freeCap:null,...(read?this.stopUnmetPatch(order)??{}:{}),...(read&&order.takeBack?this.endTakeBack(order):{}),lastCheck:check.results,nextCheckAt:Date.now()+60000});return;}
       // A plan stop linked to its purchase (P1) sells at most what that purchase filled; nothing filled yet, it waits while
       // the purchase is open and closes once it ended unfilled. Shares held before the purchase are never sold by it.
       // A record that cannot be read (orders() is empty while the account identity cannot be read) is usually momentary:
@@ -2250,7 +2347,10 @@ class Automation {
         // cash, and two stops never sell the same shares. Shares a waiting sale already takes need no second order.
         // cashHeld: the cash shares held on that balance (the holding less its margin-loan lots), whatever holds the unsold
         // ones: an app sale, or your own sale in KIS's app, which only KIS's orderable count shows (review of item 3, N1, N2).
-        let free=held,reserved=0,cashHeld=held;try{const bal=engine.riskBalance??engine.getConnection?.()?.snapshot;if(bal?.holdings){const r=require('./credit-paths.cjs').remaining(bal,{symbol:order.symbol,side:'Sell'},engine.orders?.()??[]);free=r.available;reserved=r.reserved;cashHeld=Math.min(held,r.lot.quantity);}}catch{}
+        let free=held,reserved=0,cashHeld=held;const size=()=>{try{const bal=engine.riskBalance??engine.getConnection?.()?.snapshot;if(bal?.holdings){const r=require('./credit-paths.cjs').remaining(bal,{symbol:order.symbol,side:'Sell'},engine.orders?.()??[]);free=r.available;reserved=r.reserved;cashHeld=Math.min(held,r.lot.quantity);}}catch{}};size();
+        // Item 9 (the user, 2026-12-01: "The app cancels its own waiting sale and sends the stop at once."): a hit cash stop takes
+        // back the shares an open sale made by the app's agents holds (stopTakeBack); while a cancel at KIS is unconfirmed it waits.
+        if(isStop&&order.side==='Sell'&&!order.credit){const tb=await this.stopTakeBack(order,engine,{need:Math.min(quantity,cashHeld)-free,market,scope,mark});if(tb==='wait')return;if(tb==='freed')size();}
         // Review of item 3, second rerun (A and C): a sale already waiting never closes a stop. That sale may be cancelled or
         // expire and leave the shares with no stop (found: a rest stop closed 5 seconds after it was armed; a stop closed
         // behind an app sale priced above the market, later cancelled). While an open sale takes all of the free shares the
@@ -2336,6 +2436,11 @@ class Automation {
       // (a failure in the step before the send; that step only reads, item3-research.md).
       const ready=!proposal||at==='Ready';
       if(isStop&&ready&&f.code!=='SESSION_CLOSED'&&(f.kind==='temporary'||STOP_PASSING.includes(f.code)))return stopRetry(f.code,`${f.code}${f.brokerCode?` (KIS ${f.brokerCode})`:''} before the send`);
+      // Review of item 9 (F5): KIS's open-order guard refused the preparation (an open order at KIS: any, under one open order
+      // at a time; one of the same stock when several are allowed, yours in KIS's app included). Nothing was sent; the stop
+      // waits armed behind it, said once, as under the one-open rule; it is not closed. Not a failed try.
+      if(isStop&&ready&&f.code==='OPEN_BROKER_ORDERS'){retire();const w='another order for it is open at KIS';if(order.waiting!==w)this.log(order.id,'System','Conditional order · waiting',`${order.side} ${order.quantity} ${order.symbol} (${order.purpose}): not sent: ${w}; it stays armed and is checked again in 30 seconds.`);
+        this.desk.update(order,{status:'armed',waiting:w,nextCheckAt:Date.now()+30000});return;}
       // Item 3a: KIS's balance at the send shows fewer cash shares free than the app's own (a share sold at KIS, or another
       // stop's sale not yet in the balance). Tried again for the shares free then, never more than its own quantity. None
       // free: closed as not needed only when that balance shows none held; held but all in another sale (the app's or yours
@@ -2466,7 +2571,7 @@ class Automation {
   stopNotices(now=Date.now()){let rows=[];try{const scope=this.watchScope();rows=[...this.desk.orders(scope),...this.desk.recentOrders(scope,20)];}catch{return [];}
     return rows.filter(o=>o.notice&&!o.notice.acknowledgedAt&&(o.notice.kind==='ask'?o.status==='armed':now-(o.notice.at??0)<86400000));}
   acknowledgeStopNotice(id){let rows=[];try{const scope=this.watchScope();rows=[...this.desk.orders(scope),...this.desk.recentOrders(scope,20)];}catch{return;}const o=rows.find(x=>x.id===id&&x.notice);if(o)this.desk.update(o,{notice:{...o.notice,acknowledgedAt:Date.now()}});}
-  deskState(){const scope=this.watchScope();return {monitoringActive:this.conditionalMonitoringActive(),triggers:this.desk.triggers(scope),notes:this.desk.notes(scope),orders:this.desk.orders(scope),recentOrders:this.desk.recentOrders(scope,10),unprotected:this.unprotectedNow(scope),signInStops:(()=>{try{return this.desk.orders(scope).filter(o=>o.signInNoticeAt!=null).map(o=>o.symbol);}catch{return [];}})(),planStopFailures:this.desk.planStopFailures(scope),firedTriggers:this.desk.rows('agent_triggers',scope,'fired').slice(0,5),whileStopped:this.whileStoppedState(),outsidePolls:this.outsidePolls(),shortLoanAlarms:(()=>{try{return this.shortLoanAlarms();}catch{return [];}})(),shortfall:(()=>{try{const {shorts}=this.shortBalance();return require('./short-rules.cjs').shortfall({shorts});}catch{return null;}})(),...(()=>{let stale=[];try{stale=this.staleWatched();}catch{}return stale.length?{stalePrices:stale,staleWhy:this.armedStaleWhy()}:{};})()};}
+  deskState(){const scope=this.watchScope();return {monitoringActive:this.conditionalMonitoringActive(),triggers:this.desk.triggers(scope),notes:this.desk.notes(scope),orders:this.desk.orders(scope),recentOrders:this.desk.recentOrders(scope,10),unprotected:this.unprotectedNow(scope),signInStops:(()=>{try{return this.desk.orders(scope).filter(o=>o.signInNoticeAt!=null).map(o=>o.symbol);}catch{return [];}})(),hitWaits:(()=>{try{return this.desk.orders(scope).filter(o=>o.hitWaitNoticeAt!=null&&o.waiting).map(o=>({symbol:o.symbol,why:o.waiting}));}catch{return [];}})(),planStopFailures:this.desk.planStopFailures(scope),firedTriggers:this.desk.rows('agent_triggers',scope,'fired').slice(0,5),whileStopped:this.whileStoppedState(),outsidePolls:this.outsidePolls(),shortLoanAlarms:(()=>{try{return this.shortLoanAlarms();}catch{return [];}})(),shortfall:(()=>{try{const {shorts}=this.shortBalance();return require('./short-rules.cjs').shortfall({shorts});}catch{return null;}})(),...(()=>{let stale=[];try{stale=this.staleWatched();}catch{}return stale.length?{stalePrices:stale,staleWhy:this.armedStaleWhy()}:{};})()};}
   // The purchase a plan stop is linked to (P1): its engine record, the shares it filled, and whether it has ended (filled,
   // cancelled, rejected, or a proposal that expired unsent). null when the record cannot be read.
   linkedPurchase(order,now=Date.now()){const l=order?.linkedBuy;if(!l)return null;const engine=(l.market??(/:/.test(order.symbol)?'US':'KR'))==='US'?this.usLive:this.live;let rec=null;try{rec=engine?.orders?.().find(r=>r.id===l.id)??null;}catch{rec=null;}if(!rec)return null;
@@ -2916,7 +3021,7 @@ class Automation {
       if(this.config.closedMarketReviews==='pre-open'&&hours.preOpen&&this.preOpenKey!==hours.preOpen.key&&!this.busy){this.preOpenKey=hours.preOpen.key;this.saveClock();void this.review('Pre-open review').catch(()=>{});}
       return;}}
     if(this.orderQueue?.orders.size&&!this.busy&&Date.now()-this.lastRun>=30000&&(held=>[...this.orderQueue.orders.values()].some(o=>!held.has(require('./size-retry.cjs').orderEventKey(o))))(this.heldEvents(this.watchScope()))){const list=[...this.orderQueue.orders.values()];this.orderQueue=null;this.orderTaken=new Map(list.map(o=>[o.id,o]));
-      this.triggerEvidence={kind:'order',orders:list.map(o=>({id:o.id,symbol:o.symbol,market:o.market??'KR',side:o.side,quantity:o.quantity,filled:o.filled??0,status:o.status,fillPrice:o.fillPrice??null,placedAt:o.createdAt?new Date(o.createdAt).toISOString():null}))};
+      this.triggerEvidence={kind:'order',orders:list.map(o=>({id:o.id,symbol:o.symbol,market:o.market??'KR',side:o.side,quantity:o.quantity,filled:o.filled??0,status:o.status,fillPrice:o.fillPrice??null,placedAt:o.createdAt?new Date(o.createdAt).toISOString():null,...(o.takenByStop?.stopId&&o.status==='Canceled'?{cancelledFor:`the stop loss ${o.takenByStop.stopId}, which took back its shares`}:{})}))};
       {const {title,body}=this.orderUpdateLine(list);this.log(list[0].id,'System',title,body);}void this.review('Order update').catch(()=>{});return;}
     // Agent triggers: met conditions start a review with the values that met them.
     if(deskDue&&!this.busy&&this.config.scope!=='paper'&&Date.now()-this.lastRun>=60000){const open={KR:this.sessionOpen('KR'),US:this.sessionOpen('US')};const held=this.heldEvents(this.watchScope());const holding=this.config.notHeldPriceReviews==='never'?this.heldNow():null;const hit=this.desk.checkTriggers(this.watchScope(),this.formulaData(),t=>(!holding||require('./not-held.cjs').triggerLive('never',t.symbols,holding))&&!held.has('agent:'+t.id)&&(t.symbols??[]).every(sym=>open[/:/.test(sym)?'US':'KR']));if(hit){this.triggerEvidence={kind:'agent-trigger',trigger:{id:hit.trigger.id,name:hit.trigger.name,reason:hit.trigger.reason},results:hit.results};this.log(hit.trigger.id,'System','Agent trigger met',`${hit.trigger.name}: ${hit.results.map(r=>`${r.expr} = ${r.actual} (${r.op} ${r.value})`).join('; ')}`);void this.review('Agent trigger').catch(()=>{});return;}}

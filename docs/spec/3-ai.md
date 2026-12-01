@@ -512,7 +512,9 @@ for reassessment (`staleCarried`, `:209-213`). **Held stocks a run leaves out** 
 a run left held stocks out of the plan): a stock
 held now (`held`, from the run's accounts), in a market the run covered itself, with no target in the answer keeps the
 previous plan's target, marked `notRestated: true` with `carriedFrom`, within the same 72 hours. Only held stocks: an
-omitted candidate is dropped as before. The scout drops a holding from the plan by giving it the role exit. The review's
+omitted candidate is dropped as before. The scout drops a holding from the plan by giving it the role exit. A carried
+target keeps the role it last had: a holding whose last target said trim or exit keeps saying so, marked "not
+restated", until the scout restates it or 72 hours pass. The review's
 scoutPlan marks such a target `notRestated`; the Scout panel says "Not restated in this run: X, Y (carried from <time>)."
 and, for held stocks with no target at all, "Not in this plan: Z (held)." (`scoutState().planHoldings`); the phone's
 /scout marks a carried target "(carried from …)" or "(not restated, carried from …)". Each scout run keeps its answer as

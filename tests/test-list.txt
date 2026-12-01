@@ -307,3 +307,5 @@ tests/stop-retry.test.cjs
 tests/stop-cover-lines.test.cjs
 tests/scout-control-chars.test.cjs
 tests/scout-not-restated.test.cjs
+tests/stop-take-back.test.cjs
+tests/stop-take-back-kis.test.cjs

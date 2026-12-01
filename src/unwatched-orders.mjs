@@ -38,6 +38,9 @@ export function capacityLine(state){const d=state?.desk,o=d?.outsidePolls;if(!d|
 // minute still). Red status line.
 export function signInStopsLine(state){const s=(state?.desk?.signInStops??[]).filter(x=>typeof x==='string');if(!s.length)return null;
   return `The stop${s.length>1?'s':''} for ${s.slice(0,3).join(', ')}${s.length>3?` and ${s.length-3} more`:''} cannot be sent: the KIS sign-in has expired. Tried again each minute.`;}
+// Review of item 9 (N3): hit stops that have been waiting 5 minutes on end, with the reason of that moment. Red status line.
+export function hitWaitsLine(state){const s=(state?.desk?.hitWaits??[]).filter(x=>typeof x?.symbol==='string');if(!s.length)return null;
+  const one=x=>`The stop for ${x.symbol} was hit and is waiting: ${String(x.why??'').slice(0,160)}.`;return s.length===1?one(s[0]):`${one(s[0])} (+${s.length-1} more)`;}
 // Item 3c: holdings whose stops together cover fewer shares than are held. Information, not a fault (stops may be split):
 // one line naming the first, "(+N more)" for the rest, which Home's More names with each one's Dismiss.
 export function uncoveredLine(state){const u=(state?.desk?.unprotected??[]).filter(x=>x?.uncovered);if(!u.length)return null;const one=x=>x.coverUnknown||x.coveredQuantity==null?`${x.symbol} (cover of ${x.heldQuantity} not known)`:`${x.symbol} (${x.coveredQuantity} of ${x.heldQuantity})`;

@@ -1362,6 +1362,59 @@ the app: `syncConditionalPermits` (above). The conditional order an order belong
       app's balance): the stop waits armed, checked every 30 seconds, said once, with the words used at the send ("its
       shares are all in another sale"). Only a holding that really is all margin-loan lots keeps the refusal "No cash
       shares free to sell: the shares held are margin-loan lots…" (third rerun, N2).
+    - **A hit stop takes back its shares from the app's own waiting sale** (item 9; the user, 2026-12-01: "The app cancels
+      its own waiting sale and sends the stop at once."; `stopTakeBack`). For a cash stop short of free shares because
+      open sales of the same stock hold them:
+      - **Which orders, by who made them:** a sale or proposal a review made (`madeBy` review), and a conditional order's
+        sale that is not a stop's (a take-profit's, an entry's exit). Never your own (a ticket through the app, any order you
+        placed in KIS's app, or one you took over there), another stop's sale, an older order with no maker mark, an
+        extended-session order, or one in an unclear state.
+      - **What would still hold it is decided first** (review of item 9, F1): an open order at KIS holds the stop (any in
+        its market under one open order at a time; one of the same stock when several are allowed, as KIS's guard does),
+        whoever placed it, from the app's records and KIS's history of the day (your orders in KIS's app; `outsideOpen`).
+        A history row is the app's when its number matches an app record's, compared without leading zeros (order-chain
+        `norm`: KIS gives "0000000101" at the place reply and lists "101" in history; N1, found by the review: the app's
+        own sale was read as yours and never taken), or when it descends from one (a revision or cancellation). KIS's
+        numbers restart each day, so only the app's records of the engine's current trading day are matched (Seoul's date in
+        Korea, New York's in the U.S., the day the history covers; P1); a wrong day can only make a row read as yours, so
+        nothing is taken. If one that
+        cannot be taken would still hold it, nothing is taken, not even a proposal, and the stop waits as before. Every
+        takeable app sale at KIS that would hold it is taken in the same decision, needed for its shares or not. Under
+        one open order at a time, a stop held only by takeable app sales of its own stock is not held before this
+        decision (`holdReason`, N2), so a stop with enough free shares takes them too and sells.
+      - **How much:** proposals only as far as the shares need: need = min(the stop's quantity, cash shares held) − free,
+        from the highest-priced proposal; an order is cancelled whole (no partial cancel), and the extra shares stay held,
+        the cancelled sale not placed again (the "fewer shares covered" line shows them when no stop covers them).
+      - **How:** a proposal is withdrawn at once (`TAKEN_BY_STOP`, it can no longer be approved) and the stop sells in the
+        same pass. A sale at KIS is cancelled; nothing is sent for its shares until the order's record shows it Canceled
+        (or Filled); meanwhile the stop waits, armed, "waiting for the cancel of the app's sale (…)", checked every 10
+        seconds, not a failed try. The order records `takenByStop`, and the next review's order evidence says it was
+        cancelled for that stop.
+      - **When not:** nothing is taken back unless the stop would be sent by itself now (auto trading's or the stopped
+        watch's permission) with no KIS request-limit or service wait; the session, the holds and a busy engine are
+        checked before. At most once per firing (`takeBack` on the stop, cleared when its condition reads as not met).
+      - **A refused cancel** is tried once more after 60 seconds, only while the order is still open at KIS with no cancel
+        pending; one that filled ends it; an unclear one (Cancellation uncertain) is never retried. A cancel in flight is
+        followed from the orders' own records, also after a restart, never repeated. A cancel not confirmed for 5 minutes
+        is said by the rule below.
+    - **A hit stop waiting** (review of item 9, N3; one rule for every wait a hit stop can be in: behind another order,
+      behind a sale that holds its shares, for a cancel, behind KIS's open-order guard, held but none free, no fresh quote
+      or book): once it has been hit and waiting for 5 minutes on end (`hitWaitSince`), it is said once, with the reason of
+      that moment, in Activity, a phone alert and Home's red line ("The stop for … was hit and is waiting: …";
+      `deskState.hitWaits`), and it keeps waiting. The mark clears when it sells, is closed, or its condition no longer
+      holds. Not this rule: the market closed (waiting for the session), a retry run (its own episode and alert) and an
+      expired KIS sign-in (its own notice).
+      - **The condition no longer holds** once the cancel is confirmed: the stop stays armed, and the sale stays cancelled
+        and is not placed again, said in one line.
+      - **Said:** one Activity line per order taken back, with the shares it had and the shares the stop takes; the stop's
+        outcome adds "It took back the app's sale … (N of its M shares)."
+      - **Not for a short's cover stop:** a cover stop behind an app cover order waits as before.
+      - **A rest stop starts clean** (no take-back, no retry counters). An order's evidence for the review says it was
+        cancelled for a stop only when it ended Canceled (not one that filled first).
+    - **KIS's open-order guard** (`OPEN_BROKER_ORDERS`: an open order at KIS, any under one open order at a time, one of
+      the same stock when several are allowed, yours in KIS's app included) refusing a stop's preparation: the stop waits
+      armed behind it, checked every 30 seconds, said once, as under the one-open rule; it is not closed (F5; before, a
+      stop with free shares was closed as rejected).
     - **An open app sale is subtracted from KIS's orderable count, on purpose** (`credit-paths.remaining`). For a sale KIS
       has already accepted this counts it twice, since KIS's count leaves it out, so a stop may wait behind it although
       a share is free. That stays: if KIS's balance ever lagged its own acceptance of a sale, counting it once would send
