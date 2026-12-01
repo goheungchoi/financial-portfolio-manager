@@ -24,7 +24,7 @@ const NOT_SENT={'ticket-expired':'the check with KIS expired before it was sent'
   BUYBACK_UNKNOWN:'the app has not yet read the orders you made outside the app, so its own buys wait',
   BUYBACK_BLOCKED:'you sold this stock outside the app, so app buys of it are blocked for 30 days or until you remove it in Activity',
   ORDER_SIZE_LIMIT:'it is above the order size limit',ORDER_UNCERTAIN:'KIS\'s reply was unclear, so it is not confirmed',PRICE_MOVED:'the price moved past its limit',RECONCILIATION_REQUIRED:'open orders must be confirmed with KIS first',
-  FX_STALE:'the exchange rate was too old',FUNDING_BALANCE_STALE:'the cash reading was too old to check its funding',
+  FX_STALE:'the exchange rate was too old',FUNDING_BALANCE_STALE:'the cash check could not use KIS\'s balance',
   // Order-rule audit item 13, 2026-11-19: the STOP codes (order-outcomes.cjs STOP), in words. They stop the rest of a
   // batch; these say why for the Console, Home, Activity and the review failure line.
   STALE_DECISION:'the account or saved settings changed during the review',AUTO_TRADING_STOPPED:'automatic trading was stopped',
@@ -43,7 +43,11 @@ const NOT_SENT={'ticket-expired':'the check with KIS expired before it was sent'
   ORDER_NOT_OPEN:'the order is no longer open',ORDER_TAKEN_OVER:'the order was changed outside the app',TRACKING_STOPPED:'its tracking was stopped',
   UNKNOWN_ORDER:'the order was not found',UNKNOWN_PROPOSAL:'the proposal was not found'};
 // A code in words: the sentence above, else the code in lower case (as before).
-function reasonText(code){return NOT_SENT[code]??String(code??'not sent').toLowerCase().replace(/_/g,' ');}
+// Items A and A2: FUNDING_BALANCE_STALE has three causes; with the refusal's own detail (funding-ledger.cjs fail) the
+// words name the one that applied, else the plain line above, true for all three.
+const FUNDING_WORDS=[[/missing a figure/,'KIS\'s balance was missing a figure the cash check needs'],[/overnight balance/,'KIS was netting last night\'s settlement and its balance could not be checked'],[/within two minutes|cash is unknown/,'the cash reading was too old to check its funding']];
+function reasonText(code,detail=null){if(code==='FUNDING_BALANCE_STALE'&&typeof detail==='string'){const hit=FUNDING_WORDS.find(([re])=>re.test(detail));if(hit)return hit[1];}
+  return NOT_SENT[code]??String(code??'not sent').toLowerCase().replace(/_/g,' ');}
 const seoulDay=t=>Number.isFinite(t)?new Date(t+9*3600000).toISOString().slice(0,10):null;
 // What happened to one order: {kind, label, reason?}. kind: filled | partly | open | notSent | rejected | waiting | canceled.
 function stateOf(o,now=Date.now()){

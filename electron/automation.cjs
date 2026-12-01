@@ -11,7 +11,7 @@ function refusedNote(d,code,error=null){const what=`${d.action} ${d.quantity} ${
   if(code==='BROKER_REJECTED')return `Rejected by KIS: ${what}${/^[A-Z0-9_-]{1,24}$/.test(error?.brokerCode??'')?` (KIS ${error.brokerCode}${typeof error?.brokerMessage==='string'&&error.brokerMessage?`: ${error.brokerMessage}`:''})`:''}.`;
   // The buy-back block's refusal carries its dated words (buyback.cjs refusal).
   if(['BUYBACK_BLOCKED','BUYBACK_UNKNOWN'].includes(code)&&typeof error?.detail==='string'&&error.detail)return `Not sent: ${what}: ${error.detail.replace(/^Not sent: /,'')}`;
-  return `Not sent: ${what}: ${require('./activity-today.cjs').reasonText(code)}.`;}
+  return `Not sent: ${what}: ${require('./activity-today.cjs').reasonText(code,error?.detail)}.`;}
 const ORDER_EVENTS=['Filled','Partially filled','Canceled','Rejected'],PENDING_ORDER=['Accepted','Partially filled'],ORDER_BACKSTOP_MS=120*60000,EVENT_RETRY_MS=5*60000,BATCH_LIMIT_MS=5*60000,ORDERS_PER_REVIEW_MAX=22,NEW_ORDER_WAIT_MS=30*60000,UNIVERSE_PER_MARKET=20,EVIDENCE_TRIGGERS=['Price movement trigger','News event trigger','Agent trigger','Order update'];const {seoulDate}=require('./kis-activity.cjs');
 // creditProtectionApproved: the user approved Stage 3 (audit 2026-11-04); until then no credit close is automatic.
 const SHORT_CASH_WAIT='a short is open and KIS\'s orderable cash could not be read';
@@ -1741,7 +1741,7 @@ class Automation {
         // The same words as a single refused order (refusedNote, activity-today reasonText; planner 2026-11-19): "Not
         // sent: …: <reason>", or "Rejected by KIS: … (KIS code)"; an order whose state at KIS is unknown is "Not
         // confirmed", never "Not sent". The follow-up review's list (feed.missed) keeps the codes.
-        const words=c=>c?require('./activity-today.cjs').reasonText(c):'an error the app does not know';
+        const words=c=>c?require('./activity-today.cjs').reasonText(c,error?.detail):'an error the app does not know';
         let note,title;
         if(cls==='order'&&UNKNOWN_AT_KIS.includes(code)){note=`Not confirmed: ${o.action} ${o.quantity} ${o.symbol}: ${words(code)}.`;title='Order not confirmed';}
         else if(cls==='order'){note=refusedNote(o,code,error);title=code==='BROKER_REJECTED'?'Order rejected by KIS':'Order not sent';}

@@ -315,3 +315,4 @@ tests/plan-overview.test.cjs
 tests/funding-evidence-kr.test.cjs
 tests/funding-overnight-hold.test.cjs
 tests/funding-unnetted.test.cjs
+tests/funding-words.test.cjs

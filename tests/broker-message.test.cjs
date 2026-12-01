@@ -11,7 +11,7 @@ test('the message is bounded, cleaned and masks long digit runs; it travels with
 });
 test('a review order refused by KIS names the message beside the code',()=>{
   const src=require('fs').readFileSync(require('path').join(__dirname,'..','electron','automation.cjs'),'utf8');
-  const fn=new Function('require',src.match(/function refusedNote\(d,code,error=null\)\{[\s\S]*?\n  return `Not sent: \$\{what\}: \$\{require\('\.\/activity-today\.cjs'\)\.reasonText\(code\)\}\.`;\}/)[0]+';return refusedNote;')(require);
+  const fn=new Function('require',src.match(/function refusedNote\(d,code,error=null\)\{[\s\S]*?\n  return `Not sent: \$\{what\}: \$\{require\('\.\/activity-today\.cjs'\)\.reasonText\(code,error\?\.detail\)\}\.`;\}/)[0]+';return refusedNote;')(require);
   assert.equal(fn({action:'Buy',quantity:1,symbol:'123450'},'BROKER_REJECTED',{brokerCode:'APBK9999',brokerMessage:'거부 사유'}),'Rejected by KIS: Buy 1 123450 (KIS APBK9999: 거부 사유).');
   assert.equal(fn({action:'Buy',quantity:1,symbol:'123450'},'BROKER_REJECTED',{brokerCode:'APBK9999'}),'Rejected by KIS: Buy 1 123450 (KIS APBK9999).');
 });
