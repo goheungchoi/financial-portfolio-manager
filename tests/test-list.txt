@@ -310,3 +310,4 @@ tests/scout-not-restated.test.cjs
 tests/stop-take-back.test.cjs
 tests/stop-take-back-kis.test.cjs
 tests/scout-horizon.test.cjs
+tests/plan-by-time.test.cjs
