@@ -888,8 +888,8 @@ determined here.
     apart; none once a read is complete; a failed store is recorded partial ("store failed"); rows that do not parse are
     said in the Console; before each page the quiet time, short selling, the live connection and the trading day are
     checked again (a read that reaches them ends partial); a page has its own 5-second timeout and no retry, so a stop
-    waits at most about that behind one, and an ended sign-in at a page is not renewed inside it (the page fails, the read
-    ends partial, and the next ordinary request renews the sign-in, as today); a read with no rows is partial ("empty") and never replaces the list; keys that
+    waits at most about that behind one, and a page never signs in: with no valid token held it fails at once, and an ended sign-in at a page is not renewed
+    inside it (the page fails, the read ends partial, and the next ordinary request signs in, as today); a read with no rows is partial ("empty") and never replaces the list; keys that
     repeat any earlier pair end it, and so do two empty pages in a row; a quantity that is not a whole number from 0 to
     10^12 skips its row; a complete read says its count beside the count stored before. Limit: a page refused for KIS's
     request limit puts KIS's cooldown on every request, stops included, for 60 s or more; the read then ends for the

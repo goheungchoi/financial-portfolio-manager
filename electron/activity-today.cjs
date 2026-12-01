@@ -41,7 +41,7 @@ const NOT_SENT={'ticket-expired':'the check with KIS expired before it was sent'
   RISK_DATA_UNAVAILABLE:'the risk data could not be read',INCOMPLETE_HISTORY:'KIS returned an incomplete order history',
   INVALID_DATE_RANGE:'the date range is not valid',INVALID_RELEASE:'a funding release was not valid',INVALID_REQUEST:'the request was not valid',
   ORDER_NOT_OPEN:'the order is no longer open',ORDER_TAKEN_OVER:'the order was changed outside the app',TRACKING_STOPPED:'its tracking was stopped',
-  UNKNOWN_ORDER:'the order was not found',UNKNOWN_PROPOSAL:'the proposal was not found'};
+  UNKNOWN_ORDER:'the order was not found',UNKNOWN_PROPOSAL:'the proposal was not found',TOKEN_NOT_HELD:'the app was not signed in to KIS for that read'};
 // A code in words: the sentence above, else the code in lower case (as before).
 // Items A and A2: FUNDING_BALANCE_STALE has three causes; with the refusal's own detail (funding-ledger.cjs fail) the
 // words name the one that applied, else the plain line above, true for all three.

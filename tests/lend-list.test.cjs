@@ -76,7 +76,7 @@ test('the client\'s page read: no stock given, the keys sent back under the requ
   const c=new KisReadOnlyClient({environment:'mock',appKey:'fixture-key',appSecret:'fixture-secret',accountNumber:'12345678',accountProductCode:'01'},async(url,options)=>{calls.push({url,options});
     if(url.endsWith('/oauth2/tokenP'))return new Response(JSON.stringify({access_token:'t',expires_in:3600}),{headers:{tr_cont:''}});n++;
     return new Response(JSON.stringify({rt_cd:'0',output1:[row('99001'+n,n)],output2:[{x:'1'}],ctx_area_fk200:n===1?'K1':'',ctx_area_nk100:n===1?'K2':''}),{headers:{tr_cont:n===1?'M':'D'}});},async()=>{});
-  const p1=await c.lendListPage();assert.deepEqual([p1.more,p1.fk,p1.nk,p1.keyNames],[true,'K1','K2',['ctx_area_fk200','ctx_area_nk100']]);
+  await c.authenticate();const p1=await c.lendListPage();assert.deepEqual([p1.more,p1.fk,p1.nk,p1.keyNames],[true,'K1','K2',['ctx_area_fk200','ctx_area_nk100']]);
   const p2=await c.lendListPage({fk:p1.fk,nk:p1.nk,continuation:'N'});assert.equal(p2.more,false);
   const reqs=calls.filter(x=>x.url.includes('lendable-by-company'));const q=i=>new URL(reqs[i].url).searchParams;
   assert.deepEqual([q(0).get('PDNO'),q(0).get('EXCG_DVSN_CD'),q(0).get('CTX_AREA_FK200'),q(0).get('CTX_AREA_NK100'),reqs[0].options.headers.tr_cont,reqs[0].options.headers.tr_id],['','00','','','','CTSC2702R']);
@@ -125,7 +125,7 @@ test('a list page has its own short bound: 5 s by default, no retry; through the
   const c=new KisReadOnlyClient({environment:'mock',appKey:'fixture-key',appSecret:'fixture-secret',accountNumber:'12345678',accountProductCode:'01'},async(url,options)=>{
     if(url.endsWith('/oauth2/tokenP'))return new Response(JSON.stringify({access_token:'t',expires_in:3600}),{headers:{tr_cont:''}});calls++;
     return new Promise((_,reject)=>options.signal.addEventListener('abort',()=>reject(options.signal.reason)));},async()=>{});
-  const t0=Date.now();await assert.rejects(c.lendListPage({timeoutMs:60}));assert.ok(Date.now()-t0<2000,'ended at its own bound');assert.equal(calls,1,'no retry');
+  await c.authenticate();const t0=Date.now();await assert.rejects(c.lendListPage({timeoutMs:60}));assert.ok(Date.now()-t0<2000,'ended at its own bound');assert.equal(calls,1,'no retry');
   assert.match(require('node:fs').readFileSync(require('node:path').join(__dirname,'../electron/kis-client.cjs'),'utf8'),/async lendListPage\(\{fk='',nk='',continuation='',timeoutMs=5000\}=\{\}\)/);
   const {KisService}=require('../electron/kis-service.cjs');const sleep=ms=>new Promise(r=>setTimeout(r,ms));const s=new KisService();const starts=[];
   s.send=async op=>{starts.push([op,Date.now()]);if(op==='lend-list-page'){await sleep(80);throw new Error('REQUEST_TIMEOUT');}await sleep(2);return {};};
@@ -141,8 +141,18 @@ test('an ended sign-in at a list page: one send, no token request inside the pag
       if(url.endsWith('/oauth2/tokenP')){log.push('token');return new Response(JSON.stringify({access_token:'t'+log.length,expires_in:3600}),{headers:{tr_cont:''}});}
       log.push('page');pageCalls++;if(pageCalls===1)return new Response(JSON.stringify({rt_cd:'1',msg_cd:'EGW00123',msg1:'expired'}),{status:200,headers:{tr_cont:''}});
       return new Response(JSON.stringify({rt_cd:'0',output1:[row('990001',1)],output2:[]}),{headers:{tr_cont:''}});},async()=>{});return {c,log};};
-  let {c,log}=mk();await assert.rejects(c.lendListPage(),e=>e.brokerCode==='EGW00123');assert.deepEqual(log,['token','page'],'one page send; no token request inside the page');
-  const {L}=setup();({c,log}=mk());const r=await L.readWhole({page:p=>c.lendListPage(p),...fast});assert.equal(r.complete,false);assert.equal(r.reason,'page failed');
+  let {c,log}=mk();await c.authenticate();await assert.rejects(c.lendListPage(),e=>e.brokerCode==='EGW00123');assert.deepEqual(log,['token','page'],'one page send; no token request inside the page');
+  const {L}=setup();({c,log}=mk());await c.authenticate();const r=await L.readWhole({page:p=>c.lendListPage(p),...fast});assert.equal(r.complete,false);assert.equal(r.reason,'page failed');
   // Any other caller still renews and resends: a quotation (the per-stock lending read).
   ({c,log}=mk());const read=await c.getLendable('990001','KOSPI');assert.equal(read.symbol,'990001');assert.deepEqual(log,['token','page','token','page'],'renewed and sent again');
+});
+
+test('a list page never signs in: no valid token held gives no token request and no page send; a valid token gives the page',async()=>{
+  const {KisReadOnlyClient}=require('../electron/kis-client.cjs');const log=[];
+  const c=new KisReadOnlyClient({environment:'mock',appKey:'fixture-key',appSecret:'fixture-secret',accountNumber:'12345678',accountProductCode:'01'},async(url)=>{
+    if(url.endsWith('/oauth2/tokenP')){log.push('token');return new Response(JSON.stringify({access_token:'t',expires_in:3600}),{headers:{tr_cont:''}});}
+    log.push('page');return new Response(JSON.stringify({rt_cd:'0',output1:[row('990001',1)],output2:[]}),{headers:{tr_cont:''}});},async()=>{});
+  await assert.rejects(c.lendListPage(),/TOKEN_NOT_HELD/);assert.deepEqual(log,[],'nothing sent, no sign-in');
+  const {L}=setup();const r=await L.readWhole({page:p=>c.lendListPage(p),...fast});assert.deepEqual([r.complete,r.reason,r.error],[false,'page failed','TOKEN_NOT_HELD']);assert.deepEqual(log,[]);
+  await c.authenticate();const p=await c.lendListPage();assert.equal(p.rows.length,1);assert.deepEqual(log,['token','page']);
 });

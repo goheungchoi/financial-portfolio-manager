@@ -395,8 +395,10 @@ class KisReadOnlyClient {
   // Returns the page's raw rows and output2 as KIS gave them, whether KIS says more follows (tr_cont M or F), and the
   // continuation keys of this page's body (their names apart, for the log; values only to continue).
   // Its own short bound (review of L1): a 5-second timeout and no retry, so a stop waits at most about that behind a page.
+  // A list page never signs in (review of L1): with no valid token held it fails at once (the read ends partial) and the
+  // app's next ordinary request signs in as today.
   async lendListPage({fk='',nk='',continuation='',timeoutMs=5000}={}){
-    await this.authenticate();await this.wait(550);
+    if(!(this.#token&&Date.now()<this.#expires))throw new KisError('TOKEN_NOT_HELD');await this.wait(550);
     const params=new URLSearchParams({EXCG_DVSN_CD:'00',PDNO:'',THCO_STLN_PSBL_YN:'Y',INQR_DVSN_1:'1',CTX_AREA_FK200:typeof fk==='string'?fk:'',CTX_AREA_NK100:typeof nk==='string'?nk:''});
     const result=await this.request('/uapi/domestic-stock/v1/quotations/lendable-by-company?'+params,{method:'GET',headers:{'content-type':'application/json',authorization:'Bearer '+this.#token,appkey:this.#credentials.appKey,appsecret:this.#credentials.appSecret,tr_id:'CTSC2702R',custtype:'P',tr_cont:continuation==='N'?'N':''},timeoutMs,noRetry:true});
     const body=result.body;if(body.rt_cd!=='0')throw rejected(body);if(!Array.isArray(body.output1))throw new KisError('INVALID_RESPONSE');
