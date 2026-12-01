@@ -208,7 +208,8 @@ class FundingLedger {
     const t=b=>{const x=Date.parse(b?.timestamp??'');return Number.isFinite(x)?x:null;};
     if(!kr||!(now-(t(kr)??-Infinity)<=BALANCE_FRESH_MS))throw fail('FUNDING_BALANCE_STALE','a Korean balance read within two minutes is required');
     if(us&&!(now-(t(us)??-Infinity)<=BALANCE_FRESH_MS))throw fail('FUNDING_BALANCE_STALE','a U.S. balance read within two minutes is required');
-    const kc=FundingLedger.krCash(kr);if(kc.overnight&&!Number.isFinite(kc.kCash))throw fail('FUNDING_BALANCE_STALE','KIS\'s overnight balance could not be checked');const kCash=kc.kCash;if(!Number.isFinite(kCash))throw fail('FUNDING_BALANCE_STALE','Korean cash is unknown');
+    const kc=FundingLedger.krCash(kr);if(kc.overnight&&!Number.isFinite(kc.kCash))throw fail('FUNDING_BALANCE_STALE','KIS\'s overnight balance could not be checked');
+    if(kc.missing)throw Object.assign(fail('FUNDING_BALANCE_STALE','KIS\'s balance is missing a figure the cash check needs'),{missingField:true});const kCash=kc.kCash;if(!Number.isFinite(kCash))throw fail('FUNDING_BALANCE_STALE','Korean cash is unknown');
     const fxOf=v=>{const ts=typeof v?.timestamp==='number'?v.timestamp:Date.parse(v?.timestamp??'');return v?.usdKRW>0&&Number.isFinite(ts)&&now-ts<=FX_FRESH_MS?v.usdKRW:null;};
     const rate=fxOf(us?.fx)??fxOf(appRate);
     return {kCash,uCash:us&&Number.isFinite(us.cash)?us.cash:0,reportedKRW:Math.max(0,Number(us?.unsettled?.buyKRW)||0),rate,kr,us};
@@ -228,9 +229,19 @@ class FundingLedger {
   // cash, as before. In it (the reading flagged overnight, or used provisionally): the smallest figure fundingReading
   // attached (settlement-check.cjs holdCash), never the un-netted D+2 figure; none attached or not a number gives NaN,
   // so the check refuses and no room is given.
-  static krCash(kr){const overnight=Boolean(kr?.settlementCheck?.overnight||kr?.settlementProvisional);
+  // Item A2 (the user, 2026-12-01: "Yes inside 1.6.2."): outside the overnight state too, Korean cash is the smallest of
+  // deposit, settled cash and the D+2 cash the reading's own parts give (settlement-check.cjs expectedCash), so a reading
+  // whose settled cash is higher than its parts add up to never funds the difference. A live reading missing a CORE field
+  // (the parts cannot be added up; KIS's client always gives the raw fields): missing, NaN, so buys are refused and no
+  // room is given. A reading with no raw fields at all (a stand-in, never one from KIS's client) keeps the smaller of
+  // deposit and settled cash. A mock one keeps the smaller
+  // of deposit and settled cash (KIS's mock balance may not give the parts; said in its basis). A reading with no
+  // environment (stand-ins) keeps it too. Never raises the figure.
+  static krCash(kr){const SC=require('./settlement-check.cjs');const overnight=Boolean(kr?.settlementCheck?.overnight||kr?.settlementProvisional);
     if(overnight)return {overnight,kCash:Number.isFinite(kr?.holdCash?.kCash)?kr.holdCash.kCash:NaN,basis:kr?.holdCash?.basis??null};
-    return {overnight,kCash:Math.min(kr?.cash,Number.isFinite(kr?.settledCash)?kr.settledCash:kr?.cash),basis:null};}
+    const plain=Math.min(kr?.cash,Number.isFinite(kr?.settledCash)?kr.settledCash:kr?.cash),expected=SC.expectedCash(kr?.raw);
+    if(expected==null){if(kr?.environment==='live'&&kr?.raw&&typeof kr.raw==='object')return {overnight,missing:true,kCash:NaN,basis:SC.MISSING_BASIS};return {overnight,kCash:plain,basis:kr?.environment==='mock'&&kr?.raw?SC.MOCK_BASIS:null};}
+    return plain-expected>1?{overnight,kCash:expected,lowered:true,basis:SC.LOWER_BASIS}:{overnight,kCash:plain,basis:null};}// more than ₩1 apart, krCheck's own tolerance
   static holdBack(i,hold){if(!hold)return i;const f=require('./short-rules.cjs').shortfall(i.kr);if(!f.open)return i;
     if(!f.known)throw fail('SHORT_SHORTFALL_UNKNOWN',require('./short-rules.cjs').SHORTFALL_UNKNOWN_WORDS);
     return f.amount>0?{...i,kCash:i.kCash-f.amount,shortfall:f}:i;}
@@ -249,9 +260,11 @@ class FundingLedger {
   // revision is sent. pendingRevision is the marker the engine then saves with the order.
   async admitRevision({order,market,price,balance,environment=null}){
     return this.lock(async()=>{
-      const account=baseAccount(order.accountKey);const i=FundingLedger.holdBack(await this.inputs(market,balance,{account,environment}),order.madeBy!=='ticket'&&this.drawsKorean(market));
+      const account=baseAccount(order.accountKey);const prev=this.row(order.id),next=FundingLedger.commitment({...order,pendingRevision:{price}},prev);const delta=Math.max(0,(next?.amount??0)-(prev?.amount??0));
+      // Item A2: a revision that needs no more cash is not refused for a figure missing from KIS's live balance.
+      let raw;try{raw=await this.inputs(market,balance,{account,environment});}catch(e){if(!(e?.missingField&&delta<=0))throw e;raw=null;}
+      const i=raw?FundingLedger.holdBack(raw,order.madeBy!=='ticket'&&this.drawsKorean(market)):null;
       const c=this.commitments(account);if(c.overCommitted)throw fail('FUNDING_OVERCOMMITTED','a broker fill exceeded what was committed; review before new buys');
-      const prev=this.row(order.id),next=FundingLedger.commitment({...order,pendingRevision:{price}},prev);const delta=Math.max(0,(next?.amount??0)-(prev?.amount??0));
       if(delta>0){const check=this.check({market,cost:delta,commitments:c,inputs:i});if(!check.fits)throw fail('INSUFFICIENT_CAPACITY',check.detail);}
       if(next){this.write(next);this.event(order.id,{kind:'commitment',from:prev?.state??null,to:next.state,amount:next.amount,currency:next.currency,reason:'revision sent; the higher of the old and new prices stays committed until KIS confirms it'});}
       return {delta};});

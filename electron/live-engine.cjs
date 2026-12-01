@@ -72,7 +72,7 @@ class LiveEngine {
   wonRule(balance){if(this.market!=='US'||!this.funding)return {};let room=null;
     try{const kr=this.krReading?.()??null,rate=balance?.fx?.usdKRW>0?balance.fx.usdKRW:null;if(kr&&rate)room=this.funding.capacityFrom({account:this.identity(),market:'US',kr,us:balance,rate});}catch{room=null;}
     // Item A: while KIS nets last night's settlement, the room is worked from the same smallest figure the check uses, said.
-    let basis=null;try{basis=this.krReading?.()?.holdCash?.basis??null;}catch{basis=null;}
+    let basis=null;try{const r=this.krReading?.();basis=r?FundingLedger.krCash(r).basis??null:null;}catch{basis=null;}
     return {wonRule:{rule:WON_RULE,...(Number.isFinite(room)?{roomUSD:Math.floor(room*100)/100,asOf:balance?.timestamp??null}:{roomUSD:null}),...(basis?{cashBasis:basis}:{})}};}
   integratedFunding(snapshot){if(this.market!=='US'||!this.buyingPower)return 0;try{return this.buyingPower(snapshot)?.fromKRWUSD||0;}catch{return 0;}}
   funded(snapshot){return (Number.isFinite(snapshot?.reportedTotal)&&snapshot.reportedTotal>0)||this.integratedFunding(snapshot)>0;}

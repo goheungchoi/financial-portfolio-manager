@@ -11,7 +11,8 @@ const RATE=1300,RHO=RATE*1.02,NOW=Date.parse('2026-11-11T00:30:00+09:00');
 function overnightRaw({dnca=5000000,bfdyBuy=2000000,bfdyFee=300,bfdySell=0}={}){return {dnca_tot_amt:dnca,nxdy_excc_amt:dnca,prvs_rcdl_excc_amt:dnca,bfdy_buy_amt:bfdyBuy,thdt_buy_amt:0,bfdy_sll_amt:bfdySell,thdt_sll_amt:0,bfdy_tlex_amt:bfdyFee,thdt_tlex_amt:0,scts_evlu_amt:0,tot_evlu_amt:dnca};}
 const snap=(raw,at,extra={})=>{const check=SC.krCheck(raw);return {accountKey:'acct',environment:'live',timestamp:new Date(at).toISOString(),cash:raw.dnca_tot_amt,settledCash:raw.prvs_rcdl_excc_amt,raw,...(check?{settlementCheck:check}:{}),...extra};};
 // The evening's consistent reading: D+2 already net of the day's buy.
-const evening=(settled=2999700)=>({accountKey:'acct',environment:'live',timestamp:new Date(NOW-3600000).toISOString(),cash:5000000,settledCash:settled,raw:{}});
+// Its raw fields consistent (A2: a live reading's own parts must add up to its settled cash).
+const evening=(settled=2999700)=>({accountKey:'acct',environment:'live',timestamp:new Date(NOW-3600000).toISOString(),cash:5000000,settledCash:settled,raw:{dnca_tot_amt:5000000,nxdy_excc_amt:settled,prvs_rcdl_excc_amt:settled,bfdy_buy_amt:0,thdt_buy_amt:5000000-settled,bfdy_sll_amt:0,thdt_sll_amt:0,bfdy_tlex_amt:0,thdt_tlex_amt:0}});
 function setup(kr){const db=new DatabaseSync(':memory:');const s={kr,now:NOW,fxAt:NOW};
   const us=()=>({accountKey:'acct:US',environment:'live',cash:0,timestamp:new Date(s.now).toISOString(),fx:{usdKRW:RATE,timestamp:s.fxAt},unsettled:{buyKRW:0}});
   const L=new FundingLedger(db,{clock:()=>s.now,fresh:async m=>m==='KR'?s.kr:us(),fx:()=>({usdKRW:RATE,timestamp:s.fxAt})});L.init();
@@ -62,7 +63,7 @@ test('the reviews\' U.S. room equals the check\'s and says its basis during the 
   // The Korean context's buying power while the hold applies (live.fundingHold, as main wires it).
   const k=new LiveEngine(new DatabaseSync(':memory:'),{request:async()=>({})},()=>({status:'connected',snapshot:{accountKey:'acct',environment:'live',cash:0,holdings:[]}}));
   const main=require('node:fs').readFileSync(require('node:path').join(__dirname,'../electron/main.cjs'),'utf8');
-  assert.ok(main.includes("live.fundingHold=()=>{const r=krFunding();return r?.holdCash&&Number.isFinite(r.holdCash.kCash)?{fundingCashKRW:Math.floor(r.holdCash.kCash),cashBasis:r.holdCash.basis}:null;};"));
+  assert.ok(main.includes("live.fundingHold=()=>{const r=krFunding();if(!r)return null;const c=require('./funding-ledger.cjs').FundingLedger.krCash(r);return c.basis?{fundingCashKRW:Number.isFinite(c.kCash)?Math.floor(c.kCash):null,cashBasis:c.basis}:null;};"));
   assert.ok(require('node:fs').readFileSync(require('node:path').join(__dirname,'../electron/live-engine.cjs'),'utf8').includes("...(this.market==='KR'&&this.fundingHold?"));assert.ok(k);
 });
 

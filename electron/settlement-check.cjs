@@ -73,9 +73,18 @@ class BalanceHold {
 // own Korean cash (min of its cash and settled cash). Never the un-netted D+2 or D+1 figure. Null when a figure is
 // missing or not a number, or the earlier reading is of another account: the check then refuses as before.
 const HOLD_BASIS='KIS is netting last night\'s settlement: the smallest of the deposit, the cash expected once KIS has netted it, and the last reading before';
+// The D+2 cash a Korean reading's own parts give (deposit − previous-day and today's buys + sales − fees; a missing fee
+// field counts as 0), or null when a CORE field is missing or not a number.
+function expectedCash(raw){if(!raw||typeof raw!=='object'||CORE.some(k=>!num(raw[k])))return null;const v=k=>num(raw[k])?raw[k]:0;
+  const e=raw.dnca_tot_amt-v('bfdy_buy_amt')-v('thdt_buy_amt')+v('bfdy_sll_amt')+v('thdt_sll_amt')-v('bfdy_tlex_amt')-v('thdt_tlex_amt');return num(e)?e:null;}
+// Item A2 (the user, 2026-12-01: "Yes inside 1.6.2."): the wording of the two other cases where the check's Korean cash
+// differs from KIS's figures.
+const LOWER_BASIS='KIS\'s settled cash is higher than its own figures add up to (deposit − buys + sales − fees): the smaller amount';
+const MISSING_BASIS='KIS\'s live balance is missing a figure the cash check needs: buys wait for a complete reading';
+const MOCK_BASIS='KIS\'s mock balance does not give the figures the cash check uses: the smaller of the deposit and settled cash';
 function holdCash({raw,held=null,account=null}){
-  if(!raw||typeof raw!=='object'||CORE.some(k=>!num(raw[k])))return null;const v=k=>num(raw[k])?raw[k]:0;const deposit=raw.dnca_tot_amt;
-  const expected=deposit-v('bfdy_buy_amt')-v('thdt_buy_amt')+v('bfdy_sll_amt')+v('thdt_sll_amt')-v('bfdy_tlex_amt')-v('thdt_tlex_amt');
+  if(!raw||typeof raw!=='object'||CORE.some(k=>!num(raw[k])))return null;const deposit=raw.dnca_tot_amt;
+  const expected=expectedCash(raw);
   let earlier=null;if(held){if(account!=null&&String(held.accountKey??'')!==String(account))return null;earlier=Math.min(held.cash,num(held.settledCash)?held.settledCash:held.cash);if(!num(earlier))return null;}
   if(!num(expected))return null;return {kCash:Math.min(deposit,expected,...(earlier==null?[]:[earlier])),deposit,expected,earlier,basis:HOLD_BASIS};
 }
@@ -125,4 +134,4 @@ class UsBalanceHold {
     return {balance:snapshot,held:false,provisional:true,reason};
   }
 }
-module.exports={krCheck,BalanceHold,BOUND_MS,CORE,FIELDS,HOLD_BASIS,holdCash,fundingReading,usDebit,UsBalanceHold};
+module.exports={krCheck,BalanceHold,BOUND_MS,CORE,FIELDS,HOLD_BASIS,LOWER_BASIS,MOCK_BASIS,MISSING_BASIS,expectedCash,holdCash,fundingReading,usDebit,UsBalanceHold};

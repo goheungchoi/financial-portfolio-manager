@@ -297,7 +297,7 @@ app.whenReady().then(async () => {
   // overnight state the fresh reading with the smallest cash figure attached; otherwise the reading in use.
   const krFunding=()=>require('./settlement-check.cjs').fundingReading({snapshot:kisState.snapshot??null,fresh:kisState.heldReading??null,consistent:balanceHold?.consistent??null});
   usLive.krReading=()=>krFunding();
-  live.fundingHold=()=>{const r=krFunding();return r?.holdCash&&Number.isFinite(r.holdCash.kCash)?{fundingCashKRW:Math.floor(r.holdCash.kCash),cashBasis:r.holdCash.basis}:null;};
+  live.fundingHold=()=>{const r=krFunding();if(!r)return null;const c=require('./funding-ledger.cjs').FundingLedger.krCash(r);return c.basis?{fundingCashKRW:Number.isFinite(c.kCash)?Math.floor(c.kCash):null,cashBasis:c.basis}:null;};
   // One funding ledger for both markets' buys (electron/funding-ledger.cjs): checked under one lock against balances read
   // fresh for the check, with the rate read within two minutes; no funding regime is verified, so the shared-pool rule applies.
   const fundingLedger=new (require('./funding-ledger.cjs').FundingLedger)(store.db,{krHold:b=>{const c=balanceHold?.consistent;return require('./settlement-check.cjs').holdCash({raw:b.raw,held:c&&c.accountKey===b.accountKey&&!c.settlementCheck?.overnight?c:null,account:b.accountKey});},fresh:async market=>{if(market==='KR'){await refreshKisBalance();return krFunding();}try{await automation.refreshUS?.();}catch{}const u=usHeldReading??usSnapshot;return kisState.snapshot&&u?.accountKey===kisState.snapshot.accountKey+':US'?u:null;},
