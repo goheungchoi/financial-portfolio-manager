@@ -22,6 +22,9 @@ const PAGE_CAP=100,TIME_CAP_MS=5*60000,PAGE_GAP_MS=2000,RETRY_MS=10*60000,TRIES_
 // read) when a short may be needed, during the Korean regular session after the quiet time (09:10 to 15:30 KST), at most
 // REFRESHES_PER_DAY a day, never within 10 minutes of the last read's start (daily or refresh, whatever its outcome).
 const REFRESHES_PER_DAY=12,REFRESH_FROM=QUIET_TO,REFRESH_TO=15*60+30;
+// Stage L4: whether "Read now" may read outside 09:10 to 15:30 KST (still 10 minutes apart, within the day's refreshes and
+// never in the quiet time). The user's question (asked by the planner); false until they answer.
+const READ_NOW_ANY_TIME=false;
 const kstDay=t=>new Date(t+9*3600000).toISOString().slice(0,10),kstMinute=t=>{const d=new Date(t+9*3600000);return d.getUTCHours()*60+d.getUTCMinutes();};
 const str=v=>typeof v==='string'?v:v==null?'':String(v);
 const sane=q=>q==null||Number.isSafeInteger(q)&&q>=0&&q<=1e12;// review of L1: odd quantities are skipped, never stored
@@ -44,10 +47,26 @@ class LendList{
   // opened for a short sale). The same gates as the daily read; Korean regular session after the quiet time only (outside
   // it no short can be sent, and the 08:40 daily read covers the scout's pre-open run); the last read of any kind began
   // 10 minutes ago or more; at most REFRESHES_PER_DAY refreshes today; none after a request-limit refusal today.
-  refreshDue({now=this.clock(),needed=false,shortsOn=false,connected=false,tradingDay=false}={}){
-    const m=kstMinute(now);if(!needed||!shortsOn||!connected||!tradingDay||this.running||m<REFRESH_FROM||m>=REFRESH_TO)return false;const today=this.readsOn(kstDay(now));
-    if(today.some(r=>r.error==='RATE_LIMITED')||today.filter(r=>r.kind==='refresh').length>=REFRESHES_PER_DAY)return false;
-    const last=this.reads(1)[0];return !last||now-last.startedAt>=RETRY_MS;}
+  refreshDue({needed=false,...g}={}){return needed&&this.refreshWhy(g)===null;}
+  // Why a refresh (or Read now) may not start now, in plain words, or null. anyTime: Read now with READ_NOW_ANY_TIME on.
+  refreshWhy({now=this.clock(),shortsOn=false,connected=false,tradingDay=false,anyTime=false}={}){const m=kstMinute(now);
+    if(!shortsOn)return 'short selling is off';if(!connected)return 'not connected';if(this.running)return 'a read is running';
+    if(m>=QUIET_FROM&&m<QUIET_TO)return 'the market is opening (08:55 to 09:10)';if(!anyTime&&(!tradingDay||m<REFRESH_FROM||m>=REFRESH_TO))return 'outside 09:10 to 15:30 on a trading day';
+    const today=this.readsOn(kstDay(now));if(today.some(r=>r.error==='RATE_LIMITED'))return 'KIS\'s request limit was reached today';
+    if(today.filter(r=>r.kind==='refresh').length>=REFRESHES_PER_DAY)return 'the day\'s limit is reached';
+    const last=this.reads(1)[0];if(last&&now-last.startedAt<RETRY_MS)return 'read less than 10 minutes ago';return null;}
+  // Stage L4: what Short & leverage shows: the state of the list, KIS's industry groups with their stocks (most shares
+  // first), and the rows from a short's own check apart with their time.
+  screenView({industryOf=()=>null,nameOf=()=>null,now=this.clock(),shortsOn=true}={}){
+    const all=this.rows(),list=all.filter(r=>r.from!=='order check'),reads=this.reads(50),lastComplete=reads.find(r=>r.complete)??null;
+    const state=!shortsOn?'off':!list.length&&!lastComplete?'none':!lastComplete?'partial':kstDay(lastComplete.startedAt)!==kstDay(now)?'old':'today';
+    const groups=new Map();for(const r of list){let g=null;try{g=industryOf(r.symbol);}catch{g=null;}const k=typeof g==='string'&&g.trim()?g.trim().slice(0,30):'Unclassified';
+      const e=groups.get(k)??{name:k,stocks:0,withShares:0,items:[]};e.stocks++;if(r.tradable>0)e.withShares++;let nm=null;try{nm=nameOf(r.symbol);}catch{nm=null;}e.items.push({symbol:r.symbol,name:nm??r.name??null,tradable:r.tradable});groups.set(k,e);}
+    for(const g of groups.values())g.items.sort((a,b)=>(b.tradable??-1)-(a.tradable??-1)||(a.symbol<b.symbol?-1:1));
+    const newest=list.reduce((m,r)=>Number.isFinite(r.readAt)&&r.readAt>m?r.readAt:m,0);
+    return {state,listReadAt:lastComplete?.startedAt??(newest||null),stocks:list.length,withShares:list.filter(r=>r.tradable>0).length,
+      groups:[...groups.values()].sort((a,b)=>b.stocks-a.stocks||(a.name<b.name?-1:1)),
+      orderCheck:all.filter(r=>r.from==='order check').map(r=>{let nm=null;try{nm=nameOf(r.symbol);}catch{}return {symbol:r.symbol,name:nm??r.name??null,tradable:r.tradable,readAt:r.readAt};})};}
   // Stage L2: a short's own exact read before it is sent (the per-stock CTSC2702R in prepare) writes that stock's row.
   // A refused exact read (not lendable, or too few shares) carries no figures and writes nothing: the stored row may still
   // say lendable until the next whole read. Nothing is written while a whole read runs (it would overwrite it).
@@ -115,4 +134,4 @@ function screenLendable(db,now=Date.now(),{shortsOff=false}={}){if(shortsOff)ret
   // updates some figures of it); with partial rows only, a stock not among them is unknown, said once.
   if(!last)return {map,stored:false,note:'lendable: the lending list was read only in part'};
   const old=now-last.startedAt>24*3600000;return {map,stored:true,note:old?'lendable: the lending list is more than a day old':null};}
-module.exports={LendList,lendingFacts,screenLendable,LENDING_BASIS,PAGE_CAP,TIME_CAP_MS,PAGE_GAP_MS,RETRY_MS,TRIES_PER_DAY,REFRESHES_PER_DAY,kstDay};
+module.exports={LendList,lendingFacts,screenLendable,LENDING_BASIS,READ_NOW_ANY_TIME,PAGE_CAP,TIME_CAP_MS,PAGE_GAP_MS,RETRY_MS,TRIES_PER_DAY,REFRESHES_PER_DAY,kstDay};

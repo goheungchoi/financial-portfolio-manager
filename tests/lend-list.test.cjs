@@ -270,3 +270,40 @@ test('L3 planner\'s point: 0 and notOnList only once KIS\'s whole list is known 
   f=LL.lendingFacts(L,{symbols:['990001','990002'],now:c.now});assert.deepEqual(f.tradable,{'990001':9});assert.deepEqual(f.notOnList,['990002']);
   sl=LL.screenLendable(L.db,c.now);assert.equal(sl.stored,true);r=FS.run('b = lendable("990002")\nprint(b)',{lendable:sl.map,lendableStored:sl.stored});assert.match(r.lines[0],/^0/);
 });
+
+test('stage L4: why Read now does not start, in plain words; Read now outside the session is one constant (off until the user answers)',async()=>{
+  const LL=require('../electron/lend-list.cjs');assert.equal(LL.READ_NOW_ANY_TIME,false);
+  const at=hm=>Date.parse(`2099-03-02T${hm}:00+09:00`);const on={shortsOn:true,connected:true,tradingDay:true};const {L,c}=setup(at('10:00'));
+  assert.equal(L.refreshWhy({...on,shortsOn:false,now:at('10:00')}),'short selling is off');assert.equal(L.refreshWhy({...on,connected:false,now:at('10:00')}),'not connected');
+  assert.equal(L.refreshWhy({...on,now:at('09:00')}),'the market is opening (08:55 to 09:10)');assert.equal(L.refreshWhy({...on,now:at('19:00')}),'outside 09:10 to 15:30 on a trading day');
+  assert.equal(L.refreshWhy({...on,now:at('19:00'),anyTime:true}),null,'with the constant on: allowed in the evening');assert.equal(L.refreshWhy({...on,tradingDay:false,now:at('12:00')}),'outside 09:10 to 15:30 on a trading day');
+  assert.equal(L.refreshWhy({...on,now:at('10:00')}),null);c.now=at('10:00');await L.readWhole({page:kis([{rows:[row('990001',1)],more:false}]).page,kind:'refresh',...fast});
+  assert.equal(L.refreshWhy({...on,now:at('10:05')}),'read less than 10 minutes ago');assert.equal(L.refreshWhy({...on,now:at('10:05'),anyTime:true}),'read less than 10 minutes ago','still 10 minutes apart');
+  for(let i=1;i<12;i++){c.now=at('10:00')+i*600000;await L.readWhole({page:kis([{rows:[row('990001',1)],more:false}]).page,kind:'refresh',...fast});}
+  assert.equal(L.refreshWhy({...on,now:at('12:10')}),'the day\'s limit is reached');
+  const r=setup(at('10:00'));await r.L.readWhole({page:async()=>{throw new Error('RATE_LIMITED');},kind:'refresh',...fast});assert.equal(r.L.refreshWhy({...on,now:at('11:00')}),'KIS\'s request limit was reached today');
+});
+
+test('stage L4: the screen view: states, KIS industry groups with their stocks (most shares first), a short\'s own check apart; the summary line',async()=>{
+  const {lendingSummary}=await import('../src/lending-summary.mjs');const at=hm=>Date.parse(`2099-03-02T${hm}:00+09:00`);let {L,c}=setup(at('10:00'));
+  const ind={'990001':'Fixture Chemicals','990002':'Fixture Chemicals','990003':'ETF/ETN'};const opt={industryOf:s=>ind[s]??null,nameOf:s=>'Fixture '+s};
+  let v=L.screenView({...opt,now:c.now});assert.equal(v.state,'none');assert.equal(lendingSummary(v),'Stocks KIS lends · not read yet');
+  assert.equal(lendingSummary(L.screenView({...opt,shortsOn:false})),'Stocks KIS lends · short selling is off');
+  await L.readWhole({page:kis([{rows:[row('990001',3),row('990002',30),row('990003',0),row('990004',1)],more:false}]).page,...fast});L.putOne('990005',{tradable:9},at('10:30'));
+  v=L.screenView({...opt,now:at('11:00')});assert.equal(v.state,'today');assert.deepEqual([v.stocks,v.withShares],[4,3]);
+  assert.deepEqual(v.groups.map(g=>[g.name,g.stocks,g.withShares]),[['Fixture Chemicals',2,2],['ETF/ETN',1,0],['Unclassified',1,1]]);assert.deepEqual(v.groups[0].items.map(i=>[i.symbol,i.tradable]),[['990002',30],['990001',3]]);
+  assert.deepEqual(v.orderCheck.map(i=>[i.symbol,i.tradable,i.readAt]),[['990005',9,at('10:30')]]);
+  assert.equal(lendingSummary(v),'Stocks KIS lends · 3 with shares, read 03-02 10:00');
+  assert.equal(lendingSummary(L.screenView({...opt,now:at('11:00')+86400000})),'Stocks KIS lends · 3 with shares, not read today (last 03-02 10:00)');
+  ({L,c}=setup(at('10:00')));await L.readWhole({page:kis([{rows:[row('990001',4)],more:true,fk:'F',nk:'N'},{rows:[],more:true}],{failAt:1}).page,...fast});
+  assert.equal(lendingSummary(L.screenView({...opt,now:at('10:05')})),'Stocks KIS lends · 1 with shares, read only in part');
+});
+
+test('stage L4: Read now goes through the same limits and says why; the section is mounted under Korea → Short selling only; nothing on Home or the phone',()=>{
+  const main=fs.readFileSync(path.join(__dirname,'../electron/main.cjs'),'utf8');
+  assert.ok(main.includes("ipcMain.handle('lending:read-now',event=>{authorize(event);const g=lendGates(),L=require('./lend-list.cjs');const why=lendList.refreshWhy({...g,anyTime:L.READ_NOW_ANY_TIME});"));
+  assert.ok(main.includes("if(why)return {started:false,why,view:lendView()};startLendRead('refresh',g.stillOk);"));assert.ok(main.includes("ipcMain.handle('lending:get',event=>{authorize(event);return lendView();});"));
+  const sl=fs.readFileSync(path.join(__dirname,'../src/ShortLeverage.tsx'),'utf8');assert.ok(sl.includes("{market==='KR'&&x.key==='short'&&<LendingSection/>}"));
+  for(const f of ['Dashboard.tsx','PhoneSettings.tsx'])if(fs.existsSync(path.join(__dirname,'../src',f)))assert.ok(!fs.readFileSync(path.join(__dirname,'../src',f),'utf8').includes('LendingSection'),f);
+  assert.ok(!/lend/i.test(fs.readFileSync(path.join(__dirname,'../electron/phone-commands.cjs'),'utf8').replace(/lendable/g,'')),'nothing on the phone');
+});

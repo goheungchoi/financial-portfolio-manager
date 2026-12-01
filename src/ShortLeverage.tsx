@@ -3,6 +3,7 @@ import {Note} from './Note';
 import {Card,Row,Switch,NumberField} from './SettingsUI';
 import {useEffect,useState} from 'react';
 import {shortConfirmLines,coverStopsWords} from './short-confirm.mjs';
+import {LendingSection} from './LendingSection';
 type Section={enabled:boolean;auto:boolean;[key:string]:number|boolean|string|null};
 type Policy={leveragedEtps:Section;margin:Section;short:Section};
 type Position={symbol:string;name:string;factor:number;kind:string;value:number;heldDays:number|null;short:boolean};
@@ -59,6 +60,7 @@ function MarketCard({name,market,data,busy,environment,onSave}:{name:string;mark
       </>}
       <Row title="Submit automatically" hint="Off: each order waits for your approval"><Switch label={`${name} automatic ${x.allow}`} disabled={!p.enabled} checked={p.auto} onChange={v=>set(x.key,'auto',v)}/></Row>
       {x.key==='short'&&p.enabled&&<Row title="Trail the cover stop" hint={p.trailingStop?'The app\'s cover stop follows the low of confirmed prices and only moves down.':'Off: the cover stop stays at its level above the sale price.'}><Switch label={`${name} trail the cover stop`} checked={p.trailingStop===true} onChange={v=>set(x.key,'trailingStop',v)}/></Row>}
+      {market==='KR'&&x.key==='short'&&<LendingSection/>}
       {p.enabled&&x.fields.map(([key,label,kind,min,max,step])=>kind==='source'?<Row key={key} title={label}><select aria-label={`${name} ${label}`} value={p[key] as string} onChange={ev=>set(x.key,key,ev.target.value)}><option value="self">KIS own (자기)</option><option value="distribution">KSFC distribution (유통)</option></select></Row>:<Row key={key} title={label.replace(/ \((%|days|business days)\)$/,'')}><NumberField label={`${name} ${label}`} {...(key==='coverBeforeDays'?{integer:true,errorText:'Whole business days, 1–20'}:{})} min={min!} max={max!} step={step??0.1} unit={/business days/.test(label)?'business days':/days/.test(label)?'days':'%'} value={p[key] as number} onChange={v=>set(x.key,key,v)}/></Row>)}
     </div>;})}
     {asking&&(()=>{const paths=data.creditPaths??{},lines=shortConfirmLines(draft.short,{pathsOpen:paths.short?.executable===true&&paths.cover?.executable===true,automatic:paths.short?.automatic===true,coverStops:data.coverStops??null});return <div className="notice" role="dialog" aria-label="Turn on short selling">

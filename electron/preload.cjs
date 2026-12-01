@@ -4,6 +4,8 @@ contextBridge.exposeInMainWorld('portfolio', {
   reconnectConnection: kind => ipcRenderer.invoke('connections:reconnect',kind),
   exportJournal: () => ipcRenderer.invoke('events:export'),
   lendingRefresh: () => ipcRenderer.invoke('lending:refresh'),
+  getLending: () => ipcRenderer.invoke('lending:get'),
+  lendingReadNow: () => ipcRenderer.invoke('lending:read-now'),
   getPortfolio:()=>ipcRenderer.invoke('portfolio:get'),refreshPortfolio:()=>ipcRenderer.invoke('portfolio:refresh'),reassignSector:symbol=>ipcRenderer.invoke('sectors:reassign',symbol),setInstrumentMetadata:(symbol,value)=>ipcRenderer.invoke('portfolio:metadata',symbol,value),
   getCosts:()=>ipcRenderer.invoke('costs:get'),saveCosts:value=>ipcRenderer.invoke('costs:save',value),getTaxProfile:()=>ipcRenderer.invoke('costs:tax-profile'),addOpeningLot:value=>ipcRenderer.invoke('costs:add-opening-lot',value),addIncome:value=>ipcRenderer.invoke('costs:add-income',value),removeIncome:id=>ipcRenderer.invoke('costs:remove-income',id),declareIncome:(year,value)=>ipcRenderer.invoke('costs:declare-income',year,value),setFundClass:(symbol,value)=>ipcRenderer.invoke('costs:fund-class',symbol,value),removeOpeningLot:id=>ipcRenderer.invoke('costs:remove-opening-lot',id),saveTaxProfile:value=>ipcRenderer.invoke('costs:save-tax-profile',value),
   getExposure:()=>ipcRenderer.invoke('exposure:get'),saveExposurePolicy:(market,value)=>ipcRenderer.invoke('exposure:save-policy',market,value),setProductOverride:(symbol,factor)=>ipcRenderer.invoke('exposure:set-override',symbol,factor),setProductSingleStock:(symbol,value)=>ipcRenderer.invoke('exposure:set-single-stock',symbol,value),

@@ -710,6 +710,13 @@ app.whenReady().then(async () => {
   // The exact per-stock read before a short is sent writes that stock's row (lend-list.cjs putOne).
   live.onLendRead=(symbol,figures)=>{try{lendList.putOne(symbol,figures);}catch{}};
   ipcMain.handle('lending:refresh',event=>{authorize(event);return {started:lendRefresh()};});
+  // Stage L4: Short & leverage's "Stocks KIS lends": the stored list as shown, and Read now through the refresh limits
+  // (READ_NOW_ANY_TIME decides whether it may read outside 09:10 to 15:30), saying why when it does not start.
+  const lendView=()=>{const g=lendGates(),L=require('./lend-list.cjs');const view=lendList.screenView({industryOf:s=>automation.kisIndustry?.(s)??null,nameOf:s=>master.get(s)?.name??null,shortsOn:g.shortsOn});
+    return {...view,running:lendList.running,readNow:{why:lendList.refreshWhy({...g,anyTime:L.READ_NOW_ANY_TIME})}};};
+  ipcMain.handle('lending:get',event=>{authorize(event);return lendView();});
+  ipcMain.handle('lending:read-now',event=>{authorize(event);const g=lendGates(),L=require('./lend-list.cjs');const why=lendList.refreshWhy({...g,anyTime:L.READ_NOW_ANY_TIME});
+    if(why)return {started:false,why,view:lendView()};startLendRead('refresh',g.stillOk);return {started:true,view:lendView()};});
   const readTime=x=>{const v=typeof x==='number'?x:Date.parse(x);return Number.isFinite(v)?v:null;};
   detectFlows=()=>{try{const s=kisState.snapshot;if(!s?.accountKey)return;latchStart(s.accountKey);const us=usSnapshot?.accountKey===s.accountKey+':US'?usSnapshot:null;try{brokerBalances.record(s.accountKey,'KR',kisState.heldReading??s);if(us)brokerBalances.record(s.accountKey,'US',usHeldReading??us);}catch{}
     if(us&&us!==lastInFlightReading){lastInFlightReading=us;try{const r=inFlight.observe(s.accountKey,{us,orders:usLive?.orders()??[],fx:automation.fx?.()?.usdKRW??null,netting:us.settlementProvisional?null:(()=>{try{const t=inFlightOf(s.accountKey);return fundingTransfers.peekNet(s.accountKey,{us,orders:usLive?.orders()??[],fx:automation.fx?.()?.usdKRW??null,openOrderIds:new Set((t?.open??[]).filter(p=>p.side==='Buy').map(p=>String(p.id))),openBuysUSD:t?.buysUSD??0,reportedOpenIds:require('./valuation.cjs').reportedOpenIds(t)});}catch{return null;}})(),krwGroups:(()=>{try{return fundingTransfers.current(s.accountKey).krwRouteGroups;}catch{return null;}})()});for(const n of r.notes)automation.log(require('node:crypto').randomUUID(),'System','U.S. settlement tracking',n);}catch(e){readingFailed('U.S. settlement tracking',e);}
