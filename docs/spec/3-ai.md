@@ -147,7 +147,11 @@ with an AI decision maker, never in an emergency (`skippable`, `:735`).
    at the last *successful decision* (table `review_gate`), and lists reasons: holdings, orders, cash, affordability,
    sessions, execution switches, risk and protection, conditional orders closed, cumulative price moves (half the
    trigger for holdings, the full trigger for candidates), entry/invalidation levels crossed, filings and important
-   news, waits whose check time came, pending decisions whose market opened (`review-gate.cjs:57-99`). It carries a
+   news, waits whose check time came, pending decisions whose market opened (`review-gate.cjs:57-99`). Its cash is the
+   review's cash (item A3: the Korean figure the cash check applies when that is missing or lower). So the start and
+   the end of the overnight state (or of a lowered or missing reading) each count as a cash move of that size, with
+   affordability flips. A missing figure drops KRW from the gate's total, which reads as a large move. In `'observe'`
+   this is only logged; with the gate `'on'`, each starts one review, which is accepted (the planner, 2026-12-01). It carries a
    backstop time (`nextBackstopAt`). Console lines: **Review skipped · nothing decision-relevant changed** (`:740`),
    or, when the review runs, **Why this review runs** / **Review gate · would skip** (`:762`). Every check is logged to
    `review_gate_log` (`gateLog`, `:737`).
