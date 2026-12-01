@@ -64,3 +64,15 @@ test('both contexts get the full block; the review\'s texts and fingerprints are
   const big={planByTime:{holdings:[]},filler:'x'.repeat(S.SCOUT_REQUEST_BYTES)};
   await assert.rejects(new A.AnthropicClient('sk-ant-fixture-limit-key-0000000',transport).scout(big,{openaiModel:'claude-opus-5-5',reasoningEffort:'medium'}),e=>e.message==='CONTEXT_TOO_LARGE');assert.equal(sent,0);
 });
+
+test('a group\'s held share is "not known", never 0, when the equity it is a share of is not known above 0; read and nothing held in it: 0',()=>{
+  const record={timestamp:Date.parse('2026-12-01T00:00:00Z'),plan:{cashTargetPct:30,horizonGroups:[{name:'Core',plannedPct:40},{name:'Swing',plannedPct:20}],targets:[{symbol:'990001',role:'hold',horizonGroup:'Core'}]}};
+  for(const markets of [[],[{market:'KR',equity:undefined,cash:null}],[{market:'KR',equity:0,cash:0}]]){const b=P.build({holdings:[],markets,record});
+    assert.deepEqual(b.groups.map(g=>g.actualPct),['not known','not known'],JSON.stringify(markets));assert.equal(b.cash.actualPct,'not known');assert.equal(b.notInAGroup.actualPct,'not known');}
+  // The scout with every account unavailable, and a review context with no equity.
+  assert.deepEqual(P.fromScoutAccounts([{market:'KR',status:'unavailable'}],{usdKRW:null,record}).groups.map(g=>g.actualPct),['not known','not known']);
+  assert.deepEqual(P.fromReviewContext({market:'KR',positions:{}},{record}).groups.map(g=>g.actualPct),['not known','not known']);
+  // Read, with a holding outside the groups: Core and Swing 0, not in a group 10.
+  const b=P.build({holdings:[{symbol:'990002',quantity:10,price:1e5,market:'KR'}],markets:[{market:'KR',equity:1e7,cash:9e6}],record});
+  assert.deepEqual(b.groups.map(g=>g.actualPct),[0,0]);assert.equal(b.notInAGroup.actualPct,10);assert.equal(b.cash.actualPct,90);
+});

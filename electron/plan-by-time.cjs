@@ -42,7 +42,7 @@ function build({holdings=[],markets=[],usdKRW=null,record=null,fills=[],now=Date
   if(!plan){out.groups='not stated';return out;}
   const groups=Array.isArray(plan.horizonGroups)?plan.horizonGroups:null;
   if(!groups){out.groups='not stated';}else{const claimed=new Map();for(const h of held){const g=targets.get(h.symbol)?.horizonGroup;if(g&&groups.some(x=>x.name===g)){const v=valueOf(h);claimed.set(g,claimed.get(g)===null||v==null?null:(claimed.get(g)??0)+v);}}
-    out.groups=groups.map(g=>({name:g.name,plannedPct:g.plannedPct??NOT,actualPct:claimed.has(g.name)?pct(claimed.get(g.name))??'not known':0}));
+    out.groups=groups.map(g=>({name:g.name,plannedPct:g.plannedPct??NOT,actualPct:!(equity>0)?'not known':claimed.has(g.name)?pct(claimed.get(g.name))??'not known':0}));// never 0 for an unknown equity (review of stage (c), 2026-12-01)
     const inGroups=held.filter(h=>{const g=targets.get(h.symbol)?.horizonGroup;return g&&groups.some(x=>x.name===g);});const free=held.filter(h=>!inGroups.includes(h)).reduce((n,h)=>{const v=valueOf(h);return n==null||v==null?null:n+v;},0);
     out.notInAGroup={actualPct:pct(free)??'not known'};if(plan.sharesOver100)out.plannedOver100=true;}
   out.cash={plannedPct:plan.cashTargetPct??NOT,actualPct:pct(cash)??'not known'};return out;}
