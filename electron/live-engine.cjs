@@ -574,7 +574,7 @@ class LiveEngine {
     // Stage 1b: the other short lots of the stock in the balance, so a KIS date naming one of them is said so.
     const otherLots=order.credit?.kind==='cover'?(()=>{try{const b=this.riskBalance??this.getConnection().snapshot;return (b?.shorts??[]).filter(s=>s.symbol===order.symbol&&s.loanDate!==order.credit.loanDate).map(s=>s.loanDate);}catch{return [];}})():[];
     const creditCheck=order.credit?require('./short-rules.cjs').creditRowCheck(order,res.chain,otherLots):null;
-    const next={...order,resultCosts,fillPrice,...(res.loanDate?{lotLoanDate:res.loanDate}:{}),...(creditCheck?{creditCheck}:{}),reconciledAt:Date.now(),...((res.status==='Filled'||res.filled>0&&closed)&&!order.filledObservedAt?{filledObservedAt:Date.now()}:{}),filled:res.filled,status:res.status,reason:null,
+    const next={...order,resultCosts,fillPrice,...(res.loanDate?{lotLoanDate:res.loanDate}:{}),...(creditCheck?{creditCheck}:{}),reconciledAt:Date.now(),...((res.status==='Filled'||res.filled>0&&closed)&&!order.filledObservedAt?{filledObservedAt:Date.now()}:{}),...(Number(res.filled)>(Number(order.filled)||0)?{lastFillSeenAt:Date.now()}:{}),filled:res.filled,status:res.status,reason:null,
       ...(res.closedReason?{closedReason:res.closedReason}:{}),currentBrokerOrderId:res.current,...(res.currentPrice?{currentPrice:res.currentPrice}:{}),chain:res.chain,...(res.outside.length&&!order.handsOff?{handsOff:{at:Date.now(),changes:res.outside}}:{})};
     this.save(next);if(creditCheck&&!order.creditCheck){try{this.onCreditCheck?.(next);}catch{}}return next;}
   orderReconciliation(){
@@ -602,7 +602,9 @@ class LiveEngine {
   async readHistory(day=this.day()){let key=null;try{key=this.identity();}catch{}if(key)this.resetHistoryFor(key);
     const report=await this.broker.request('orders',{startDate:day,endDate:day});let after=null;try{after=this.identity();}catch{}
     if(!after||key&&after!==key)return {report,recorded:false,key:after};if(!key)this.resetHistoryFor(after);
-    this.recordHistory(report,day);if(day===this.day())this.historyReadAt=Date.now();return {report,recorded:true,key:after};}
+    // onHistoryRead: after today's whole history is recorded and its read time set (item B: a Korean buy's funding is
+    // released by KIS's evidence right after such a read, not only when a balance reading arrives).
+    this.recordHistory(report,day);if(day===this.day()){this.historyReadAt=Date.now();try{this.onHistoryRead?.(day);}catch{}}return {report,recorded:true,key:after};}
   // The business days the app did not read, once per account and start: from backfillFrom() (the day the app was last
   // reading, that day included, in this market's own days; undefined while the account is not known yet) to yesterday,
   // within the last 31 calendar days (the buy-back block reaches 30). Read one at a time, a second apart, off the tick:

@@ -633,6 +633,33 @@ within two minutes (`FUNDING_BALANCE_STALE`); when a rate is needed it must be r
    (`releaseSettled`, `:101-105`; called from `main.cjs:477`). Korea: by age, 3 Korean business days after the trade
    day, at each balance reading (`releaseAgedKR`, `:110-119`; called from `main.cjs:504`; `business-days.cjs:35-40`).
    Each release is an append-only row in `funding_releases`.
+4b. **Korean filled part, by KIS's evidence** (item B, the user, 2026-12-01: "Fix the double count"; `releaseEvidenceKR`;
+   called from main.cjs `evidenceKR` at each Korean balance reading, beside the release by age, and right after each
+   recorded history read of today, `live.onHistoryRead`, with the Korean reading in use, at most 5 minutes old). Korean cash (kCash) reads KIS's D+2
+   cash, which nets a day's filled buys once KIS lists them, so keeping the commitment as well subtracted the purchase
+   twice for three business days (U.S. room 0 after a purchase near the cash left). One reading R releases the filled
+   part of every app Korean buy of a trade day together, or none, when: R is consistent (no `settlementCheck`: neither
+   the overnight state nor the relation off, checked by the ledger itself as well; not held or provisional; every CORE
+   field present); R was taken on a Korean business day (on another day KIS's "today" is still the last business day, so
+   no evidence release then; age covers it); R's buy total for that day (`thdt_buy_amt`, or `bfdy_buy_amt` for the Korean
+   business day before) is at least the gross amount of every Korean buy fill of that day in KIS's order history, the
+   app's and outside ones (a purchase made in KIS's app never stands in for an app fill KIS has not counted), every such
+   amount above 0, each app order found there with its filled quantity (through its revisions), and also at least the
+   app's own fills of that day from its order records (filled × fill price; an unknown fill price gives no evidence
+   release); that history was read at or after R's time (an earlier day: after its 20:00 KST close; a Monday release for a Friday buy needs Friday's history read after 20:00), so a purchase made
+   after the read cannot stand in for an app fill, and the release waits for the next history read otherwise; R was
+   taken at least 60 s after each fill was last seen (`lastFillSeenAt`, which the engine refreshes whenever an order's
+   fills grow; else `filledObservedAt`), and the ledger's filled quantity equals the order record's; R is of the
+   account. Limits (independent review): the proof assumes KIS's daily order history lists every buy its balance counts
+   (a purchase the balance counts but the history leaves out would act as an unseen outside purchase; it would need
+   KIS's balance to lag its own history by a minute or more); and R's day is R's Seoul date, so a reading taken before
+   KIS rolls today's buys into the previous day's would cite the wrong field (the release is still right: the relation
+   proves D+2 cash is netted). Otherwise release by age only.
+   Only the filled part, never more than filled and never the unfilled remainder (U8); a later fill releases the
+   difference; age and evidence never double-release. The row's reason is "settled by evidence" and its `citationId`
+   names R (time, the buy total used, D+2 cash, deposit) and the history (time, fills, gross). A later inconsistent
+   reading takes nothing back: the release records that KIS had netted the purchase, and a bad reading has its own
+   guards.
 
 **Known limit (audit item 2; confirmed).** The **unfilled remainder** of a cancelled or expired buy is never released:
 `filledCents` excludes it (`:91`) and every release path covers the filled part only. An unfilled day order is saved

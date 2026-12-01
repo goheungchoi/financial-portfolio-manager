@@ -669,6 +669,18 @@ app.whenReady().then(async () => {
   // Item 9 section 4 (A): the held cash changes for the headline series.
   performance.held=account=>flowDetector.heldParts(account);
   // S4a: historical restatements (stage 3.3/3.4: discovery, preview, approval) are gone.
+  // Item B: a Korean buy's funding released by KIS's evidence (funding-ledger.cjs releaseEvidenceKR), from the Korean
+  // reading in use (never a held or provisional one; the ledger also requires it consistent, of a Korean business day and
+  // at most 5 minutes old) and the day's KIS order history (today's read time, or an earlier day's last recorded row).
+  // Run at each balance reading and right after each history read of today (live.onHistoryRead), since today's history
+  // must be read at or after the reading. A fill that arrives between the reading and the history read makes the
+  // history's gross exceed the reading's total, so nothing is released until a later reading covers it.
+  const evidenceKR=()=>{const s=kisState.snapshot;if(!s?.accountKey||kisState.heldReading||s.settlementProvisional)return;
+    try{const history={rows:day=>live.history(day),readAt:day=>{let today=null;try{today=live.day();}catch{}
+        if(day===today)return live.historyKey===s.accountKey&&Number.isFinite(live.historyReadAt)?live.historyReadAt:null;
+        const r=store.db.prepare('SELECT MAX(seenAt) t FROM broker_orders WHERE accountKey=? AND day=?').get(s.accountKey,day);return Number.isFinite(r?.t)?r.t:null;}};
+      for(const x of fundingLedger.releaseEvidenceKR(s.accountKey,s,history))automation.log(require('node:crypto').randomUUID(),'System','Korean settlement',`Buy ${x.orderId}: KIS's balance lists the purchases of ${x.tradeDay} (${x.field}); its funding is released`);}catch(e){readingFailed('Korean settlement',e);}};
+  live.onHistoryRead=()=>evidenceKR();
   const readTime=x=>{const v=typeof x==='number'?x:Date.parse(x);return Number.isFinite(v)?v:null;};
   detectFlows=()=>{try{const s=kisState.snapshot;if(!s?.accountKey)return;latchStart(s.accountKey);const us=usSnapshot?.accountKey===s.accountKey+':US'?usSnapshot:null;try{brokerBalances.record(s.accountKey,'KR',kisState.heldReading??s);if(us)brokerBalances.record(s.accountKey,'US',usHeldReading??us);}catch{}
     if(us&&us!==lastInFlightReading){lastInFlightReading=us;try{const r=inFlight.observe(s.accountKey,{us,orders:usLive?.orders()??[],fx:automation.fx?.()?.usdKRW??null,netting:us.settlementProvisional?null:(()=>{try{const t=inFlightOf(s.accountKey);return fundingTransfers.peekNet(s.accountKey,{us,orders:usLive?.orders()??[],fx:automation.fx?.()?.usdKRW??null,openOrderIds:new Set((t?.open??[]).filter(p=>p.side==='Buy').map(p=>String(p.id))),openBuysUSD:t?.buysUSD??0,reportedOpenIds:require('./valuation.cjs').reportedOpenIds(t)});}catch{return null;}})(),krwGroups:(()=>{try{return fundingTransfers.current(s.accountKey).krwRouteGroups;}catch{return null;}})()});for(const n of r.notes)automation.log(require('node:crypto').randomUUID(),'System','U.S. settlement tracking',n);}catch(e){readingFailed('U.S. settlement tracking',e);}
@@ -676,7 +688,9 @@ app.whenReady().then(async () => {
       if(!us.settlementProvisional)try{const t=inFlightOf(s.accountKey);fundingTransfers.observeUS(s.accountKey,{us,orders:usLive?.orders()??[],fx:automation.fx?.()?.usdKRW??null,openOrderIds:new Set((t?.open??[]).filter(p=>p.side==='Buy').map(p=>String(p.id))),openBuysUSD:t?.buysUSD??0,reportedOpenIds:require('./valuation.cjs').reportedOpenIds(t)});}catch(e){readingFailed('U.S. funding transfers',e);}}
     if(s!==lastFundingKR&&!s.settlementProvisional){lastFundingKR=s;try{fundingTransfers.observeKR(s.accountKey,{korea:s,orders:live.orders()});}catch(e){readingFailed('U.S. funding transfers',e);}}
     // S1b: Korean filled buys release their funding by age (3 Korean business days after the order's day).
-    try{for(const x of fundingLedger.releaseAgedKR(s.accountKey))automation.log(require('node:crypto').randomUUID(),'System','Korean settlement',`Buy ${x.orderId}: settled by age, 3 Korean business days after its trade date ${x.tradeDay}; its funding is released`);}catch(e){readingFailed('Korean settlement',e);}const funding=require('./integrated-settlement.cjs').settlement(us),route=fundingOf(s.accountKey);const kr=(Number.isFinite(s.settledCash)?s.settledCash:s.cash)-(route?(route.krwUnpaidKRW??route.krwKRW):funding.confirmedKRW);
+    try{for(const x of fundingLedger.releaseAgedKR(s.accountKey))automation.log(require('node:crypto').randomUUID(),'System','Korean settlement',`Buy ${x.orderId}: settled by age, 3 Korean business days after its trade date ${x.tradeDay}; its funding is released`);}catch(e){readingFailed('Korean settlement',e);}
+    // Item B: and by KIS's evidence (evidenceKR, below), at each reading and right after each history read of today.
+    evidenceKR();const funding=require('./integrated-settlement.cjs').settlement(us),route=fundingOf(s.accountKey);const kr=(Number.isFinite(s.settledCash)?s.settledCash:s.cash)-(route?(route.krwUnpaidKRW??route.krwKRW):funding.confirmedKRW);
     // The tracker's own changes to the U.S. basis (late pre-tracking fills, conflicts, age closes, fee differences) are
     // explained, never flows (stage 2b.4).
     for(const flow of flowDetector.observe(s.accountKey,{usExplained:range=>inFlight.explained(s.accountKey,range),krCash:kr,

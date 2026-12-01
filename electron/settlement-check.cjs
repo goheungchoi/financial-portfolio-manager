@@ -100,4 +100,4 @@ class UsBalanceHold {
     return {balance:snapshot,held:false,provisional:true,reason};
   }
 }
-module.exports={krCheck,BalanceHold,BOUND_MS,usDebit,UsBalanceHold};
+module.exports={krCheck,BalanceHold,BOUND_MS,CORE,FIELDS,usDebit,UsBalanceHold};

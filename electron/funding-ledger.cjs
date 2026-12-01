@@ -99,10 +99,10 @@ class FundingLedger {
   // 'age:<orderId>' or 'evidence:<orderId>'), with event
   // 'released by age' or 'released by evidence'. The unfilled remainder of a live or cancelled order is not covered (U8).
   // Nothing left to release (already released, a sale, no commitment) does nothing, so a repeat is harmless.
-  releaseSettled({orderId,why='age',at=this.clock()}){if(!['age','evidence'].includes(why))throw new Error('INVALID_RELEASE');const row=this.row(String(orderId));if(!row||row.state==='released')return {cents:0};
+  releaseSettled({orderId,why='age',at=this.clock(),citation=null}){if(!['age','evidence'].includes(why))throw new Error('INVALID_RELEASE');const row=this.row(String(orderId));if(!row||row.state==='released')return {cents:0};
     const left=Math.max(0,FundingLedger.filledCents(row)-this.releasedCents(orderId));if(!(left>0))return {cents:0};
     const reconciliationId=`${why}:${orderId}`,n=this.db.prepare('SELECT COUNT(*) n FROM funding_releases WHERE reconciliationId=?').get(reconciliationId).n;
-    this.db.prepare('INSERT INTO funding_releases(id,orderId,account,cents,route,reconciliationId,at,reason,citationId) VALUES(?,?,?,?,?,?,?,?,?)').run(`${reconciliationId}:release${n?':'+(n+1):''}`,String(orderId),row.account,left,null,reconciliationId,at,why==='age'?'settled by age':'settled by evidence',null);
+    this.db.prepare('INSERT INTO funding_releases(id,orderId,account,cents,route,reconciliationId,at,reason,citationId) VALUES(?,?,?,?,?,?,?,?,?)').run(`${reconciliationId}:release${n?':'+(n+1):''}`,String(orderId),row.account,left,null,reconciliationId,at,why==='age'?'settled by age':'settled by evidence',typeof citation==='string'?citation.slice(0,500):null);
     this.event(String(orderId),{kind:why==='age'?'released by age':'released by evidence',cents:left});return {cents:left};}
   // Settlement simplification S1b: a Korean buy has no tracker piece, so its filled part is released by age here, at each
   // balance reading: 3 Korean business days after its order's trade day (the Seoul date the engine records; else the
@@ -117,6 +117,69 @@ class FundingLedger {
     if(!due.length)return [];const out=[];this.db.exec('SAVEPOINT funding_kr_age');
     try{for(const d of due){const r=this.releaseSettled({orderId:d.orderId,why:'age',at:now});if(r.cents)out.push({...d,cents:r.cents});}this.db.exec('RELEASE funding_kr_age');}
     catch(e){this.db.exec('ROLLBACK TO funding_kr_age');this.db.exec('RELEASE funding_kr_age');throw e;}
+    return out;}
+  // Item B (the user, 2026-12-01: "Fix the double count"; artifacts/reviews/2026-12-01-phone-and-live-issues/itemB-design.md):
+  // a filled Korean buy's funding is released by KIS's evidence, not only by age. KIS's D+2 cash (prvs_rcdl_excc_amt,
+  // which kCash reads) nets a day's filled buys once KIS lists them, so keeping the commitment as well subtracted the
+  // purchase twice. One reading R proves it, from KIS's own breakdown, for every app buy of a trade day together:
+  // (1) R is consistent (no settlementCheck: neither the overnight state nor the relation off; not held or provisional;
+  // every CORE field present), so its D+2 cash = deposit − buys + sales − fees; (2) R's buy total for that day
+  // (thdt_buy_amt for R's own day, bfdy_buy_amt for the Korean business day before) is at least the gross amount of every
+  // Korean buy fill of that day in KIS's order history, the app's and outside ones (a purchase made in KIS's app never
+  // stands in for an app fill KIS has not counted yet), with each app order found there with its filled quantity;
+  // (3) that history was read at or after R's time (or, for an earlier day, after that day's 20:00 KST close); R's day is a
+  // Korean business day; the relation is checked here too; every counted amount is above 0 and KIS's total also covers the
+  // app's own fills from its records; (4) R was taken at least 60 s after each counted fill was last seen (lastFillSeenAt, refreshed whenever an order's fills grow; else filledObservedAt), and the ledger's filled quantity is the order record's; (5) R is of this account. All of a day's app
+  // buys are released by one reading, or none. Only the filled part, never more than filled (releaseSettled caps at
+  // filled − released), never the unfilled remainder (U8); age stays the backstop and the two never double-release.
+  // history: {rows(day): KIS order rows of the day, readAt(day): ms or null}. One savepoint. Returns the releases.
+  releaseEvidenceKR(account,reading,history,{now=this.clock(),krOpen=null}={}){const B=require('./business-days.cjs'),{norm}=require('./order-chain.cjs'),{CORE,krCheck}=require('./settlement-check.cjs');
+    const acc=baseAccount(account);if(!reading||baseAccount(reading.accountKey??'')!==acc||reading.settlementCheck||reading.settlementProvisional||reading.settlementHeld)return [];
+    const raw=reading.raw??{};if(CORE.some(k=>!(typeof raw[k]==='number'&&Number.isFinite(raw[k]))))return [];
+    // The guard does not depend on the caller: KIS's own relation is checked here too (planner's review of item B, 3).
+    try{if(krCheck(raw))return [];}catch{return [];}
+    const t=Date.parse(reading.timestamp??'');if(!Number.isFinite(t)||!history||typeof history.rows!=='function'||typeof history.readAt!=='function')return [];
+    // The reading in use, at most 5 minutes old (it is also used right after a history read, planner's review of item B).
+    if(now-t>300000)return [];
+    let open=krOpen;if(!open){let cal=new Map();try{cal=new Map(this.db.prepare('SELECT day,open FROM kr_calendar').all().map(r=>[r.day,Boolean(r.open)]));}catch{}open=d=>cal.has(d)?cal.get(d):null;}
+    const rDay=B.dateIn('KR',t);
+    // On a day that is not a Korean business day KIS's "today" is still the last business day, so its previous-day figure
+    // could stand in for another day's purchases: no evidence release then; age covers it (planner's review of item B, 4).
+    if(!B.isBusinessDay('KR',rDay,{krOpen:open}))return [];let prev=rDay;for(let i=0;i<15;i++){prev=new Date(Date.parse(prev+'T00:00:00Z')-86400000).toISOString().slice(0,10);if(B.isBusinessDay('KR',prev,{krOpen:open}))break;}
+    const fieldOf=day=>day===rDay?'thdt_buy_amt':day===prev?'bfdy_buy_amt':null;
+    let orders=new Map();try{orders=new Map(this.db.prepare('SELECT payload FROM live_intents').all().map(r=>JSON.parse(r.payload)).map(o=>[String(o.id),o]));}catch{}
+    const dayOf=o=>{const at=Number.isFinite(o?.acceptedAt)?o.acceptedAt:o?.createdAt;return /^\d{4}-\d{2}-\d{2}$/.test(o?.day??'')?o.day:Number.isFinite(at)?B.dateIn('KR',at):null;};
+    const groups=new Map();for(const c of this.rows(acc)){if(c.market!=='KR'||c.state==='released')continue;if(!(FundingLedger.filledCents(c)-this.releasedCents(c.orderId)>0))continue;
+      const o=orders.get(String(c.orderId)),tradeDay=dayOf(o);
+      if(!tradeDay||!fieldOf(tradeDay))continue;if(!groups.has(tradeDay))groups.set(tradeDay,[]);groups.get(tradeDay).push({c,o});}
+    const due=[];
+    for(const [day,members] of groups){const field=fieldOf(day);
+      // (4) every app buy of the day seen filled at least 60 s before R, with its fill quantity known.
+      const seenAt=o=>Number.isFinite(o?.lastFillSeenAt)?o.lastFillSeenAt:o?.filledObservedAt;
+      if(members.some(({c,o})=>!o||!(o.filled>0)||!Number.isFinite(seenAt(o))||t<seenAt(o)+60000||Number(c.filledQty)!==Number(o.filled)))continue;
+      // (3) the day's history recent enough.
+      let readAt=null;try{readAt=history.readAt(day);}catch{readAt=null;}const closeAt=Date.parse(day+'T20:00:00+09:00');
+      // The reading's own day: the history read at or after the reading, so no purchase made after the read can stand in for
+      // an app fill (planner's review of item B, 2); an earlier day: read after its 20:00 KST close.
+      if(!Number.isFinite(readAt)||!(day===rDay?readAt>=t:readAt>=closeAt))continue;
+      let rows=[];try{rows=history.rows(day)??[];}catch{continue;}if(!Array.isArray(rows))continue;
+      const buys=rows.filter(r=>r&&r.side==='Buy'&&Number(r.filled)>0);if(buys.some(r=>!(Number(r.executionAmount)>0)))continue;// a zero amount proves nothing (review, 1)
+      // Each app order in the history with its filled quantity (its revisions and their descendants included).
+      const found=members.every(({o})=>{const ids=new Set([o.brokerOrderId,o.currentBrokerOrderId,...(o.brokerOrderIds??[]),...(o.revisions??[]).map(r=>r?.to)].map(norm).filter(Boolean));if(!ids.size)return false;
+        for(let grew=true;grew;){grew=false;for(const h of rows){const id=norm(h?.orderId);if(id&&!ids.has(id)&&ids.has(norm(h.originalOrderId))){ids.add(id);grew=true;}}}
+        return buys.filter(r=>ids.has(norm(r.orderId))).reduce((n,r)=>n+Number(r.filled),0)>=o.filled;});
+      if(!found)continue;
+      // (2) KIS's buy total for the day covers every buy fill of that day it lists.
+      const gross=buys.reduce((n,r)=>n+Number(r.executionAmount),0);if(!(raw[field]>=gross))continue;
+      // And at least the app's own fills of the day from its order records (filled × fill price), released or not; an unknown
+      // fill price gives no evidence release (review, 1).
+      const own=[...orders.values()].filter(o=>o&&baseAccount(o.accountKey??'')===acc&&o.side==='Buy'&&!/:/.test(o.symbol??'')&&Number(o.filled)>0&&dayOf(o)===day);
+      if(own.some(o=>!(Number(o.fillPrice)>0)))continue;const ownGross=own.reduce((n,o)=>n+Number(o.filled)*Number(o.fillPrice),0);if(!(raw[field]>=ownGross))continue;
+      const citation=`reading ${new Date(t).toISOString()}: ${field} ${raw[field]}, prvs_rcdl_excc_amt ${raw.prvs_rcdl_excc_amt}, dnca_tot_amt ${raw.dnca_tot_amt}; history ${new Date(readAt).toISOString()}: ${buys.length} buy fills, gross ${gross}`;
+      for(const {c} of members)due.push({orderId:String(c.orderId),tradeDay:day,citation,gross,field});}
+    if(!due.length)return [];const out=[];this.db.exec('SAVEPOINT funding_kr_evidence');
+    try{for(const d of due){const r=this.releaseSettled({orderId:d.orderId,why:'evidence',at:now,citation:d.citation});if(r.cents)out.push({orderId:d.orderId,tradeDay:d.tradeDay,cents:r.cents,field:d.field,gross:d.gross});}this.db.exec('RELEASE funding_kr_evidence');}
+    catch(e){this.db.exec('ROLLBACK TO funding_kr_evidence');this.db.exec('RELEASE funding_kr_evidence');throw e;}
     return out;}
   // Commitments of an account in each currency.
   commitments(account){const rows=this.rows(account).filter(c=>c.state!=='released').map(c=>this.effective(c));const sum=m=>rows.filter(c=>c.market===m).reduce((n,c)=>n+c.amount,0);
