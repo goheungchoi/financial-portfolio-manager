@@ -41,6 +41,11 @@ export function signInStopsLine(state){const s=(state?.desk?.signInStops??[]).fi
 // Review of item 9 (N3): hit stops that have been waiting 5 minutes on end, with the reason of that moment. Red status line.
 export function hitWaitsLine(state){const s=(state?.desk?.hitWaits??[]).filter(x=>typeof x?.symbol==='string');if(!s.length)return null;
   const one=x=>`The stop for ${x.symbol} was hit and is waiting: ${String(x.why??'').slice(0,160)}.`;return s.length===1?one(s[0]):`${one(s[0])} (+${s.length-1} more)`;}
+// Item 8 stage (c): Home's one line, the scout's groups held of planned, then cash, in the scout's order ("Plan by time: Core
+// 35% of 40% · Swing 6% of 20% · Cash 41% of 30%."). Absent when the plan states no groups.
+export function planByTimeLine(state){const b=state?.scout?.planOverview?.block;if(!b||!Array.isArray(b.groups)||!b.groups.length)return null;
+  const p=v=>typeof v==='number'?`${Math.round(v)}%`:'—';
+  return `Plan by time: ${[...b.groups.map(g=>`${g.name} ${p(g.actualPct)} of ${p(g.plannedPct)}`),...(b.cash?[`Cash ${p(b.cash.actualPct)} of ${p(b.cash.plannedPct)}`]:[])].join(' · ')}.`;}
 // Item 3c: holdings whose stops together cover fewer shares than are held. Information, not a fault (stops may be split):
 // one line naming the first, "(+N more)" for the rest, which Home's More names with each one's Dismiss.
 export function uncoveredLine(state){const u=(state?.desk?.unprotected??[]).filter(x=>x?.uncovered);if(!u.length)return null;const one=x=>x.coverUnknown||x.coveredQuantity==null?`${x.symbol} (cover of ${x.heldQuantity} not known)`:`${x.symbol} (${x.coveredQuantity} of ${x.heldQuantity})`;

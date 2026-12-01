@@ -202,22 +202,25 @@ function scoutsText(a){const list=plansOf(a);if(list===null)return 'The scout ru
   return fitReply(['The last scout runs, newest first (/scout n for one in full):'],list.slice(0,5).map((p,i)=>[`${i+1}. ${planLine(p)}`]),[]);}
 function scoutText(a,n,stock){const list=plansOf(a);if(list===null)return 'The scout runs could not be read. Check the Scout panel on the PC.';if(!list.length)return 'No scout runs yet.';
   const p=pick(list,n,30);if(p.text)return p.text;const plan=p.row.plan??{},targets=Array.isArray(plan.targets)?plan.targets.filter(t=>t&&typeof t==='object'):[];
+  const before=list[list.indexOf(p.row)+1]?.plan?.targets;const prev=Array.isArray(before)?before:null;
   if(stock!=null){const t=targets.find(x=>typeof x.symbol==='string'&&x.symbol.toUpperCase()===String(stock).toUpperCase());if(!t)return 'That run has no target with that stock code. /scout n lists its targets.';
     // The thesis at most about 1,000 characters, so the risks keep room; the risks then fill what is left, at whole
     // sentences (review of item 2).
     const thesis=typeof t.thesis==='string'?upTo(t.thesis,1000):'';const risks=sentences(typeof t.risks==='string'?t.risks:'');if(risks.length)risks[0]=[`Risks: ${risks[0][0]}`];
-    return fitReply([targetLine(t)+(Number.isFinite(t.targetWeightPct)?` · weight ${t.targetWeightPct}%`:''),`From the run of ${kstAt(p.row.timestamp)}.`,`Holding period: ${periodOf(t)??'not stated'}.`,...(thesis?[thesis]:[])],risks,[],CONTINUED);}
+    return fitReply([targetLine(t,prev)+(Number.isFinite(t.targetWeightPct)?` · weight ${t.targetWeightPct}%`:''),`From the run of ${kstAt(p.row.timestamp)}.`,`Holding period: ${periodOf(t)??'not stated'}.`,...(thesis?[thesis]:[])],risks,[],CONTINUED);}
   // The summary at most about 600 characters, then every target line that fits (the targets are the point of the
   // command; review of item 2), then "and N more; see the PC." for any left.
   const summary=typeof plan.summary==='string'?upTo(plan.summary,600):'';
   const head=[planLine(p.row),...(Number.isFinite(plan.cashTargetPct)?[`Cash target: ${plan.cashTargetPct}%.`]:[]),...(summary?[summary]:[])];
-  return fitReply(head,targets.map(t=>[targetLine(t)]),['/scout n stock for one target in full.']);}
+  return fitReply(head,targets.map(t=>[targetLine(t,prev)]),['/scout n stock for one target in full.']);}
 // A carried target is marked with when it was set: one of a market the run deferred ("carried"), or a held stock the run
 // did not restate ("not restated, carried"; the planner's ruling, 2026-12-01).
 const carriedMark=t=>{const at=Date.parse(typeof t.carriedFrom==='string'?t.carriedFrom:'');if(!Number.isFinite(at))return '';return ` (${t.notRestated===true?'not restated, carried':'carried'} from ${kstAt(at)})`;};
 // Item 8 stage (a): the scout's holding period and group ("Holding period: 60 days · Core"), when stated.
 const periodOf=t=>Number.isInteger(t?.horizonDays)&&t.horizonDays>0?`${t.horizonDays} days${str(t.horizonGroup,24)?' · '+str(t.horizonGroup,24):''}`:null;
-const targetLine=t=>`${str(t.role,20)??'target'} · ${str(t.symbol,24)??'?'} ${str(t.name,60)??''}`.trim()+(periodOf(t)?` · ${periodOf(t)}`:'')+carriedMark(t);
+// Item 8 stage (c): "(was N days)" when the run before stated another period for the same stock (prev: that run's targets).
+const wasMark=(t,prev)=>{const o=(prev??[]).find(x=>x&&x.symbol===t.symbol);return o&&Number.isInteger(o.horizonDays)&&o.horizonDays>0&&o.horizonDays!==t.horizonDays?` (was ${o.horizonDays} days)`:'';};
+const targetLine=(t,prev=null)=>`${str(t.role,20)??'target'} · ${str(t.symbol,24)??'?'} ${str(t.name,60)??''}`.trim()+(periodOf(t)?` · ${periodOf(t)}${wasMark(t,prev)}`:'')+carriedMark(t);
 function createExecutor({automation,equity=()=>null,launch=L}){
   const handling=new Set();// orders a /link or /nottaken is working on now: a second one waits its turn by refusing
   return {

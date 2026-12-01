@@ -2,6 +2,7 @@ import {useEffect,useState} from 'react';
 import type {ScoutState} from './RuntimeSettings';
 import {Note} from './Note';
 import {ScoutScreens} from './ScoutScreens';
+import {PlanOverview} from './PlanOverview';
 import './scout.css';
 const ROLE:Record<string,string>={hold:'Hold',add:'Add',candidate:'Candidate',trim:'Trim',exit:'Exit'};
 const ago=(t:number)=>{const m=Math.round((Date.now()-t)/60000);return m<1?'just now':m<60?`${m} min ago`:m<1440?`${Math.round(m/60)} h ago`:new Date(t).toLocaleDateString();};
@@ -39,6 +40,7 @@ export function ScoutPanel({onOpenChart,onNavigate}:{onOpenChart(symbol:string):
         return <>{h.notRestated.length>0&&<p className="muted small-line" aria-label="Held stocks not restated">Not restated in this run: {h.notRestated.map(x=>x.symbol).join(', ')} (carried from {kst(h.notRestated[0].carriedFrom)}).</p>}
           {h.notInPlan.length>0&&<p className="muted small-line" aria-label="Held stocks not in the plan">Not in this plan: {h.notInPlan.join(', ')} (held).</p>}</>;})()}
       {plan.targets.length>0&&<table className="compact-table scout-targets" aria-label="Scout plan"><thead><tr><th>Stock</th><th>Role</th><th>Target</th><th>Why</th></tr></thead><tbody>{plan.targets.map(t=><tr key={t.symbol}><td><button className="link-button" onClick={()=>onOpenChart(t.symbol)}>{t.name||t.symbol}</button><small> {t.symbol}</small></td><td><span className={`role-tag role-${t.role}`}>{ROLE[t.role]??t.role}</span></td><td>{t.targetWeightPct==null?'—':`${t.targetWeightPct}%`}</td><td title={t.risks?`Risks: ${t.risks}`:undefined}>{t.thesis}</td></tr>)}</tbody></table>}
+      <PlanOverview overview={scout.planOverview}/>
       {plan.substitutions?.length?<div className="scout-briefs" aria-label="Alternatives for stocks too large to buy"><h3>Too large to buy · alternatives checked</h3><ul>
         {plan.substitutions.map(s=><li key={s.forSymbol}><span className="brief-asked"><button className="link-button" onClick={()=>onOpenChart(s.forSymbol)}>{s.forSymbol}</button> {s.why}</span>
           {s.alternatives.map(a=><span key={a.symbol} className="brief-answer"><span className={`role-tag subst-${a.verdict}`}>{a.verdict==='chosen'?'Chosen':a.verdict==='rejected'?'Rejected':'Not researched'}</span> <button className="link-button" onClick={()=>onOpenChart(a.symbol)}>{a.symbol}</button>{a.exposure?` · ${a.exposure}`:''}{a.reason?` — ${a.reason}`:''}</span>)}</li>)}

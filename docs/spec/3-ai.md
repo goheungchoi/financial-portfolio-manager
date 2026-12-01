@@ -572,7 +572,10 @@ focus 400, a target's name 60, thesis 400, risks 300, a brief answer 400, retros
 exposure 160, reason 240); nothing about which periods, names or mix to choose. When the app cuts a text field it notes
 it (`kind: 'cut'`, "summary cut from N to M characters"). The run's log shows "Scout text cut" and "Scout horizon fields
 not stated" lines apart from "Scout targets left out"; nothing goes to the review or the phone. The phone's /scout shows a
-target's period ("· 60 days · Core") and, for one stock, "Holding period: 60 days · Core." Only the scout's version
+target's period ("· 60 days · Core") and, for one stock, "Holding period: 60 days · Core."; stage (c) adds " (was 90 days)" when
+the run before stated another period for the same stock (none for a stock new in the run or the oldest run). Stage (c)
+shows the plan on the screen: the Scout panel's Plan overview and Home's "Plan by time" line (spec 1-ui, `planOverview`);
+no setting, no AI call and no instruction change. Only the scout's version
 changed; the review's instruction version and both fingerprints are unchanged, so no Claude dry run is asked (its check
 reads the review's fingerprints). The scout's enforced Claude form counts 37 (28 before) against the guard of 54.
 

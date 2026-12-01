@@ -944,6 +944,24 @@ class Automation {
   // An open app order a hit cash stop may take back: a sale of its stock made by the app's agents (a review's, or a
   // conditional order's that is not a stop's), not yours, not taken over, regular session, with shares left: a proposal
   // inside its time, or an order at KIS with no cancel pending.
+  // Item 8 stage (c): the Scout panel's Plan overview and Home's line, from the plan in force and the balances already read
+  // (no KIS request): the planByTime block (groups planned beside held, cash, not in a group); by stock, each target's role,
+  // its planned share (of its own market) beside the share held now, its group and the scout's current period with when it
+  // was stated, and for a held stock the period planned at purchase; and how the plan changed over the last runs (targets
+  // added and dropped, a period or group changed from → to). No setting; the app only adds up and compares.
+  planOverview(scope){const rec=this.scoutStore.latest(scope);if(!rec?.plan)return null;const PBT=require('./plan-by-time.cjs');
+    const holdings=[],markets=[];for(const [e,m] of [[this.live,'KR'],[this.usLive,'US']]){if(!e)continue;let snap=null;try{snap=e.riskBalance??e.getConnection?.()?.snapshot;}catch{snap=null;}if(!snap)continue;
+      markets.push({market:m,equity:snap.reportedTotal,cash:snap.cash});for(const h of snap.holdings??[])if(h?.quantity>0)holdings.push({symbol:h.symbol,quantity:h.quantity,price:h.marketValue>0?h.marketValue/h.quantity:h.price,market:m});}
+    let usdKRW=null;try{usdKRW=this.fx?.()?.usdKRW??null;}catch{}const now=Date.now();const block=PBT.build({holdings,markets,usdKRW,record:rec,fills:this.planFills(),now});
+    const native=s=>{const m=/:/.test(s)?'US':'KR',eq=Number(markets.find(x=>x.market===m)?.equity),h=holdings.find(x=>x.symbol===s);return eq>0&&h?Math.round(h.quantity*h.price/eq*1000)/10:h?null:0;};
+    const per=new Map((block?.holdings??[]).map(h=>[h.symbol,h]));
+    const byStock=(rec.plan.targets??[]).map(t=>({symbol:t.symbol,name:t.name??null,role:t.role,plannedPct:t.targetWeightPct??null,heldPct:native(t.symbol),scoutNow:PBT.scoutNow(t,rec.plan,rec.timestamp,now),...(per.get(t.symbol)?{atPurchase:per.get(t.symbol).atPurchase}:{}),...(t.notRestated?{notRestated:true}:{})}));
+    let runs=[];try{runs=this.scoutStore.recent(scope,6)??[];}catch{runs=[];}
+    const changes=runs.slice(0,5).map((r,i)=>{const prev=runs[i+1]?.plan,cur=r.plan??{},was=new Map((prev?.targets??[]).map(t=>[t.symbol,t]));
+      const changed=prev?(cur.targets??[]).filter(t=>was.has(t.symbol)).flatMap(t=>{const o=was.get(t.symbol),out=[];if((o.horizonDays??null)!==(t.horizonDays??null))out.push({symbol:t.symbol,field:'period',from:o.horizonDays??null,to:t.horizonDays??null});
+        if((o.horizonGroup??null)!==(t.horizonGroup??null))out.push({symbol:t.symbol,field:'group',from:o.horizonGroup??null,to:t.horizonGroup??null});return out;}):[];
+      return {at:r.timestamp,groups:(cur.horizonGroups??null),added:prev?(cur.targets??[]).filter(t=>!was.has(t.symbol)).map(t=>t.symbol):[],dropped:prev?(prev.targets??[]).filter(t=>!(cur.targets??[]).some(x=>x.symbol===t.symbol)).map(t=>t.symbol):[],changed};});
+    return {planAt:rec.timestamp,block,byStock,changes};}
   // Item 8 stage (b): the filled orders of the connected accounts (trade_outcomes, from the broker), for the periods planned
   // at purchase (plan-by-time atPurchase).
   planFills(){const accounts=[this.live,this.usLive].flatMap(e=>{try{return e?[e.identity()]:[];}catch{return [];}});let rows=[];try{rows=this.db.prepare('SELECT payload FROM trade_outcomes').all().map(r=>JSON.parse(r.payload));}catch{return [];}
@@ -2868,7 +2886,7 @@ class Automation {
   scoutSessionOpts(){return {closedDays:new Set([...(this.closedDays??[]),...(this.officialClosedDays?.()??[])])};}
   // The screens of the latest run (a failure newer than the plan keeps its own), for the Scout panel when it opens them.
   scoutScreens(){return this.scoutStore.latestScreens(this.watchScope())??{runId:null,failed:false,at:null,screens:[]};}
-  scoutState(){const scope=this.watchScope();const timing=require('./scout-timing.cjs');const due=timing.dueSlot(this.config,this.scoutMarkets(),Date.now(),this.scoutSessionOpts());return {enabled:this.config.scoutEnabled,times:timing.nextTimes(this.config,this.scoutMarkets(),Date.now(),this.scoutSessionOpts()).map(x=>x.text),busy:Boolean(this.scouting),blocked:this.scoutAvailable(),lastError:this.scoutError??null,lastErrorDetail:this.scoutErrorDetail??null,failedAfter:this.scoutStore.failedAfter(scope),lastSlot:this.scoutStore.lastSlot(scope),dueSlot:due?.id??null,latest:this.scoutStore.latest(scope),screenRun:this.scoutStore.screensSummary(scope),screens:(()=>{try{return this.screenStatus?.()??null;}catch{return null;}})(),briefs:this.briefs.open(scope).map(({id,timestamp,request,asked})=>({id,timestamp,request,asked})),scorecard:this.scoutScorecardState(scope),planHoldings:this.scoutPlanHoldings(scope)};}
+  scoutState(){const scope=this.watchScope();const timing=require('./scout-timing.cjs');const due=timing.dueSlot(this.config,this.scoutMarkets(),Date.now(),this.scoutSessionOpts());return {enabled:this.config.scoutEnabled,times:timing.nextTimes(this.config,this.scoutMarkets(),Date.now(),this.scoutSessionOpts()).map(x=>x.text),busy:Boolean(this.scouting),blocked:this.scoutAvailable(),lastError:this.scoutError??null,lastErrorDetail:this.scoutErrorDetail??null,failedAfter:this.scoutStore.failedAfter(scope),lastSlot:this.scoutStore.lastSlot(scope),dueSlot:due?.id??null,latest:this.scoutStore.latest(scope),screenRun:this.scoutStore.screensSummary(scope),screens:(()=>{try{return this.screenStatus?.()??null;}catch{return null;}})(),briefs:this.briefs.open(scope).map(({id,timestamp,request,asked})=>({id,timestamp,request,asked})),scorecard:this.scoutScorecardState(scope),planHoldings:this.scoutPlanHoldings(scope),planOverview:(()=>{try{return this.planOverview(scope);}catch{return null;}})()};}
   // The Scout panel's two muted lines (the planner's ruling, 2026-12-01): held stocks whose target was carried because the
   // run did not restate it (notRestated, with when it was set), and held stocks with no target in the plan at all.
   scoutPlanHoldings(scope){try{const plan=this.scoutStore.latest(scope)?.plan;if(!plan)return null;const targets=plan.targets??[];const inPlan=new Set(targets.map(t=>t.symbol));
