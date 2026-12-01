@@ -13,8 +13,9 @@
 // While a reading is in the narrow state the app holds the last consistent reading of the same account for the account
 // value (display, the day's record, reviews, the loss check) and takes no baseline, peak, high, low or graph point from
 // it. A reading with a trade today ends the hold at once. With no earlier reading, or after 3 hours, the reading is
-// used (marked provisional) but still never for the baseline, peak, high, low or graph. Order checks never read the
-// held value: an order is prepared from a fresh balance and KIS's orderable quantity (kis-client.cjs prepareOrder).
+// used (marked provisional) but still never for the baseline, peak, high, low or graph. An order is prepared from a fresh
+// balance and KIS's orderable quantity (kis-client.cjs prepareOrder); the funding check read the held value until item A
+// (it refused every buy as stale) and now reads the fresh reading with the smallest cash figure (holdCash, below).
 
 const FIELDS=['dnca_tot_amt','nxdy_excc_amt','prvs_rcdl_excc_amt','bfdy_buy_amt','thdt_buy_amt','bfdy_sll_amt','thdt_sll_amt','bfdy_tlex_amt','thdt_tlex_amt','scts_evlu_amt','tot_evlu_amt'];
 const CORE=['dnca_tot_amt','nxdy_excc_amt','prvs_rcdl_excc_amt','bfdy_buy_amt','thdt_buy_amt','bfdy_sll_amt','thdt_sll_amt'];
@@ -64,6 +65,30 @@ class BalanceHold {
     return {balance:snapshot,held:false,provisional:true,reason};
   }
 }
+// Item A (the user, 2026-12-01: "Allow on the smallest figure." and "Buys are held to the smallest cash figure.";
+// artifacts/reviews/2026-12-01-phone-and-live-issues/itemA-design.md): while a Korean reading is in the overnight state
+// (held, or used provisionally after the bound or with none earlier), the funding check uses the smallest of the fresh
+// reading's deposit, the D+2 cash expected from its own parts (deposit − previous-day and today's buys + sales − fees,
+// the relation krCheck computes; a missing fee field counts as 0) and, when there is one, the last consistent reading's
+// own Korean cash (min of its cash and settled cash). Never the un-netted D+2 or D+1 figure. Null when a figure is
+// missing or not a number, or the earlier reading is of another account: the check then refuses as before.
+const HOLD_BASIS='KIS is netting last night\'s settlement: the smallest of the deposit, the cash expected once KIS has netted it, and the last reading before';
+function holdCash({raw,held=null,account=null}){
+  if(!raw||typeof raw!=='object'||CORE.some(k=>!num(raw[k])))return null;const v=k=>num(raw[k])?raw[k]:0;const deposit=raw.dnca_tot_amt;
+  const expected=deposit-v('bfdy_buy_amt')-v('thdt_buy_amt')+v('bfdy_sll_amt')+v('thdt_sll_amt')-v('bfdy_tlex_amt')-v('thdt_tlex_amt');
+  let earlier=null;if(held){if(account!=null&&String(held.accountKey??'')!==String(account))return null;earlier=Math.min(held.cash,num(held.settledCash)?held.settledCash:held.cash);if(!num(earlier))return null;}
+  if(!num(expected))return null;return {kCash:Math.min(deposit,expected,...(earlier==null?[]:[earlier])),deposit,expected,earlier,basis:HOLD_BASIS};
+}
+// The Korean reading the funding check and the reviews' buying room use: outside the overnight state the reading in use;
+// in it, the fresh KIS reading (its own time) with holdCash attached. snapshot: the reading in use (the held, consistent
+// one while held); fresh: the new reading while held (kisState.heldReading); consistent: the last consistent reading of
+// the same account (BalanceHold.consistent), for a provisional one.
+function fundingReading({snapshot,fresh=null,consistent=null}){
+  if(fresh&&fresh.accountKey&&snapshot?.accountKey===fresh.accountKey)return {...fresh,holdCash:holdCash({raw:fresh.raw,held:snapshot,account:fresh.accountKey})};
+  if(snapshot&&(snapshot.settlementProvisional||snapshot.settlementCheck?.overnight)){const earlier=consistent&&consistent!==snapshot&&consistent.accountKey===snapshot.accountKey&&!consistent.settlementCheck?.overnight?consistent:null;
+    return {...snapshot,holdCash:holdCash({raw:snapshot.raw,held:earlier,account:snapshot.accountKey})};}
+  return snapshot??null;
+}
 // C1d-1 (settlement clean-up, W6): a KIS U.S. reading taken while KIS moves the settlement of a KRW-funded U.S. buy. On
 // one morning a reading showed the settlement debit in U.S. cash (a negative balance) with the amount awaiting
 // settlement already 0, before KIS credited the KRW exchange; the Korean deposit still held the KRW. That reading set
@@ -100,4 +125,4 @@ class UsBalanceHold {
     return {balance:snapshot,held:false,provisional:true,reason};
   }
 }
-module.exports={krCheck,BalanceHold,BOUND_MS,CORE,FIELDS,usDebit,UsBalanceHold};
+module.exports={krCheck,BalanceHold,BOUND_MS,CORE,FIELDS,HOLD_BASIS,holdCash,fundingReading,usDebit,UsBalanceHold};

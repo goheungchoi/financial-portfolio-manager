@@ -25,8 +25,11 @@ const marketOf=o=>o.market==='US'||String(o.accountKey??'').endsWith(':US')?'US'
 class FundingLedger {
   // fresh(market): a fresh balance for that market (null when that market has no account); fx(): {usdKRW, timestamp};
   // regime: a verified funding regime, or null (unknown); alert(title, message).
-  constructor(db,{clock=Date.now,fresh=null,balance=null,fx=null,regime=null,buffer=BUFFER,alert=null}={}){
-    this.db=db;this.clock=clock;this.fresh=fresh;this.balanceOnly=balance;this.fxSource=fx;this.verifiedRegime=REGIMES.includes(regime)&&regime!=='unknown'?regime:null;this.buffer=buffer;this.alert=alert;this.queue=Promise.resolve();
+  // krHold (item A): reading → its smallest cash figure in KIS's overnight state (settlement-check.cjs holdCash paired with
+  // the last consistent reading), for a Korean reading that reaches the check without one (an engine's own prepared
+  // balance).
+  constructor(db,{clock=Date.now,fresh=null,balance=null,fx=null,regime=null,buffer=BUFFER,alert=null,krHold=null}={}){
+    this.db=db;this.clock=clock;this.fresh=fresh;this.krHold=krHold;this.balanceOnly=balance;this.fxSource=fx;this.verifiedRegime=REGIMES.includes(regime)&&regime!=='unknown'?regime:null;this.buffer=buffer;this.alert=alert;this.queue=Promise.resolve();
     db.exec('CREATE TABLE IF NOT EXISTS funding_commitments(orderId TEXT PRIMARY KEY,account TEXT NOT NULL,market TEXT NOT NULL,payload TEXT NOT NULL);CREATE TABLE IF NOT EXISTS funding_events(id INTEGER PRIMARY KEY,at INTEGER NOT NULL,orderId TEXT,payload TEXT NOT NULL);CREATE TABLE IF NOT EXISTS funding_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL)');
     // What settled buys released of their filled part (S1a/S1b: by KIS evidence or by age; stage 2b.3's reconciliation
     // releases and reversals are gone since S4b-2/S5). Append-only; a commitment counts its amount less what was
@@ -140,7 +143,7 @@ class FundingLedger {
     try{if(krCheck(raw))return [];}catch{return [];}
     const t=Date.parse(reading.timestamp??'');if(!Number.isFinite(t)||!history||typeof history.rows!=='function'||typeof history.readAt!=='function')return [];
     // The reading in use, at most 5 minutes old (it is also used right after a history read, planner's review of item B).
-    if(now-t>300000)return [];
+    if(now-t>300000||t>now+10000)return [];// and never stamped in the future (more than 10 s ahead; planner's review of item B)
     let open=krOpen;if(!open){let cal=new Map();try{cal=new Map(this.db.prepare('SELECT day,open FROM kr_calendar').all().map(r=>[r.day,Boolean(r.open)]));}catch{}open=d=>cal.has(d)?cal.get(d):null;}
     const rDay=B.dateIn('KR',t);
     // On a day that is not a Korean business day KIS's "today" is still the last business day, so its previous-day figure
@@ -198,13 +201,14 @@ class FundingLedger {
   async inputs(market,own,{account=null,environment=null,other}={}){
     // Ages are measured after every read has finished, just before the check (stage 1 review, P2: a slow read let
     // inputs older than the limit pass, measured from before the reads); the check follows with no further wait.
-    const fresh=async m=>m===market&&own?own:other!==undefined&&m!==market?other:(this.fresh?await this.fresh(m):null);const kr=await fresh('KR'),us=await fresh('US');const appRate=this.fxSource?.()??null;const now=this.clock();
+    const fresh=async m=>m===market&&own?own:other!==undefined&&m!==market?other:(this.fresh?await this.fresh(m):null);const withHold=b=>b&&(b.settlementCheck?.overnight||b.settlementProvisional)&&!b.holdCash&&this.krHold?{...b,holdCash:(()=>{try{return this.krHold(b);}catch{return null;}})()}:b;
+    const kr=withHold(await fresh('KR')),us=await fresh('US');const appRate=this.fxSource?.()??null;const now=this.clock();
     const env=environment??own?.environment??null;
     for(const [b,key,label] of [[kr,account,'Korean'],[us,account?account+':US':null,'U.S.']])if(b&&(key&&b.accountKey!==key||env&&b.environment!==env))throw fail('ACCOUNT_CHANGED',`the ${label} balance read for this check is of another account or environment`);
     const t=b=>{const x=Date.parse(b?.timestamp??'');return Number.isFinite(x)?x:null;};
     if(!kr||!(now-(t(kr)??-Infinity)<=BALANCE_FRESH_MS))throw fail('FUNDING_BALANCE_STALE','a Korean balance read within two minutes is required');
     if(us&&!(now-(t(us)??-Infinity)<=BALANCE_FRESH_MS))throw fail('FUNDING_BALANCE_STALE','a U.S. balance read within two minutes is required');
-    const kCash=Math.min(kr.cash,Number.isFinite(kr.settledCash)?kr.settledCash:kr.cash);if(!Number.isFinite(kCash))throw fail('FUNDING_BALANCE_STALE','Korean cash is unknown');
+    const kc=FundingLedger.krCash(kr);if(kc.overnight&&!Number.isFinite(kc.kCash))throw fail('FUNDING_BALANCE_STALE','KIS\'s overnight balance could not be checked');const kCash=kc.kCash;if(!Number.isFinite(kCash))throw fail('FUNDING_BALANCE_STALE','Korean cash is unknown');
     const fxOf=v=>{const ts=typeof v?.timestamp==='number'?v.timestamp:Date.parse(v?.timestamp??'');return v?.usdKRW>0&&Number.isFinite(ts)&&now-ts<=FX_FRESH_MS?v.usdKRW:null;};
     const rate=fxOf(us?.fx)??fxOf(appRate);
     return {kCash,uCash:us&&Number.isFinite(us.cash)?us.cash:0,reportedKRW:Math.max(0,Number(us?.unsettled?.buyKRW)||0),rate,kr,us};
@@ -220,6 +224,13 @@ class FundingLedger {
   // short is open: SHORT_SHORTFALL_UNKNOWN, the buy waits. No short open: nothing changes. Only where Korean cash is
   // drawn (planner review): a U.S. buy paid from separate USD is not held, whether the shortfall is known or not.
   drawsKorean(market){return !(this.regime()==='separate'&&market==='US');}
+  // Item A: Korean cash for the check and the room. Outside KIS's overnight state: the smaller of deposit and settled
+  // cash, as before. In it (the reading flagged overnight, or used provisionally): the smallest figure fundingReading
+  // attached (settlement-check.cjs holdCash), never the un-netted D+2 figure; none attached or not a number gives NaN,
+  // so the check refuses and no room is given.
+  static krCash(kr){const overnight=Boolean(kr?.settlementCheck?.overnight||kr?.settlementProvisional);
+    if(overnight)return {overnight,kCash:Number.isFinite(kr?.holdCash?.kCash)?kr.holdCash.kCash:NaN,basis:kr?.holdCash?.basis??null};
+    return {overnight,kCash:Math.min(kr?.cash,Number.isFinite(kr?.settledCash)?kr.settledCash:kr?.cash),basis:null};}
   static holdBack(i,hold){if(!hold)return i;const f=require('./short-rules.cjs').shortfall(i.kr);if(!f.open)return i;
     if(!f.known)throw fail('SHORT_SHORTFALL_UNKNOWN',require('./short-rules.cjs').SHORTFALL_UNKNOWN_WORDS);
     return f.amount>0?{...i,kCash:i.kCash-f.amount,shortfall:f}:i;}
@@ -268,7 +279,7 @@ class FundingLedger {
   // The same capacity from readings already held, for what the reviews read (2026-11-19, decision.md step 3): no read,
   // no freshness or account checks (those belong to the send), so it is an estimate as of the readings. kr, us: the
   // balances; rate: USD/KRW. Null when Korean cash or the rate is unknown.
-  capacityFrom({account,market,kr,us=null,rate}){const kCash=Math.min(kr?.cash,Number.isFinite(kr?.settledCash)?kr.settledCash:kr?.cash);if(!Number.isFinite(kCash)||!(rate>0))return null;
+  capacityFrom({account,market,kr,us=null,rate}){const kCash=kr?FundingLedger.krCash(kr).kCash:NaN;if(!Number.isFinite(kCash)||!(rate>0))return null;
     const f=this.drawsKorean(market)?require('./short-rules.cjs').shortfall(kr):{open:0};if(f.open&&!f.known)return null;
     return this.capacity({account,market,inputs:{kCash:kCash-(f.open?f.amount:0),uCash:us&&Number.isFinite(us.cash)?us.cash:0,reportedKRW:Math.max(0,Number(us?.unsettled?.buyKRW)||0),rate}});}
   summary(account){const c=this.commitments(account);return {regime:this.regime(),commitments:{USD:c.usd,KRW:c.krw},overCommitted:c.overCommitted,rows:c.rows.map(({orderId,market,symbol,state,amount,currency,reason,pretracking,releasedUSD})=>({orderId,market,symbol,state,amount,currency,reason,pretracking,...(releasedUSD?{releasedUSD}:{})}))};}

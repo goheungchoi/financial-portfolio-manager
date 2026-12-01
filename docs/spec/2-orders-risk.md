@@ -624,6 +624,24 @@ when the account holds dollars (audit item 4; confirmed at `:183`).
 within two minutes (`FUNDING_BALANCE_STALE`); when a rate is needed it must be read within two minutes (`FX_STALE`,
 `:178`).
 
+**KIS's overnight state** (item A, the user, 2026-12-01: "Allow on the smallest figure." and "Buys are held to the
+smallest cash figure."; settlement-check.cjs `holdCash`, `fundingReading`; `FundingLedger.krCash`). Just after midnight
+a Korean reading can show a previous-day trade while KIS's D+1 and D+2 cash still equal the deposit (not netted). Before
+item A the app held the evening's reading for the account value, and the funding check, reading it, refused every buy,
+Korean and U.S., as `FUNDING_BALANCE_STALE` until KIS netted it; after 3 hours (or with no earlier reading) the reading
+was used provisionally and counted the deposit, the un-netted settlement, as cash. Now, in that state, held or
+provisional, the check reads the fresh reading (its own time) and Korean cash is the smallest of: its deposit
+(`dnca_tot_amt`); the D+2 cash expected from its own parts, `dnca_tot_amt − bfdy_buy_amt − thdt_buy_amt + bfdy_sll_amt +
+thdt_sll_amt − bfdy_tlex_amt − thdt_tlex_amt` (a missing fee field counts as 0); and, when there is one, the last
+consistent reading of the account's own Korean cash (min of its cash and settled cash). The un-netted D+2 and D+1 figures
+are never used. A figure missing or not a number, or an earlier reading of another account: no figure, and the check
+refuses as before (`FUNDING_BALANCE_STALE`, "KIS's overnight balance could not be checked"), with no room given. Everything
+else is unchanged: account and environment, the U.S. reading's and the rate's freshness, commitments, the hold-back for
+losing shorts. A Korean reading that reaches the check on its own (an engine's prepared balance for a Korean buy) gets the same figure through the ledger's `krHold` (paired with the last consistent reading of the account), so Korean buys take the same rule. The U.S. buying power (`buyingPower.usd`, `fromKRWUSD`) also reads Korean cash this way. The reviews read the same figure: the U.S. `wonRule.roomUSD` is worked from it and carries `cashBasis`
+("KIS is netting last night's settlement: the smallest of the deposit, the cash expected once KIS has netted it, and the
+last reading before"); the Korean context gets `buyingPower: {fundingCashKRW, cashBasis}` while it applies. The account
+value, the record and the graph keep the hold's rules (settlement-check.cjs D4).
+
 **Releases** — what frees a commitment:
 
 1. `Rejected` with nothing filled (`:60`).

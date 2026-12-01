@@ -291,19 +291,23 @@ app.whenReady().then(async () => {
   // M-6: several open orders, the user's saved switch (default off), read by both engines at every use.
   live.notTakenOutlook=()=>automation.notTakenOutlook('KR');usLive.notTakenOutlook=()=>automation.notTakenOutlook('US');
   live.severalOpenSetting=usLive.severalOpenSetting=()=>automation.config.severalOpenOrders===true;
-  usLive.buyingPower=balance=>require('./buying-power.cjs').usBuyingPower({usdCash:balance?.cash??0,broker:balance?.brokerBuyingPower??null,krwCash:kisState.snapshot?(Number.isFinite(kisState.snapshot.settledCash)?kisState.snapshot.settledCash:kisState.snapshot.cash):null,usdKRW:balance?.fx?.usdKRW??automation?.fx?.()?.usdKRW??null});usLive.costs=costs;usLive.exposure=exposure;automation.usLive=usLive;
+  usLive.buyingPower=balance=>require('./buying-power.cjs').usBuyingPower({usdCash:balance?.cash??0,broker:balance?.brokerBuyingPower??null,krwCash:(()=>{const r=krFunding();if(!r)return null;const k=require('./funding-ledger.cjs').FundingLedger.krCash(r).kCash;return Number.isFinite(k)?k:null;})(),usdKRW:balance?.fx?.usdKRW??automation?.fx?.()?.usdKRW??null});usLive.costs=costs;usLive.exposure=exposure;automation.usLive=usLive;
   // The Korean balance the app holds, for the won-rule room the reviews read (live-engine wonRule; no KIS request).
-  usLive.krReading=()=>kisState.snapshot??null;
+  // Item A: the Korean reading the funding check and the reviews' room use (settlement-check.cjs fundingReading): in KIS's
+  // overnight state the fresh reading with the smallest cash figure attached; otherwise the reading in use.
+  const krFunding=()=>require('./settlement-check.cjs').fundingReading({snapshot:kisState.snapshot??null,fresh:kisState.heldReading??null,consistent:balanceHold?.consistent??null});
+  usLive.krReading=()=>krFunding();
+  live.fundingHold=()=>{const r=krFunding();return r?.holdCash&&Number.isFinite(r.holdCash.kCash)?{fundingCashKRW:Math.floor(r.holdCash.kCash),cashBasis:r.holdCash.basis}:null;};
   // One funding ledger for both markets' buys (electron/funding-ledger.cjs): checked under one lock against balances read
   // fresh for the check, with the rate read within two minutes; no funding regime is verified, so the shared-pool rule applies.
-  const fundingLedger=new (require('./funding-ledger.cjs').FundingLedger)(store.db,{fresh:async market=>{if(market==='KR'){await refreshKisBalance();return kisState.snapshot??null;}try{await automation.refreshUS?.();}catch{}const u=usHeldReading??usSnapshot;return kisState.snapshot&&u?.accountKey===kisState.snapshot.accountKey+':US'?u:null;},
+  const fundingLedger=new (require('./funding-ledger.cjs').FundingLedger)(store.db,{krHold:b=>{const c=balanceHold?.consistent;return require('./settlement-check.cjs').holdCash({raw:b.raw,held:c&&c.accountKey===b.accountKey&&!c.settlementCheck?.overnight?c:null,account:b.accountKey});},fresh:async market=>{if(market==='KR'){await refreshKisBalance();return krFunding();}try{await automation.refreshUS?.();}catch{}const u=usHeldReading??usSnapshot;return kisState.snapshot&&u?.accountKey===kisState.snapshot.accountKey+':US'?u:null;},
     // F2 (2026-11-18 order not sent): the other market's balance alone, read before an order's broker check. Korea: the
     // balance refresh, which reads the balance only. U.S.: us-balance (no quotes), kept apart from the stored reading:
     // it goes to this check only. It is not passed through the settlement hold or the funding tracker, not stored, and
     // the U.S. snapshot, its quotes and their time stay as the last full read left them. The check takes what it took
     // before: the new reading itself (fresh above gives the held raw reading when a settlement hold is on). A failed
     // read gives the stored reading, as fresh does, and the two-minute rule decides.
-    balance:async market=>{if(market==='KR'){await refreshKisBalance();return kisState.snapshot??null;}
+    balance:async market=>{if(market==='KR'){await refreshKisBalance();return krFunding();}
       const stored=()=>{const u=usHeldReading??usSnapshot;return kisState.snapshot&&u?.accountKey===kisState.snapshot.accountKey+':US'?u:null;};
       if(!kisState.snapshot)return null;const generation=kisGeneration;
       try{const b=await kisService.request('us-balance');return generation===kisGeneration&&b?.accountKey===kisState.snapshot?.accountKey+':US'?b:stored();}catch{return stored();}},

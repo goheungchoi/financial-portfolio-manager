@@ -60,9 +60,9 @@ test('no evidence from a reading that is not consistent: overnight, relation off
 });
 
 test('an outside purchase of the same size on the day, the app\'s fill not yet in KIS\'s figure: nothing; once the figure covers both: the app\'s only',()=>{
-  const {L,add,buy,hist,history,row}=setup();add(buy('K1'));hist.rows[DAY]=[row('101',3090000),row('202',3090000)];hist.readAt[DAY]=T(10,30);
+  const {L,s,add,buy,hist,history,row}=setup();add(buy('K1'));hist.rows[DAY]=[row('101',3090000),row('202',3090000)];hist.readAt[DAY]=T(10,30);
   assert.deepEqual(L.releaseEvidenceKR('acct',reading(T(10,5),raw({thdtBuy:3090000})),history),[],'KIS lists one of the two buys');
-  const both=reading(T(10,6),raw({thdtBuy:6180000,thdtFee:1000}));hist.readAt[DAY]=T(10,30);
+  s.now=T(10,6);const both=reading(T(10,6),raw({thdtBuy:6180000,thdtFee:1000}));hist.readAt[DAY]=T(10,30);
   assert.deepEqual(L.releaseEvidenceKR('acct',both,history).map(x=>[x.orderId,x.gross]),[['K1',6180000]]);
 });
 
@@ -91,21 +91,21 @@ test('a reading that turns relation-off after a release takes nothing back',()=>
 });
 
 test('a partial fill, then a cancelled remainder: only the filled part, by its cumulative amount; the remainder stays committed',()=>{
-  const {L,add,buy,hist,history,row}=setup();add(buy('K1',{filled:1,status:'Partially filled',resultCosts:{netCash:-1030200},filledObservedAt:undefined,lastFillSeenAt:FILL}));
+  const {L,s,add,buy,hist,history,row}=setup();add(buy('K1',{filled:1,status:'Partially filled',resultCosts:{netCash:-1030200},filledObservedAt:undefined,lastFillSeenAt:FILL}));
   hist.rows[DAY]=[row('101',1030000,{filled:1,remaining:2,status:'Partially filled'})];hist.readAt[DAY]=T(10,30);
   const first=L.releaseEvidenceKR('acct',reading(T(10,5),raw({thdtBuy:1030000,thdtFee:200})),history);assert.equal(first.length,1);
   const left=L.commitments('acct').krw;assert.ok(left>2000000,`the two unfilled shares stay: ${left}`);
   // A second share fills, then the order is cancelled: only the difference is released; the cancelled share stays (U8).
   add(buy('K1',{filled:2,status:'Canceled',resultCosts:{netCash:-2060400},filledObservedAt:T(10,20),lastFillSeenAt:T(10,20)}));hist.rows[DAY]=[row('101',2060000,{filled:2,remaining:0,status:'Canceled'})];hist.readAt[DAY]=T(10,30);
-  const second=L.releaseEvidenceKR('acct',reading(T(10,25),raw({thdtBuy:2060000,thdtFee:400})),history);assert.equal(second.length,1);
+  s.now=T(10,25);const second=L.releaseEvidenceKR('acct',reading(T(10,25),raw({thdtBuy:2060000,thdtFee:400})),history);assert.equal(second.length,1);
   assert.equal(L.releasedCents('K1'),Math.round(L.row('K1').amount*100-(L.row('K1').remainderQty??0)*(L.row('K1').perShare??0)*100),'never more than filled');
   assert.ok(L.commitments('acct').krw>0,'the cancelled share stays committed');
 });
 
 test('two purchases the same day: one reading releases both, or neither',()=>{
-  const {L,add,buy,hist,history,row}=setup();add(buy('K1'));add(buy('K2',{brokerOrderId:'0000000102',filledObservedAt:T(10,1)}));hist.rows[DAY]=[row('101',3090000),row('102',3090000)];hist.readAt[DAY]=T(10,30);
+  const {L,s,add,buy,hist,history,row}=setup();add(buy('K1'));add(buy('K2',{brokerOrderId:'0000000102',filledObservedAt:T(10,1)}));hist.rows[DAY]=[row('101',3090000),row('102',3090000)];hist.readAt[DAY]=T(10,30);
   assert.deepEqual(L.releaseEvidenceKR('acct',reading(T(10,5),raw({thdtBuy:3090000})),history),[],'KIS lists one');
-  assert.deepEqual(L.releaseEvidenceKR('acct',reading(T(10,6),raw({thdtBuy:6180000,thdtFee:1000,dnca:9000000})),history).map(x=>x.orderId).sort(),['K1','K2']);
+  s.now=T(10,6);assert.deepEqual(L.releaseEvidenceKR('acct',reading(T(10,6),raw({thdtBuy:6180000,thdtFee:1000,dnca:9000000})),history).map(x=>x.orderId).sort(),['K1','K2']);
 });
 
 test('a sale and a deposit between the fill and the reading do not hide the proof',()=>{
@@ -168,12 +168,12 @@ test('all of a day or none: an app buy with no fill time, or whose ledger quanti
 });
 
 test('the previous Korean business day across a weekend and a holiday from the KIS calendar',()=>{
-  const MON='2026-11-16',FRI='2026-11-13';const {db,L,add,buy,hist,history,row}=setup();
+  const MON='2026-11-16',FRI='2026-11-13';const {db,L,s,add,buy,hist,history,row}=setup();s.now=T(9,11,MON);
   add(buy('K1',{day:FRI,createdAt:T(9,59,FRI),filledObservedAt:T(10,0,FRI)}));hist.rows[FRI]=[row('101',3090000)];hist.readAt[FRI]=T(20,30,FRI);
   const R=reading(T(9,10,MON),raw({thdtBuy:0,thdtFee:0,bfdyBuy:3090000,bfdyFee:500}));
   assert.deepEqual(L.releaseEvidenceKR('acct',R,history).map(x=>[x.tradeDay,x.field]),[[FRI,'bfdy_buy_amt']],'Friday is the business day before Monday');
   // With Friday a holiday in the calendar, the business day before Monday is Thursday: Friday's buys are not checked.
-  const c=setup();c.db.prepare('INSERT INTO kr_calendar VALUES(?,?,?)').run(FRI,0,0);c.add(c.buy('K1',{day:FRI,createdAt:T(9,59,FRI),filledObservedAt:T(10,0,FRI)}));c.hist.rows[FRI]=[c.row('101',3090000)];c.hist.readAt[FRI]=T(20,30,FRI);
+  const c=setup();c.s.now=T(9,11,MON);c.db.prepare('INSERT INTO kr_calendar VALUES(?,?,?)').run(FRI,0,0);c.add(c.buy('K1',{day:FRI,createdAt:T(9,59,FRI),filledObservedAt:T(10,0,FRI)}));c.hist.rows[FRI]=[c.row('101',3090000)];c.hist.readAt[FRI]=T(20,30,FRI);
   assert.deepEqual(c.L.releaseEvidenceKR('acct',R,c.history),[]);
 });
 
@@ -197,4 +197,9 @@ test('the planner\'s review: a zero amount proves nothing; KIS\'s total must cov
   const SAT='2026-11-14',FRI='2026-11-13';a=setup();a.add(a.buy('K1',{day:FRI,createdAt:T(9,59,FRI),filledObservedAt:T(10,0,FRI)}));a.hist.rows[FRI]=[a.row('101',3090000)];a.hist.readAt[FRI]=T(20,30,FRI);
   assert.deepEqual(a.L.releaseEvidenceKR('acct',reading(T(10,0,SAT),raw({thdtBuy:0,thdtFee:0,bfdyBuy:3090000,bfdyFee:500})),a.history),[],'non-business day');
   assert.deepEqual(a.L.releaseEvidenceKR('acct',reading(T(10,0,SAT),raw()),a.history),[],'non-business day, today\'s figure');
+});
+
+test('a reading stamped more than 10 s in the future is not evidence',()=>{
+  const {L,s,add,buy,hist,history,row}=setup();add(buy('K1'));hist.rows[DAY]=[row('101',3090000)];hist.readAt[DAY]=T(10,30);s.now=T(10,5);
+  assert.deepEqual(L.releaseEvidenceKR('acct',reading(T(10,5)+11000),history),[],'11 s ahead');assert.equal(L.releaseEvidenceKR('acct',reading(T(10,5)+5000),history).length,1,'5 s ahead: within the margin');
 });
