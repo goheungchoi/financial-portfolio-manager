@@ -43,7 +43,14 @@ app.once('browser-window-created',(_event,win)=>{
       assert.equal(await win.webContents.executeJavaScript('window.portfolio.getMarket().then(state=>state.quotes[0].timeBasis)'),'exchange');
       await new Promise(resolve=>setTimeout(resolve,1100));
       assert.equal(await win.webContents.executeJavaScript('document.querySelector(`[aria-label="Combined equity"] strong`).textContent'),'₩940');
-      await win.webContents.executeJavaScript('Array.from(document.querySelectorAll(".top-chip")).find(b=>b.title==="Market feed").click()');await new Promise(resolve=>setTimeout(resolve,100));assert.ok((await win.webContents.executeJavaScript('document.querySelector(".chip-panel").textContent')).includes('Last trade'));await win.webContents.executeJavaScript('Array.from(document.querySelectorAll(".top-chip")).find(b=>b.title==="Market feed").click()');
+      // The Market feed judged by Korea's own hours (found in live use on 1.6.3): in the KRX regular session a fresh quote is
+      // Live with its last trade; outside it the chip reads Closed and the panel says "Korea: closed, last quote HH:MM KST."
+      await win.webContents.executeJavaScript('Array.from(document.querySelectorAll(".top-chip")).find(b=>b.title==="Market feed").click()');await new Promise(resolve=>setTimeout(resolve,100));
+      {const inSession=require('../electron/kis-market.cjs').krSessionAt(Date.now());const panel=await win.webContents.executeJavaScript('document.querySelector(".chip-panel").textContent');const chipText=await win.webContents.executeJavaScript('Array.from(document.querySelectorAll(".top-chip")).find(b=>b.title==="Market feed").textContent');
+        if(inSession){assert.ok(panel.includes('Last trade'),panel);assert.ok(panel.includes('Korea: in session.'),panel);assert.match(chipText,/^Live/,chipText);}
+        else{assert.match(panel,/Korea: closed, last quote \d\d:\d\d KST\./,panel);assert.equal(panel.includes('Last trade'),false,panel);assert.match(chipText,/^Closed/,chipText);assert.equal(panel.includes('U.S.'),false);}
+        fs.writeFileSync(path.join(__dirname,'../artifacts/feed-chip-'+(inSession?'session':'closed')+'.png'),(await win.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true})).toPNG());console.log('Feed chip: '+chipText+' | '+panel);}
+      await win.webContents.executeJavaScript('Array.from(document.querySelectorAll(".top-chip")).find(b=>b.title==="Market feed").click()');
       const waitDelta=async expected=>{for(let attempt=0;attempt<45;attempt++){const delta=await win.webContents.executeJavaScript('document.querySelector(".tick-delta").dataset.delta');if(delta===String(expected))return;await new Promise(resolve=>setTimeout(resolve,50));}assert.fail('Expected tick equity change '+expected);};
       fixtureService.onQuote({symbol:'005380',price:225,timestamp:Date.now(),receivedAt:Date.now(),cumulativeVolume:101});await waitDelta(10);
       assert.ok((await win.webContents.executeJavaScript('document.querySelector(".tick-delta").textContent')).includes('+₩10'));

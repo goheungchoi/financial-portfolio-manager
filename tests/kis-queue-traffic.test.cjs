@@ -47,7 +47,7 @@ test('B(1) and B(3) wiring: main stores the records; the Market feed names the r
   assert.equal(buildKisMarket({status:'connected',snapshot:snap},new Map()).failure,undefined);
   const shell=fs.readFileSync(path.join(__dirname,'../src/Shell.tsx'),'utf8');
   assert.ok(shell.includes("if(market.stream?.status==='reconnecting')return 'Reconnecting';"));assert.ok(shell.includes("if(market.status==='error')return 'Request failed';"));
-  assert.ok(shell.includes("if(market.status==='stale'||stale)return market.marketsOpen===false?'Closed':'Stale';"));assert.doesNotMatch(shell,/'Live'\):'Reconnecting'/);});
+  assert.ok(shell.includes("if(market.krSession===false)return 'Closed';if(market.status==='stale'||stale)return 'Stale';return 'Live';"));assert.doesNotMatch(shell,/'Live'\):'Reconnecting'/);});
 
 // The planner, 2026-11-19: whether integrated margin is on could not be read from the records. The stored U.S. reading
 // keeps KIS's two buying-power figures and the flag; a change in them alone is stored as a new reading.
@@ -69,12 +69,12 @@ test('the Market feed chip: Reconnecting and Unavailable for the stream; Request
   const m=(status,stream,extra={})=>({status,stream:{status:stream,subscribed:3},quotes:[],...extra});
   assert.equal(feedLabel(m('connected','reconnecting'),false),'Reconnecting');assert.equal(feedLabel(m('connected','unavailable'),false),'Unavailable');
   assert.equal(feedLabel(m('error','streaming'),false),'Request failed');
-  for(const s of ['disconnected','idle','connecting','subscribing','streaming']){assert.equal(feedLabel(m('connected',s),false),'Live',s);assert.equal(feedLabel(m('stale',s,{marketsOpen:true}),false),'Stale',s);assert.equal(feedLabel(m('stale',s,{marketsOpen:false}),false),'Closed',s);}
-  assert.equal(feedLabel(m('stale','streaming',{marketsOpen:null}),false),'Stale','unknown session: Stale');
-  assert.equal(feedTone(m('stale','idle',{marketsOpen:false}),false),'muted');assert.equal(feedTone(m('connected','streaming'),false),'success');assert.equal(feedTone(m('error','streaming'),false),'warning');
+  for(const s of ['disconnected','idle','connecting','subscribing','streaming']){assert.equal(feedLabel(m('connected',s),false),'Live',s);assert.equal(feedLabel(m('stale',s,{krSession:true}),false),'Stale',s);assert.equal(feedLabel(m('connected',s,{krSession:false}),false),'Closed',s);}
+  assert.equal(feedLabel(m('stale','streaming',{krSession:null}),false),'Stale','unknown session: Stale');
+  assert.equal(feedTone(m('connected','idle',{krSession:false}),false),'muted');assert.equal(feedTone(m('connected','streaming'),false),'success');assert.equal(feedTone(m('error','streaming'),false),'warning');
   assert.equal(failureLine({status:'error',error:'BROKER_REJECTED',failure:{code:'BROKER_REJECTED',request:'quotes',at:Date.parse('2026-11-11T21:38:00Z'),brokerCode:'EGW00123'}}),'The last quote poll failed: BROKER_REJECTED (KIS EGW00123) at 06:38 KST.');
-  assert.ok(src.includes("{feedLabel(market,Boolean(stale))==='Closed'&&<p>Markets closed"),'the tooltip says so');
-  assert.match(fs.readFileSync(path.join(__dirname,'../electron/main.cjs'),'utf8'),/marketsOpen:marketsOpenNow\(\)/);});
+  assert.ok(src.includes('{koreaLine(market)&&<p aria-label="Korea feed">{koreaLine(market)}</p>}'),'the panel says so');
+  assert.match(fs.readFileSync(path.join(__dirname,'../electron/main.cjs'),'utf8'),/buildKisMarket\(kisState,kisQuotes,Date\.now\(\),\{krSession:krSessionNow\(\)\}\)/);});
 
 // B(2): a failed request's error names the operation it came from, so a failed review can say which request failed.
 test('B(2): the error of a failed request carries its operation; an existing one is not overwritten',async()=>{

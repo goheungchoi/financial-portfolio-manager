@@ -153,9 +153,10 @@ function syntheticState() {
 }
 // Whether any session (regular or extended) of the scope's markets is open now: with none, old quotes are normal and the
 // Market feed reads "Closed", not "Stale" (2026-11-19). null when it cannot be told.
-function marketsOpenNow(){try{const S=require('./market-sessions.cjs'),H=require('./market-hours.cjs');const scope=automation?.config?.scope??'kis';const markets=H.marketsFor(scope).length?H.marketsFor(scope):['KR'];
-    const closedDays=new Set([...(automation?.closedDays??[]),...(automation?.officialClosedDays?.()??[])]);return markets.some(m=>S.marketStatus(m,Date.now(),m==='KR'?{closedDays}:{}).open.length>0);}catch{return null;}}
-function marketState() {return kisState.snapshot?{...buildKisMarket(kisState,kisQuotes),connectionId:kisGeneration,stream:streamState,marketsOpen:marketsOpenNow(),revision:++revision}:syntheticState();}
+// The Market feed judges the Korean quotes by the KRX regular session only (kis-market.cjs): outside it they are closed,
+// whatever other market or extended session is open (found in live use on 1.6.3: "Stale" every weekday evening).
+function krSessionNow(){try{const closedDays=new Set([...(automation?.closedDays??[]),...(automation?.officialClosedDays?.()??[])]);return require('./kis-market.cjs').krSessionAt(Date.now(),{closedDays});}catch{return null;}}
+function marketState() {return kisState.snapshot?{...buildKisMarket(kisState,kisQuotes,Date.now(),{krSession:krSessionNow()}),connectionId:kisGeneration,stream:streamState,revision:++revision}:syntheticState();}
 function broadcastMarket() {const state=marketState();for(const win of BrowserWindow.getAllWindows())win.webContents.send('market:changed',state);}
 // Which request failed, when, and KIS's own code if it gave one, for the Market feed (2026-11-19: it said only
 // "The last request failed" and "Reconnecting").
