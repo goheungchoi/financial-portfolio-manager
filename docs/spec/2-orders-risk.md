@@ -464,11 +464,9 @@ Runs every 3 seconds while the app runs, auto trading on or not, unless `orderTr
     (`ORDER_UNCERTAIN`) pauses the order as before and is not counted; another order being sent (`KIS_ORDER_BUSY`) just
     waits, not counted. A short's uptick floor raise does not wait on a refused move: it has its own 60 seconds after its
     own refusal (`floorRetryAt`).
-  - at most 60 revisions for one order (`order-pricing.cjs MAX_REVISIONS_PER_ORDER`; price revisions plus refused tries;
-    cancels are not counted; orders are day orders, so a day): past them the order stays at its price, with one Activity
-    line ("Order tracking stopped … N revisions and M refused tries today, the most the app does for one order"); its
-    stop time and cancel conditions still act, and a short sale is still raised to the uptick floor (a rule, not a
-    chase); any other move of a capped short is not made.
+  - no cap on how often one order is revised (the user, 2026-12-01: "No cap"). A 60-revision cap was built with this
+    item and removed before release; the one-a-minute move for a small gap and the 60-second wait after a refusal bound
+    the pace instead.
 - Failures (`trackFailed`, `:1227-1234`): a logged note at most every 5 minutes; KIS refusing a change triggers a
   reconcile.
 

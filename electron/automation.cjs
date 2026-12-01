@@ -1822,20 +1822,17 @@ class Automation {
         if(stop){if(now<(o.cancelRetryAt??0))continue;try{await engine.revise(o.id,{cancel:true});this.log(o.id,'System','Order cancelled',`${o.side} ${remaining} ${o.symbol}: ${stop}.`);}
           catch(error){const first=!o.cancelRetryAt;engine.annotate?.(o.id,{cancelRetryAt:now+15000});if(first)await this.trackFailed(engine,o,error,{cancel:true});}continue;}
         // A failed revision is tried again no sooner than 60 seconds later (review of item 5: refused revisions were
-        // retried every tick, 181 requests in 10 minutes). The cap (order-pricing.cjs MAX_REVISIONS_PER_ORDER) counts
-        // price revisions and failed tries; the stop time and cancel conditions above still act past it. A short's uptick
-        // floor raise does not wait on a refused move: it keeps its own 60 seconds after its own refusal (floorRetryAt).
+        // retried every tick, 181 requests in 10 minutes). There is no cap on how often one order is revised (the user,
+        // 2026-12-01: "No cap"). A short's uptick floor raise does not wait on a refused move: it keeps its own 60 seconds
+        // after its own refusal (floorRetryAt).
         const isShort=o.side==='Sell'&&o.credit?.kind==='short',waiting=now<(o.reviseRetryAt??0);if(waiting&&!isShort)continue;
-        const revised=(o.revisions??[]).filter(r=>r&&!r.cancel).length,failed=o.failedRevisions??0,capped=revised+failed>=P.MAX_REVISIONS_PER_ORDER;
-        const capLine=()=>{if(o.revisionCapAt)return;engine.annotate?.(o.id,{revisionCapAt:now});this.log(o.id,'System','Order tracking stopped',`${o.side} ${o.symbol}: ${revised} revisions${failed?` and ${failed} refused ${failed===1?'try':'tries'}`:''} today, the most the app does for one order; it stays at its price. Its stop time and cancel conditions still apply.`);};
-        if(capped&&!isShort){capLine();continue;}
         let reply=null;try{reply=await this.orderBook?.(o.symbol);}catch{}const book=P.usableBook(reply,Date.now(),market);if(!book){this.noteTrack(o,'no usable order book; it stays at its price');continue;}
         const target=P.target({side:o.side,book,bound:t.bound??null,market}),current=o.currentPrice??o.limitPrice;
         // Short selling B3c: a short sale's every revised price is at or above the uptick floor read now (short-rules
         // reviseShort): raised when the floor passes it, never moved below it, not repriced on a stale trade or outside the
-        // regular session. The floor raise is a rule, not a chase: it passes the cap; any other move of a short does not.
+        // regular session.
         if(isShort){const q=(this.marketQuotes?.()??[]).find(x=>x?.symbol===o.symbol);const r=require('./short-rules.cjs').reviseShort({current,target:target.price,session:this.krShortSession(now),last:q?.price,lastAt:require('./armed-quotes.cjs').quoteTime(q),now});
-          if(r.price==null){if(r.why)this.noteTrack(o,r.why);continue;}const raise=r.why==='raised to the uptick floor';if(raise?now<(o.floorRetryAt??0):waiting)continue;if(capped&&!raise){capLine();continue;}if(!raise&&!P.shouldRevise(current,r.price))continue;
+          if(r.price==null){if(r.why)this.noteTrack(o,r.why);continue;}const raise=r.why==='raised to the uptick floor';if(raise?now<(o.floorRetryAt??0):waiting)continue;if(!raise&&!P.shouldRevise(current,r.price))continue;
           try{await engine.revise(o.id,{price:r.price});this.log(o.id,'System','Order revised',`${o.side} ${remaining} ${o.symbol} (short sale): ${current} → ${r.price}${r.why?` (${r.why})`:''}.`);}catch(error){await this.trackFailed(engine,o,error,{now,retryKey:raise?'floorRetryAt':'reviseRetryAt'});}continue;}
         // The 0.2% step keeps an order from chasing every tick. But a purchase below the ask, or a sale above the bid,
         // cannot fill where it is: a minute after it became so it moves to the target of that moment, however small the
@@ -1852,7 +1849,7 @@ class Automation {
   // A refused revision usually means the order just filled or closed: its status is read now. An unclear reply pauses
   // the order until history shows what happened (electron/live-engine.cjs). Another order being sent just waits.
   // A failed price revision (not a cancel, not another order being sent, not an unclear reply, which pauses the order) is
-  // counted toward the cap and waits 60 seconds before the next try; its reason is said at the first failure only
+  // counted (failedRevisions) and waits 60 seconds before the next try; its reason is said at the first failure only
   // (review of item 5). A cancel's reason is said once by the caller's first failure.
   async trackFailed(engine,o,error,{now=Date.now(),cancel=false,retryKey='reviseRetryAt'}={}){const code=/^[A-Z_]{3,40}$/.test(error?.message)?error.message:'REVISE_FAILED';if(code==='KIS_ORDER_BUSY')return;
     if(!cancel&&code!=='ORDER_UNCERTAIN'){const failed=(o.failedRevisions??0)+1;engine.annotate?.(o.id,{failedRevisions:failed,[retryKey]:now+60000});if(failed>1){if(code==='BROKER_REJECTED')try{await engine.reconcile();}catch{}return;}}

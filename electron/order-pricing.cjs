@@ -4,10 +4,6 @@
 // filled and the price kept falling.
 const {krTick}=require('./agent-desk.cjs');
 const MAX_BOOK_AGE_MS=10000,REVISE_PCT=0.2;
-// The most price revisions the tracker makes for one order (orders are day orders, so this is per day). Past it the order
-// stays at its price; its stop time and cancel conditions still act. Proposed with the one-a-minute move (2026-12-01):
-// without it a creeping price could revise one order about 380 times in a Korean session.
-const MAX_REVISIONS_PER_ORDER=60;
 // A usable book from a market-evidence order_book reply: read within the last 10 seconds (by the app; a quiet stock's
 // book can stay unchanged for minutes) and two-sided.
 // Prices must be finite numbers (a string or NaN is not a price), and in Korea whole won (review of item 5: a half-won or
@@ -34,4 +30,4 @@ function target({side,book,bound=null,market}){const sell=side==='Sell',best=sel
   return {price,best,atBound:false};}
 // Whether an order at `current` should move to `next`: a change of at least 0.2% of the order's price.
 const shouldRevise=(current,next)=>current>0&&next>0&&Math.abs(next-current)/current*100>=REVISE_PCT-1e-9;
-module.exports={usableBook,target,onGrid,shouldRevise,MAX_BOOK_AGE_MS,REVISE_PCT,MAX_REVISIONS_PER_ORDER};
+module.exports={usableBook,target,onGrid,shouldRevise,MAX_BOOK_AGE_MS,REVISE_PCT};

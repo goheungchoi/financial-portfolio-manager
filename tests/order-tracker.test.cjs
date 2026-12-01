@@ -127,31 +127,24 @@ test('review 3: a flickering or creeping ask does not restart the wait; the move
   const d=kr();d.add({side:'Sell',symbol:'990005',limitPrice:1051100,quantity:3});d.book.bid=1051050;d.book.ask=1051100;
   await d.a.trackOrders(t0);await d.a.trackOrders(t0+61000);assert.deepEqual(d.revisions(),[1051050]);
 });
-test('review 2: a refused revision waits 60 seconds before the next try, counts toward the cap, and is said once; an unclear reply is not counted',async()=>{
+test('review 2: a refused revision waits 60 seconds before the next try and is said once; an unclear reply is not counted',async()=>{
   const s=setup({market:'KR',revise:()=>{throw new Error('BROKER_REJECTED');}});s.add({side:'Buy',symbol:'990005',limitPrice:1000,quantity:3});s.book.bid=1100;s.book.ask=1110;
   const t0=Date.now();for(let k=0;k<200;k++)await s.a.trackOrders(t0+k*3000);// 10 minutes at the tracker's 3-second pace
   assert.equal(s.revisions().length,10,'one try a minute, not one a tick');assert.equal(s.engine.orders()[0].failedRevisions,10);
   assert.equal(s.events.filter(e=>e.title==='Order not revised').length,1,'the reason said at the first failure only');
-  const many=n=>Array.from({length:n},(_,i)=>({at:i,from:'B'+i,to:'B'+(i+1),price:1000+i}));
-  const c=setup({market:'KR'});c.add({side:'Buy',symbol:'990005',limitPrice:1000,quantity:3,revisions:many(50),failedRevisions:10});c.book.bid=1100;c.book.ask=1110;
-  await c.a.trackOrders();assert.deepEqual(c.revisions(),[],'50 revisions and 10 refused tries: the cap');
-  assert.match(c.events.find(e=>e.title==='Order tracking stopped').body,/50 revisions and 10 refused tries today, the most the app does for one order/);
   const u=setup({market:'KR',revise:()=>{throw new Error('ORDER_UNCERTAIN');}});u.add({side:'Buy',symbol:'990005',limitPrice:1000,quantity:3});u.book.bid=1100;u.book.ask=1110;
   await u.a.trackOrders();assert.equal(u.engine.orders()[0].failedRevisions,undefined,'paused, not counted');
 });
-test('at most 60 revisions for one order: past them it stays at its price, said once; the stop time still cancels it; review 1: a short is still raised to its floor',async()=>{
-  assert.equal(P.MAX_REVISIONS_PER_ORDER,60,'one constant');
+test('no cap on revisions (the user, 2026-12-01: "No cap"): past 60 revisions and refused tries an order still follows the market, with no stop line; a short still follows its floor',async()=>{
+  assert.equal(P.MAX_REVISIONS_PER_ORDER,undefined,'the constant is gone');
   const many=Array.from({length:60},(_,i)=>({at:i,from:'B'+i,to:'B'+(i+1),price:274-i*0.01}));
-  const s=setup();s.add({revisions:many});s.book.bid=260;await s.a.trackOrders();await s.a.trackOrders();assert.deepEqual(s.revisions(),[],'not moved, however far the bid');
-  assert.equal(s.events.filter(e=>e.title==='Order tracking stopped').length,1,'said once');
-  assert.match(s.events.find(e=>e.title==='Order tracking stopped').body,/60 revisions today, the most the app does for one order; it stays at its price\. Its stop time and cancel conditions still apply\./);
-  const c=setup();c.add({revisions:[...many.slice(0,59),{at:99,from:'X',to:'Y',cancel:true}]});c.book.bid=260;await c.a.trackOrders();assert.deepEqual(c.revisions(),[260],'59 price revisions and a cancel: still tracked');
-  const t=setup();t.add({revisions:many,tracking:{cancelAfter:new Date(Date.now()-1000).toISOString()}});await t.a.trackOrders();assert.deepEqual(t.revisions(),['cancel']);
-  // The uptick floor raise of a short is a rule, not a chase: it passes the cap. Any other move of a capped short does not.
+  const s=setup();s.add({revisions:many,failedRevisions:10});s.book.bid=260;await s.a.trackOrders();assert.deepEqual(s.revisions(),[260],'moved after 60 revisions and 10 refused tries');
+  assert.equal(s.events.filter(e=>e.title==='Order tracking stopped').length,0,'no stop line');assert.equal(s.engine.orders()[0].revisionCapAt,undefined);
+  const t=setup();t.add({revisions:many,tracking:{cancelAfter:new Date(Date.now()-1000).toISOString()}});await t.a.trackOrders();assert.deepEqual(t.revisions(),['cancel'],'the stop time still cancels');
   const k=setup({market:'KR'});k.add({side:'Sell',symbol:'990010',limitPrice:1000,quantity:1,credit:{kind:'short',type:'22'},revisions:many});k.book.bid=990;k.book.ask=995;
   let last=1004;k.a.krShortSession=()=>'regular';k.a.marketQuotes=()=>[{symbol:'990010',price:last,retrievedAt:Date.now()}];const sent=[];k.engine.revise=async(id,{price})=>{sent.push(price);return {};};
-  await k.a.trackOrders();assert.deepEqual(sent,[1005],'raised to the floor past the cap');
-  k.engine.save({...k.engine.orders()[0],currentPrice:1005});last=900;await k.a.trackOrders();assert.deepEqual(sent,[1005],'no chase down past the cap');
+  await k.a.trackOrders();assert.deepEqual(sent,[1005],'raised to the floor');
+  k.engine.save({...k.engine.orders()[0],currentPrice:1005});last=900;await k.a.trackOrders();assert.deepEqual(sent,[1005,990],'and follows the bid down to it, never below the floor');
 });
 test('N1: a refused move does not delay a short\'s uptick floor raise; a refused raise waits its own 60 seconds',async()=>{
   const k=setup({market:'KR'});k.add({side:'Sell',symbol:'990010',limitPrice:1010,quantity:1,credit:{kind:'short',type:'22'}});k.book.bid=1000;k.book.ask=1001;
