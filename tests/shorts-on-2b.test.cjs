@@ -92,3 +92,23 @@ test('KIS refusals a first short can meet: each with words, none leaving an orde
   {const {m,l}=setup();m.fault('place-order',{reject:'APBK1617',message:'made-up words'});const o=await send(l,short(l,10,10010).id);assert.equal(o.status,'Rejected');assert.equal(o.brokerCode,'APBK1617');assert.equal(m.book.KR.length,0);clear(l);}
   for(const w of words)assert.ok(typeof w==='string'&&w.length>10&&!/undefined/.test(w),w);
 });
+// Item 3, review point 4: a short's cover stop is a stop for the retry rule. On the mock KIS with Korean credit: a passing
+// failure of the step before the send is tried again; nothing is sent twice; the loan-date plan (and its alternate) still
+// works inside the try that goes out.
+test('item 3 on a cover stop: a passing failure before the send is tried again, once sent, on the lot\'s loan date',async()=>{
+  const back=n=>new Date(Date.now()-n*86400000).toISOString().slice(0,10);let k=10;while([0,6].includes(new Date(back(k)+'T00:00:00Z').getUTCDay()))k++;const loanDate=back(k);
+  const {m,l,db}=setup({shorts:[{symbol:S,quantity:5,loanDate,price:10000,entryPrice:9000,proceeds:45000,loanAmount:45000}]});
+  l.writeOrder({id:'S0',accountKey:'acct',symbol:S,side:'Sell',quantity:5,filled:5,status:'Filled',credit:{kind:'short',type:'22'},lotLoanDate:loanDate,fillPrice:9000,filledObservedAt:1,createdAt:1,expiresAt:1});
+  l.observeBalance(m.balance('KR'));const a=automation(m,l,db);a.syncShortStops(a.watchScope());
+  const stop=a.desk.orders(a.watchScope()).find(o=>o.purpose==='stop_loss'&&o.credit?.kind==='cover');assert.ok(stop,'the cover stop is armed');
+  const row=()=>a.desk.rows('conditional_orders',a.watchScope()).find(x=>x.id===stop.id);
+  m.price(S,stop.conditions[0].value+100);m.fault('prepare-order',{fail:'REQUEST_FAILED'});await a.fireConditional(stop);
+  assert.equal(row().status,'armed');assert.equal(row().waiting,'tried again shortly (REQUEST_FAILED)');assert.equal(m.book.KR.length,0,'nothing reached KIS');
+  // The next try goes out; the first LOAN_DT form names no lot here (trade-day), so KIS takes the alternate, the lot's own date.
+  l.loanForms={get:()=>({short:'trade-day',cover:'trade-day'})};await a.fireConditional(row());
+  assert.equal(row().status,'submitted');assert.match(row().outcome,/It was tried 2 times\./);
+  const covers=l.orders().filter(o=>o.credit?.kind==='cover');assert.equal(covers.filter(o=>o.status==='Accepted').length,1,'one cover sent');
+  assert.ok(covers.filter(o=>o.status!=='Accepted').every(o=>o.status==='Ready'&&o.reason==='SUPERSEDED'),'the failed try\'s proposal was never sent and cannot be approved');
+  const sent=covers.find(o=>o.status==='Accepted');assert.deepEqual([sent.loanDateSent?.date,sent.loanDateSent?.alternate],[loanDate,true],'sent on the alternate, the lot\'s date');
+  assert.equal(m.book.KR.filter(r=>r.kind==='order').length,1,'sent once');
+});

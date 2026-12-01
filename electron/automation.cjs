@@ -15,6 +15,15 @@ function refusedNote(d,code,error=null){const what=`${d.action} ${d.quantity} ${
 const ORDER_EVENTS=['Filled','Partially filled','Canceled','Rejected'],PENDING_ORDER=['Accepted','Partially filled'],ORDER_BACKSTOP_MS=120*60000,EVENT_RETRY_MS=5*60000,BATCH_LIMIT_MS=5*60000,ORDERS_PER_REVIEW_MAX=22,NEW_ORDER_WAIT_MS=30*60000,UNIVERSE_PER_MARKET=20,EVIDENCE_TRIGGERS=['Price movement trigger','News event trigger','Agent trigger','Order update'];const {seoulDate}=require('./kis-activity.cjs');
 // creditProtectionApproved: the user approved Stage 3 (audit 2026-11-04); until then no credit close is automatic.
 const SHORT_CASH_WAIT='a short is open and KIS\'s orderable cash could not be read';
+// Item 3: how long a fired stop is tried again after a passing failure before anything was sent, and which failures
+// pass by themselves (an unknown KIS gateway code is REQUEST_FAILED; artifacts/reviews/2026-12-01-phone-and-live-issues/
+// item3-research.md). The app's own checks and KIS's answers that will not change are not retried.
+// STOP_RETRY_GAP_MS: tries more than 90 seconds apart do not follow one another; the count and window start again.
+// AUTH_FAILED is not retried; TOKEN_EXPIRED has its own wait (renewed, tried each minute, said after 5 minutes).
+// STOP_EPISODE_TRIES: failed tries in all within one episode before the stop is rejected (review of item 3, B);
+// STOP_EPISODE_END_MS: the condition read as not met this long on end ends the episode.
+const STOP_EPISODE_TRIES=7,STOP_EPISODE_END_MS=300000;
+const STOP_RETRY_MS=300000,STOP_RETRY_GAP_MS=90000,STOP_PASSING=['REQUEST_FAILED','NETWORK_UNAVAILABLE','REQUEST_TIMEOUT','SERVER_ERROR','RATE_LIMITED','INVALID_RESPONSE'];
 const SHORTFALL_WAIT=require('./short-rules.cjs').SHORTFALL_UNKNOWN_WORDS;
 // Shorts on, stage 3: an app short while conditional orders are off.
 // Hourly cache, stage C: the keep-alive is sent 55 minutes after the entry was written or renewed, at most 2 in a row without a
@@ -680,8 +689,18 @@ class Automation {
       lossLimit:!running&&lossMarkets.length&&watching?{closing:live.filter(o=>!waitBuys.includes(o)).length,covers:live.filter(o=>!waitBuys.includes(o)&&o.side==='Buy'&&o.credit?.kind==='cover').length,buysWait:waitBuys.length}:null,
       // "Submit them automatically" on now but off in the record: it takes effect at the next Start.
       takesEffectAtStart:Boolean(!running&&this.config.conditionalAutoSubmit&&(!v.record||v.record.conditionalAutoSubmit!==true))};return {...out,said:require('./auto-launch.cjs').watchedWords(out)};}
-  // Armed stocks outside the app's own price lists, per market: the reader keeps about 10 current (B-1, capacity).
-  outsidePolls(){const polled=new Set((()=>{try{return this.liveQuotes();}catch{return [];}})().map(q=>q?.symbol));const out={};for(const m of ['KR','US'])out[m]=this.watchedSymbols(m).filter(s=>!polled.has(s)).length;return out;}
+  // Armed stocks outside the app's own price lists, per market, and how many of them the reader keeps priced at once
+  // (capacity: it reads one per market every 3 seconds and a price lasts 2 minutes, so 40). Item 3b: with no limit on armed
+  // orders, more than that rotate in and out of being checked; Home and the tool answer say how many are not checked.
+  outsidePolls(){const polled=new Set((()=>{try{return this.liveQuotes();}catch{return [];}})().map(q=>q?.symbol));const out={};for(const m of ['KR','US'])out[m]=this.watchedSymbols(m).filter(s=>!polled.has(s)).length;
+    const AQ=require('./armed-quotes.cjs');out.capacity=Math.floor(AQ.MAX_AGE_MS/AQ.SPACING_MS);return out;}
+  // The tool answer's sentence for a newly armed order on a stock outside the price lists, when its market has more such
+  // stocks than the reader keeps priced; null otherwise.
+  priceCheckNote(order){let o;try{o=this.outsidePolls();}catch{return null;}const m=/:/.test(order?.symbol??'')?'US':'KR',n=o[m];let polled=new Set();try{polled=new Set(this.liveQuotes().map(q=>q?.symbol));}catch{}
+    const outside=require('./armed-quotes.cjs').orderSymbols(order).filter(s=>!polled.has(s));if(!outside.length||!(n>o.capacity))return null;
+    const rest=`${n} such stocks in this market are more than the ${o.capacity} it keeps priced at once, so about ${n-o.capacity} are not being checked at any moment and this order may fire late.`;
+    // Review of item 3, point 8: an order on a polled stock whose condition reads an outside stock is affected too.
+    return outside.includes(order.symbol)?`This order's stock is outside the app's price lists. ${rest}`:`The price this order watches (${outside.slice(0,3).join(', ')}) is outside the app's price lists. ${rest}`;}
   // Why this order is held now under one open order at a time, from the engine's own records (no KIS request), or null:
   // {why, blocking: the order that holds it (id, side, symbol, status) or null}. A sale of a stock an open or unclear sale
   // already sells, with none of its shares left free, is not held (the shares check closes it as not needed); a plan
@@ -890,7 +909,26 @@ class Automation {
     const shortsOut=[...shortList,...heldCovers.map(([o,h,l])=>({symbol:o.symbol,short:true,loanDate:l.loanDate,orderId:o.id,quantity:Math.min(l.quantity,o.quantity),heldQuantity:l.quantity,coveredQuantity:0,held:true,waiting:h.why}))];
     const listed=this.desk.unprotected(scope,positions);const seen=new Set(listed.map(u=>u.symbol));
     let held=[];try{held=this.desk.orders(scope).filter(o=>positions?.[o.symbol]?.quantity>0&&!seen.has(o.symbol)).map(o=>[o,this.stopHeldNow(o)]).filter(([,h])=>h);}catch{held=[];}
-    return [...listed,...held.map(([o,h])=>({symbol:o.symbol,orderId:o.id,quantity:Math.min(positions[o.symbol].quantity,o.quantity),heldQuantity:positions[o.symbol].quantity,coveredQuantity:0,held:true,waiting:h.why})),...shortsOut];}
+    const heldRows=held.map(([o,h])=>({symbol:o.symbol,orderId:o.id,quantity:Math.min(positions[o.symbol].quantity,o.quantity),heldQuantity:positions[o.symbol].quantity,coveredQuantity:0,held:true,waiting:h.why}));
+    // Item 3c: holdings with stops that together cover fewer shares than are held (Home and the Journal only; the review's
+    // own list, agent-desk unprotected, is unchanged).
+    let uncovered=[];try{uncovered=this.uncoveredHoldings(scope,positions,new Set([...listed,...heldRows].map(u=>u.symbol)));}catch{uncovered=[];}
+    return [...listed,...heldRows,...shortsOut,...uncovered];}
+  // Item 3c (planner's ruling, 2026-12-01): a holding with at least one live stop loss (armed or firing) whose stops together
+  // cover fewer shares than are held. A purchase still open with its own linked stop: the stop's share of the purchase not
+  // yet filled is counted with what it buys, not as cover of shares held, so a position being built is not short of cover
+  // and a stop on the new purchase does not hide old shares without one. A holding with no stop is not listed (the agents'
+  // and the user's choice). Said, not treated as a fault: stops may be split. Dismissed per holding at its counts.
+  // A linked stop whose purchase record cannot be read: the cover is "not known" for that holding (coveredQuantity null),
+  // never a number that treats the purchase as bought or not (review of item 3, point 8).
+  uncoveredHoldings(scope,positions,skip=new Set()){const stops=this.desk.rows('conditional_orders',scope).filter(o=>o.side==='Sell'&&o.purpose==='stop_loss'&&!o.credit&&(o.status==='armed'||o.status==='firing'));const out=[];
+    for(const [symbol,p] of Object.entries(positions??{})){const held=Number(p?.quantity);if(!(held>0)||skip.has(symbol))continue;const mine=stops.filter(o=>o.symbol===symbol);if(!mine.length)continue;
+      let unknown=false;const buying=mine.reduce((n,o)=>{if(!o.linkedBuy||o.linkedBuy.settled)return n;const lp=this.linkedPurchase(o);if(!lp){unknown=true;return n;}if(lp.ended)return n;return n+Math.min(Number(o.quantity)||0,Math.max(0,(Number(lp.record?.quantity)||0)-lp.filled));},0);
+      const covered=unknown?null:Math.max(0,mine.reduce((n,o)=>n+(Number(o.quantity)||0),0)-buying);if(covered!=null&&covered>=held)continue;
+      if(this.desk.uncoveredSeen(scope,symbol)===`${held}|${covered??'unknown'}`)continue;out.push({symbol,heldQuantity:held,coveredQuantity:covered,uncovered:true,...(unknown?{coverUnknown:true}:{})});}
+    return out;}
+  // The user dismisses a holding's "fewer shares covered" row at its counts now; it comes back once they change.
+  dismissUncovered(scope,symbol){const row=this.uncoveredHoldings(scope,this.brokerPositions()).find(u=>u.symbol===symbol);if(!row)throw new Error('NOT_FOUND');this.desk.dismissUncovered(scope,symbol,`${row.heldQuantity}|${row.coveredQuantity??'unknown'}`);return row;}
   // Short selling B3d-1: a short's limit, its placement price raised to the uptick floor from the polled last trade (the
   // send checks it again against the price read then). No fresh last trade: the placement price, which the send refuses
   // if it is below the floor.
@@ -2049,7 +2087,7 @@ class Automation {
         if(args?.action!=='cancel'&&args?.side==='Buy'){const sym=String(args.symbol??'').trim().toUpperCase();const refused=this.leveragedEntryRefusal(/:/.test(sym)?this.usLive:this.live,sym,'Buy');if(refused)return {status:'rejected',reason:refused};
           // The buy-back block: a conditional buy of a stock you sold outside the app is not armed.
           // Arming is refused only on a known block; while the list cannot be known, a fire waits at propose.
-          {const engine=/:/.test(sym)?this.usLive:this.live;const b=engine?require('./buyback.cjs').check(engine,sym,/:/.test(sym)?'US':'KR'):null;if(b&&!b.unknown)return {status:'rejected',reason:require('./buyback.cjs').refusal(b)};}}if(args?.trail?.atrMultiple!=null)await this.warmSeries([String(args.symbol??'')]);const reply=this.desk.setOrder(scope,args,{config:this.config,universe,quotes:context.quotes??[],reviewId,positions:context.positions??null,atr:sym=>this.trailAtr(sym),linkFilled:l=>this.linkedPurchase({symbol:args?.symbol,linkedBuy:l})?.filled??0,lot:args?.action!=='cancel'&&args?.credit?this.creditLot(args,{quantity:args.quantity}):null});if(reply.replaced)this.logStopReplaced(scope,reviewId,reply.replaced,reply.id);if(reply.status==='armed'){await this.warmSeries(this.desk.orders(scope).find(o=>o.id===reply.id).symbols);const o=this.desk.orders(scope).find(x=>x.id===reply.id);count(()=>use.item('conditionalOrder',reply.id,o?.conditions));const check=formula.checkConditions(o.conditions,o.combine,this.formulaData(context.quotes??[]));reply.currentValues=check.results.map(r=>({expr:r.expr,actual:r.actual,met:r.met,...(r.error?{error:r.error}:{})}));if(check.met)reply.warning='The conditions are already met; it will fire on the next check while auto trading is on and the market is open.';if(o.trail){reply.trail={level:o.trail.level,high:o.trail.high,active:o.trail.active,distance:o.trail.kind==='pct'?`${o.trail.pct}%`:o.trail.distance};if(!reply.renewed)this.log(o.id,'System',`Trailing stop armed · ${o.symbol}`,require('./trailing-stops.cjs').armedText(o));}}return reply;},
+          {const engine=/:/.test(sym)?this.usLive:this.live;const b=engine?require('./buyback.cjs').check(engine,sym,/:/.test(sym)?'US':'KR'):null;if(b&&!b.unknown)return {status:'rejected',reason:require('./buyback.cjs').refusal(b)};}}if(args?.trail?.atrMultiple!=null)await this.warmSeries([String(args.symbol??'')]);const reply=this.desk.setOrder(scope,args,{config:this.config,universe,quotes:context.quotes??[],reviewId,positions:context.positions??null,atr:sym=>this.trailAtr(sym),linkFilled:l=>this.linkedPurchase({symbol:args?.symbol,linkedBuy:l})?.filled??0,lot:args?.action!=='cancel'&&args?.credit?this.creditLot(args,{quantity:args.quantity}):null});if(reply.replaced)this.logStopReplaced(scope,reviewId,reply.replaced,reply.id);if(reply.status==='armed'){await this.warmSeries(this.desk.orders(scope).find(o=>o.id===reply.id).symbols);const o=this.desk.orders(scope).find(x=>x.id===reply.id);count(()=>use.item('conditionalOrder',reply.id,o?.conditions));const check=formula.checkConditions(o.conditions,o.combine,this.formulaData(context.quotes??[]));reply.currentValues=check.results.map(r=>({expr:r.expr,actual:r.actual,met:r.met,...(r.error?{error:r.error}:{})}));if(check.met)reply.warning='The conditions are already met; it will fire on the next check while auto trading is on and the market is open.';{const note=this.priceCheckNote(o);if(note)reply.priceChecks=note;}if(o.trail){reply.trail={level:o.trail.level,high:o.trail.high,active:o.trail.active,distance:o.trail.kind==='pct'?`${o.trail.pct}%`:o.trail.distance};if(!reply.renewed)this.log(o.id,'System',`Trailing stop armed · ${o.symbol}`,require('./trailing-stops.cjs').armedText(o));}}return reply;},
     };
   }
   // One console entry for a stop replaced in one step (step A-R): both ids and both levels. Never throws.
@@ -2069,8 +2107,33 @@ class Automation {
     if(r.lot.source&&r.lot.source!==c.source)return {ok:false,reason:`The ${order.symbol} lot of ${c.loanDate} is a ${r.lot.source} loan, not ${c.source}.`};
     if(quantity!=null&&quantity>r.available)return {ok:false,reason:`The ${order.symbol} lot of ${c.loanDate} has ${r.available} shares left after waiting orders (${r.reserved} reserved).`};
     return {ok:true,lot:r.lot,available:r.available,reserved:r.reserved,account:(()=>{try{return engine.identity();}catch{return null;}})()};}
-  async fireConditional(order){
+  // Item 3: a stop's retry state lasts only while its tries follow one another. Any fire that is not a failed try of the
+  // stop (a hold, a wait, the condition not met, a send) ends it, so the next failure starts a fresh count and window
+  // (review of item 3, points 1 and 2).
+  // A stop's condition read as not met: its run ends at once (with the row's "tried again shortly" text); its episode ends
+  // once that has lasted 5 minutes on end (stopUnmetSince). Returns the patch, or null when there is nothing to change.
+  stopUnmetPatch(order,now=Date.now()){const patch={};
+    if(order.stopRetries||order.stopRetrySince!=null||order.stopRetryLastAt!=null||order.freeCap!=null||order.signInSince!=null)Object.assign(patch,{stopRetries:0,stopRetrySince:null,stopRetryLastAt:null,freeCap:null,signInSince:null,signInNoticeAt:null});
+    if(/^tried again shortly/.test(order.waiting??''))patch.waiting=null;
+    if(order.stopEpisodeTries>0||order.stopEpisodeSince!=null){const since=Number.isFinite(order.stopUnmetSince)?order.stopUnmetSince:now;
+      if(now-since>=STOP_EPISODE_END_MS)Object.assign(patch,{stopEpisodeSince:null,stopEpisodeTries:0,stopUnmetSince:null});else if(!Number.isFinite(order.stopUnmetSince))patch.stopUnmetSince=now;}
+    return Object.keys(patch).length?patch:null;}
+  async fireConditional(order){const mark={retried:false,signIn:false};try{return await this.fireConditionalOnce(order,mark);}finally{
+    try{const row=this.desk.rows('conditional_orders',order.scope).find(o=>o.id===order.id);
+      if(row?.status==='armed'){const patch={};if(!mark.retried&&(row.stopRetries||row.stopRetrySince!=null||row.stopRetryLastAt!=null||row.freeCap!=null))Object.assign(patch,{stopRetries:0,stopRetrySince:null,stopRetryLastAt:null,freeCap:null,...(/^tried again shortly/.test(row.waiting??'')?{waiting:null}:{})});
+        if(!mark.signIn&&(row.signInSince!=null||row.signInNoticeAt!=null))Object.assign(patch,{signInSince:null,signInNoticeAt:null});if(Object.keys(patch).length)this.desk.update(row,patch);}}catch{}}}
+  async fireConditionalOnce(order,mark={}){
+    // A stop's retry state from tries that no longer follow one another (an app restart, a Stop and Start, a long wait) is
+    // read as none (review of item 3, point 2).
+    {const now=Date.now(),last=Number.isFinite(order.stopRetryLastAt)?order.stopRetryLastAt:order.stopRetrySince;if((order.stopRetries||order.stopRetrySince!=null||order.freeCap!=null)&&!(order.stopRetries>0&&Number.isFinite(last)&&now-last<=STOP_RETRY_GAP_MS))order={...order,stopRetries:0,stopRetrySince:null,stopRetryLastAt:null,freeCap:null};}
+    let restQuantity=0;
     const scope=this.watchScope();if(order.scope!==scope)return;const note=(status,outcome,extra={})=>{if(order.trail)outcome+=require('./trailing-stops.cjs').firedText(order);
+      // Tries in all within the stop's episode (this one included when it is not itself a failed try).
+      {const tries=extra.stopEpisodeTries!=null?extra.stopEpisodeTries:(order.stopEpisodeTries??0)+1;if(tries>1&&['submitted','rejected','proposed'].includes(status))outcome+=` It was tried ${tries} times.`;}
+      // Review of item 3, point 3: a stop sent (or proposed) for fewer shares than its quantity because fewer were free,
+      // with shares still held after it: a stop for the rest stays armed at the same level (and trail). Never more than the
+      // original quantity in total.
+      if(restQuantity>=1&&['submitted','proposed'].includes(status)){try{const rest=this.desk.armRest(order,restQuantity);outcome+=` A stop for the other ${restQuantity} ${restQuantity===1?'share':'shares'} stays armed (${rest.id}).`;}catch{}}
       // Orders while stopped, B-4: sent or proposed while auto trading was stopped, in Activity and on the phone.
       if(['submitted','proposed'].includes(status)&&!this.autoTradingRuns()&&this.watchingWhileStopped()){outcome+=status==='submitted'?' Sent while auto trading was stopped.':' Proposed while auto trading was stopped.';
         try{this.notify?.('while-stopped-'+order.id,`${order.purpose==='stop_loss'?'Stop':order.purpose==='take_profit'?'Take-profit':'Conditional order'} for ${order.symbol} fired while auto trading was stopped: ${order.side} ${order.quantity} ${status==='submitted'?'sent':'awaits your approval'}.`);}catch{}}const saved=this.desk.update(order,{status,outcome,closedAt:Date.now(),waiting:null,...extra});this.log(order.id,'System','Conditional order · '+status,`${order.side} ${order.quantity} ${order.symbol} (${order.purpose}): ${outcome}`);
@@ -2092,7 +2155,28 @@ class Automation {
       const next=Math.max(Date.now()+60000,Number.isFinite(at)?at:0),when=next-Date.now()>61000?`at ${new Date(next).toLocaleTimeString('en-GB',{timeZone:'Asia/Seoul'})} KST`:'in a minute';
       this.log(order.id,'System','Conditional order · waiting',`${order.side} ${order.quantity} ${order.symbol} (${order.purpose}): not executed, ${code} before anything reached the broker; trying again ${when} (attempt ${retries} of 3).`);this.desk.update(order,{status:'armed',waiting:`temporary refusal (${code})`,retries,nextCheckAt:next});};
     const closed=()=>this.desk.update(order,{status:'armed',waiting:'market closed',nextCheckAt:Date.now()+300000});
-    this.desk.update(order,{status:'firing',firingAt:Date.now()});
+    // Item 3 (the user, 2026-12-01: "keep it armed and try again"): a stop whose step before the send failed for a passing
+    // reason, with nothing sent, stays armed and is tried again while its condition holds: after 10 seconds, then 30, then
+    // every 60, for at most 5 minutes from the first failure; every try passes every check again at the price of that
+    // moment. One Activity line at the first failure; the outcome line says how many tries it took; still failing after
+    // 5 minutes it is closed as rejected, with the alert. extra: fields kept for the next try (freeCap, item 3a).
+    // Which orders the rule covers (review of item 3, point 4): a Sell of cash shares with purpose stop_loss, and a short's
+    // cover stop (a Buy with credit cover and purpose stop_loss). No other Buy, whatever its purpose label.
+    const isStop=order.purpose==='stop_loss'&&(order.side==='Sell'&&!order.credit||order.side==='Buy'&&order.credit?.kind==='cover');
+    // at: no sooner than this (a request-limit refusal's retryAt). extra: fields for the next try only (freeCap, 3a); a try
+    // without them clears them.
+    // The episode (review of item 3, second rerun, B): it starts at the first failed try and ends only when a try is sent or
+    // the condition has been read as not met for 5 minutes on end; waits and short recoveries do not end it. Within it the
+    // first-failure line is said once, and after STOP_EPISODE_TRIES failed tries in all, whatever the gaps, the stop is
+    // rejected with the alert (7 is what one uninterrupted run makes). The run (tries that follow one another) still sets
+    // the 10/30/60-second schedule and its own 5-minute window.
+    const stopRetry=(code,why,extra={},at=null)=>{retire();mark.retried=true;const now=Date.now(),since=order.stopRetries>0&&Number.isFinite(order.stopRetrySince)?order.stopRetrySince:now,tries=(order.stopRetries??0)+1,next=Math.max(now+([10000,30000][tries-1]??60000),Number.isFinite(at)?at:0);
+      const episode=Number.isFinite(order.stopEpisodeSince)?order.stopEpisodeSince:now,total=(order.stopEpisodeTries??0)+1,ep={stopEpisodeSince:episode,stopEpisodeTries:total,stopUnmetSince:null};
+      if(total>=STOP_EPISODE_TRIES||next-since>STOP_RETRY_MS)return note('rejected',`Not sent: ${why} on every try${next-since>STOP_RETRY_MS?' for 5 minutes':''} (temporary). Nothing reached the broker.`,{stopRetries:tries,stopRetrySince:since,stopRetryLastAt:now,freeCap:null,...ep,...extra});
+      if(total===1)this.log(order.id,'System','Conditional order · waiting',`${order.side} ${order.quantity} ${order.symbol} (${order.purpose}): not sent: ${why}; nothing reached the broker. It stays armed and is tried again while its condition holds, up to ${STOP_EPISODE_TRIES} tries.`);
+      this.desk.update(order,{status:'armed',waiting:`tried again shortly (${code})`,stopRetries:tries,stopRetrySince:since,stopRetryLastAt:now,freeCap:null,nextCheckAt:next,...ep,...extra});};
+    // A fire is a reading of the condition as met: an unmet stretch of the episode ends here.
+    this.desk.update(order,{status:'firing',firingAt:Date.now(),...(order.stopUnmetSince!=null?{stopUnmetSince:null}:{})});
     try{
       // Short selling B3d-1: while a cash buy of this market waits on KIS's orderable cash (a short open, the figure unread
       // within 5 minutes), a cash buy waits here: no pricing, proposal or line; re-checked once the 5 minutes pass.
@@ -2122,7 +2206,8 @@ class Automation {
           if(need.some(s=>!more.some(q=>q?.symbol===s))){this.desk.update(order,{status:'armed',waiting:'no fresh quote',nextCheckAt:Date.now()+60000});return;}ctx={...ctx,quotes:[...ctx.quotes,...more]};}}
       const quote=ctx.quotes.find(q=>q.symbol===order.symbol);if(!(quote?.price>0)){this.desk.update(order,{status:'armed',waiting:'no fresh quote',nextCheckAt:Date.now()+60000});return;}
       const formula=require('./formula.cjs');const base=this.formulaData(ctx.quotes);const check=formula.checkConditions(order.conditions,order.combine,{...base,price:sym=>ctx.quotes.find(q=>q.symbol===sym&&q.price>0)?.price??null});
-      if(!check.met){this.desk.update(order,{status:'armed',waiting:null,retries:0,lastCheck:check.results,nextCheckAt:Date.now()+60000});return;}
+      // A condition no longer met ends a stop's retries (item 3): a later hit starts afresh.
+      if(!check.met){const read=!(check.results??[]).some(r=>r.error||r.actual==null);this.desk.update(order,{status:'armed',waiting:null,retries:0,stopRetries:0,stopRetrySince:null,stopRetryLastAt:null,freeCap:null,...(read?this.stopUnmetPatch(order)??{}:{}),lastCheck:check.results,nextCheckAt:Date.now()+60000});return;}
       // A plan stop linked to its purchase (P1) sells at most what that purchase filled; nothing filled yet, it waits while
       // the purchase is open and closes once it ended unfilled. Shares held before the purchase are never sold by it.
       // A record that cannot be read (orders() is empty while the account identity cannot be read) is usually momentary:
@@ -2166,9 +2251,31 @@ class Automation {
       else if(order.side==='Sell'){const known=Boolean(ctx.positions&&typeof ctx.positions==='object'),held=ctx.positions?.[order.symbol]?.quantity??0;if(held<1)return known?note('cancelled',`Not needed: no shares of ${order.symbol} are held.`,{results:check.results}):note('rejected','No shares held to sell: the holdings could not be read.',{results:check.results});
         // Only cash shares not already in a waiting sale (credit-paths.cjs, Stage 3): margin-loan shares are never sold as
         // cash, and two stops never sell the same shares. Shares a waiting sale already takes need no second order.
-        let free=held,reserved=0;try{const bal=engine.riskBalance??engine.getConnection?.()?.snapshot;if(bal?.holdings){const r=require('./credit-paths.cjs').remaining(bal,{symbol:order.symbol,side:'Sell'},engine.orders?.()??[]);free=r.available;reserved=r.reserved;}}catch{}
+        // cashHeld: the cash shares held on that balance (the holding less its margin-loan lots), whatever holds the unsold
+        // ones: an app sale, or your own sale in KIS's app, which only KIS's orderable count shows (review of item 3, N1, N2).
+        let free=held,reserved=0,cashHeld=held;try{const bal=engine.riskBalance??engine.getConnection?.()?.snapshot;if(bal?.holdings){const r=require('./credit-paths.cjs').remaining(bal,{symbol:order.symbol,side:'Sell'},engine.orders?.()??[]);free=r.available;reserved=r.reserved;cashHeld=Math.min(held,r.lot.quantity);}}catch{}
+        // Review of item 3, second rerun (A and C): a sale already waiting never closes a stop. That sale may be cancelled or
+        // expire and leave the shares with no stop (found: a rest stop closed 5 seconds after it was armed; a stop closed
+        // behind an app sale priced above the market, later cancelled). While an open sale takes all of the free shares the
+        // stop stays armed and waits behind it, said once; it sells what is free once that sale ends, and is closed as not
+        // held only when the balance then shows none held (above). Not a failed try. With some free, it sells those now and
+        // its rest stop (below) covers the shares the other sale takes, waiting behind it in the same way.
+        if(reserved>0&&free<1&&isStop){const w='a sale already waiting takes its shares';if(order.waiting!==w)this.log(order.id,'System','Conditional order · waiting',`${order.side} ${order.quantity} ${order.symbol} (${order.purpose}): not sent: a sale already waiting takes ${reserved} of its shares; it stays armed and sells what is free once that sale ends.`);
+          this.desk.update(order,{status:'armed',waiting:w,nextCheckAt:Date.now()+30000});return;}
+        // N2: cash shares held but none orderable and no app sale taking them: your own sale in KIS's app (or another hold
+        // at KIS). The stop waits armed, said once, with the words used at the send; only a holding that really is all
+        // margin-loan lots keeps the refusal below.
+        if(free<1&&isStop&&cashHeld>0){const w='its shares are all in another sale';if(order.waiting!==w)this.log(order.id,'System','Conditional order · waiting',`${order.side} ${order.quantity} ${order.symbol} (${order.purpose}): not sent: its ${cashHeld} cash ${cashHeld===1?'share is':'shares are'} held but none can be ordered (in another sale, such as one placed in KIS's app); it stays armed and is checked again in 30 seconds.`);
+          this.desk.update(order,{status:'armed',waiting:w,nextCheckAt:Date.now()+30000});return;}
         if(free<1)return reserved>0?note('cancelled',`Not needed: a sale already waiting takes these shares (${reserved}).`,{results:check.results}):note('rejected','No cash shares free to sell: the shares held are margin-loan lots, which only a margin repayment sale can close.',{results:check.results});
-        quantity=Math.min(quantity,held,free);}
+        const wanted=Math.min(quantity,held);quantity=Math.min(quantity,held,free);
+        // Item 3a: KIS's balance at the last try showed fewer shares free than the app's: this try only, for those.
+        if(Number.isFinite(order.freeCap)&&order.freeCap>0)quantity=Math.min(quantity,order.freeCap);
+        // Review of item 3, point 3 and N1: sent for fewer than wanted because fewer were free: every cash share held and not
+        // in this sale keeps a stop, whatever holds it (an app sale, your own sale in KIS's app), armed by note() once this
+        // one is sent or proposed; a rest that then finds none free waits armed (above). Margin-loan shares, which a cash
+        // stop never sells, are not counted.
+        if(isStop&&quantity<wanted)restQuantity=Math.max(0,Math.min(wanted-quantity,cashHeld-quantity));}
       const notional=quantity*limit;
       if(order.side==='Buy'){
         const cap=ctx.equity*this.config.conditionalMaxOrderPct/100;if(!(notional<=cap))return note('rejected',`Order value ${Math.round(notional)} is above ${this.config.conditionalMaxOrderPct}% of equity (${Math.round(cap)}).`,{results:check.results});
@@ -2199,8 +2306,15 @@ class Automation {
       // M-1a: KIS's request limit refused it before it was sent; armed again for when KIS may be asked.
       // The token fix: KIS had ended the sign-in, so nothing reached KIS; the sign-in is renewed and the order stays armed,
       // checked again in a minute, never closed for it (one line per episode).
-      if(sent==='Rejected'&&placed.reason==='ORDER_NOT_SENT'&&placed.notSentCause==='token-expired'){retire();const w='KIS had ended the app\'s sign-in; renewed, tried again';if(order.waiting!==w)this.log(order.id,'System','Conditional order · waiting',`${order.side} ${order.quantity} ${order.symbol} (${order.purpose}): not sent: ${w}. Nothing reached KIS; it is checked again in a minute.`);this.desk.update(order,{status:'armed',waiting:w,nextCheckAt:Date.now()+60000});return;}
-      if(sent==='Rejected'&&placed.reason==='ORDER_NOT_SENT')return retry(placed.notSentCause==='ticket-expired'?'TICKET_EXPIRED':'RATE_LIMITED',placed.retryAt);
+      // Review of item 3, point 6: for a stop, after 5 minutes of this it is said once, on Home and in the phone alert, and
+      // the tries go on.
+      if(sent==='Rejected'&&placed.reason==='ORDER_NOT_SENT'&&placed.notSentCause==='token-expired'){retire();const w='KIS had ended the app\'s sign-in; renewed, tried again';if(order.waiting!==w)this.log(order.id,'System','Conditional order · waiting',`${order.side} ${order.quantity} ${order.symbol} (${order.purpose}): not sent: ${w}. Nothing reached KIS; it is checked again in a minute.`);
+        const now=Date.now(),since=isStop?(Number.isFinite(order.signInSince)?order.signInSince:now):null;let noticeAt=order.signInNoticeAt??null;
+        if(isStop){mark.signIn=true;if(noticeAt==null&&now-since>=STOP_RETRY_MS){noticeAt=now;const text=`The stop for ${order.symbol} cannot be sent: the KIS sign-in has expired. It is tried again each minute.`;this.log(order.id,'System','Stop cannot be sent',text);try{this.notify?.('stop-sign-in-'+order.id,text);}catch{}}}
+        this.desk.update(order,{status:'armed',waiting:w,nextCheckAt:now+60000,...(isStop?{signInSince:since,signInNoticeAt:noticeAt}:{})});return;}
+      // Review of item 3, point 5: a refusal the engine is certain never reached KIS (ORDER_NOT_SENT: KIS's request limit
+      // held back by the app, an expired check ticket) gets a stop the same five-minute rule.
+      if(sent==='Rejected'&&placed.reason==='ORDER_NOT_SENT'){const code=placed.notSentCause==='ticket-expired'?'TICKET_EXPIRED':'RATE_LIMITED';return isStop?stopRetry(code,`${code} at the send`,{},placed.retryAt):retry(code,placed.retryAt);}
       if(sent==='Rejected')return note('rejected',`The broker rejected it (${placed.reason??'BROKER_REJECTED'}${placed.brokerCode?`, KIS ${placed.brokerCode}${placed.brokerMessage?`: ${placed.brokerMessage}`:''}`:''}). No order was placed.`,{proposalId:proposal.id,orderId:placed.id??null,brokerStatus:sent,results:check.results});
       // A sale went out: the other armed cash sells of this symbol wait a minute, so the next one is judged on a balance read
       // after this fill. This narrows, not closes, the window where a fill is recorded before the balance shows it.
@@ -2221,6 +2335,19 @@ class Automation {
       // The shortfall of open shorts could not be read (the user's holdback): the buy waits, armed, checked each minute.
       if(error?.message==='SHORT_SHORTFALL_UNKNOWN'&&unsent){retire();let who=null;try{who=engine.identity();}catch{}(this.shortfallWait??={})[market]={account:who,at:Date.now()};const w=SHORTFALL_WAIT;if(order.waiting!==w)this.log(order.id,'System','Conditional order · waiting',`${order.side} ${order.quantity} ${order.symbol} (${order.purpose}): not sent: ${w}; buys wait and it is checked again in 5 minutes.`);this.desk.update(order,{status:'armed',waiting:w,nextCheckAt:Date.now()+300000});return;}
       if(error?.message==='BUYBACK_UNKNOWN'){retire();const w='the orders you made outside the app are not read yet';if(order.waiting!==w)this.log(order.id,'System','Conditional order · waiting',`${order.side} ${order.quantity} ${order.symbol} (${order.purpose}): not sent: ${w}; it stays armed and fires once they are.`);this.desk.update(order,{status:'armed',waiting:w,nextCheckAt:Date.now()+60000});return;}
+      // Item 3: a stop is tried again only when nothing of it can be at KIS: no proposal, or its proposal never left Ready
+      // (a failure in the step before the send; that step only reads, item3-research.md).
+      const ready=!proposal||at==='Ready';
+      if(isStop&&ready&&f.code!=='SESSION_CLOSED'&&(f.kind==='temporary'||STOP_PASSING.includes(f.code)))return stopRetry(f.code,`${f.code}${f.brokerCode?` (KIS ${f.brokerCode})`:''} before the send`);
+      // Item 3a: KIS's balance at the send shows fewer cash shares free than the app's own (a share sold at KIS, or another
+      // stop's sale not yet in the balance). Tried again for the shares free then, never more than its own quantity. None
+      // free: closed as not needed only when that balance shows none held; held but all in another sale (the app's or yours
+      // at KIS), it stays armed and waits, as behind another open order, said once (review of item 3, point 7).
+      if(isStop&&ready&&error?.message==='EXCEEDS_LOT'&&order.side==='Sell'&&!order.credit){const free=Number(error.available),heldNow=Number(error.held);
+        if(Number.isFinite(free)&&free<1){if(Number.isFinite(heldNow)&&heldNow<1)return note('cancelled',`Not needed: KIS's balance shows no ${order.symbol} shares held now.`);
+          retire();const w='its shares are all in another sale';if(order.waiting!==w)this.log(order.id,'System','Conditional order · waiting',`${order.side} ${order.quantity} ${order.symbol} (${order.purpose}): not sent: KIS's balance shows its shares held but all in another sale; it stays armed and is checked again in 30 seconds.`);
+          this.desk.update(order,{status:'armed',waiting:w,nextCheckAt:Date.now()+30000});return;}
+        return stopRetry('EXCEEDS_LOT',`KIS's balance shows ${Number.isFinite(free)?`only ${free}`:'fewer'} ${order.symbol} shares free, fewer than the app's own balance`,Number.isFinite(free)?{freeCap:free}:{});}
       if(f.kind==='temporary'&&unsent)return f.code==='SESSION_CLOSED'?(retire(),closed()):retry(f.code);
       const left=proposal?` Proposal ${proposal.id} was not sent${at==='Ready'?'':` (its status: ${at??'unknown'})`}.`:' Nothing was proposed.';
       if(f.kind==='internal'){this.log(order.id,'System','Conditional order · internal error',`${order.side} ${order.quantity} ${order.symbol}: ${f.type}${f.where?` at ${f.where}`:''}. This is a fault in the app, not a broker or risk refusal.`);
@@ -2342,7 +2469,7 @@ class Automation {
   stopNotices(now=Date.now()){let rows=[];try{const scope=this.watchScope();rows=[...this.desk.orders(scope),...this.desk.recentOrders(scope,20)];}catch{return [];}
     return rows.filter(o=>o.notice&&!o.notice.acknowledgedAt&&(o.notice.kind==='ask'?o.status==='armed':now-(o.notice.at??0)<86400000));}
   acknowledgeStopNotice(id){let rows=[];try{const scope=this.watchScope();rows=[...this.desk.orders(scope),...this.desk.recentOrders(scope,20)];}catch{return;}const o=rows.find(x=>x.id===id&&x.notice);if(o)this.desk.update(o,{notice:{...o.notice,acknowledgedAt:Date.now()}});}
-  deskState(){const scope=this.watchScope();return {monitoringActive:this.conditionalMonitoringActive(),triggers:this.desk.triggers(scope),notes:this.desk.notes(scope),orders:this.desk.orders(scope),recentOrders:this.desk.recentOrders(scope,10),unprotected:this.unprotectedNow(scope),planStopFailures:this.desk.planStopFailures(scope),firedTriggers:this.desk.rows('agent_triggers',scope,'fired').slice(0,5),whileStopped:this.whileStoppedState(),outsidePolls:this.outsidePolls(),shortLoanAlarms:(()=>{try{return this.shortLoanAlarms();}catch{return [];}})(),shortfall:(()=>{try{const {shorts}=this.shortBalance();return require('./short-rules.cjs').shortfall({shorts});}catch{return null;}})(),...(()=>{let stale=[];try{stale=this.staleWatched();}catch{}return stale.length?{stalePrices:stale,staleWhy:this.armedStaleWhy()}:{};})()};}
+  deskState(){const scope=this.watchScope();return {monitoringActive:this.conditionalMonitoringActive(),triggers:this.desk.triggers(scope),notes:this.desk.notes(scope),orders:this.desk.orders(scope),recentOrders:this.desk.recentOrders(scope,10),unprotected:this.unprotectedNow(scope),signInStops:(()=>{try{return this.desk.orders(scope).filter(o=>o.signInNoticeAt!=null).map(o=>o.symbol);}catch{return [];}})(),planStopFailures:this.desk.planStopFailures(scope),firedTriggers:this.desk.rows('agent_triggers',scope,'fired').slice(0,5),whileStopped:this.whileStoppedState(),outsidePolls:this.outsidePolls(),shortLoanAlarms:(()=>{try{return this.shortLoanAlarms();}catch{return [];}})(),shortfall:(()=>{try{const {shorts}=this.shortBalance();return require('./short-rules.cjs').shortfall({shorts});}catch{return null;}})(),...(()=>{let stale=[];try{stale=this.staleWatched();}catch{}return stale.length?{stalePrices:stale,staleWhy:this.armedStaleWhy()}:{};})()};}
   // The purchase a plan stop is linked to (P1): its engine record, the shares it filled, and whether it has ended (filled,
   // cancelled, rejected, or a proposal that expired unsent). null when the record cannot be read.
   linkedPurchase(order,now=Date.now()){const l=order?.linkedBuy;if(!l)return null;const engine=(l.market??(/:/.test(order.symbol)?'US':'KR'))==='US'?this.usLive:this.live;let rec=null;try{rec=engine?.orders?.().find(r=>r.id===l.id)??null;}catch{rec=null;}if(!rec)return null;
@@ -2758,7 +2885,10 @@ class Automation {
       if(this.config.trailingStops===true)this.trackTrailing(scope);
       // Short selling, the short's trail: only with short.trailingStop on (off by default).
       try{this.trackShortTrails(scope);}catch{}
-      for(const order of this.desk.orders(scope)){if(order.nextCheckAt>Date.now())continue;const check=formula.checkConditions(order.conditions,order.combine,data);if(check.met){this.firing=true;void this.fireConditional(order).catch(()=>{}).finally(()=>{this.firing=false;});break;}}
+      for(const order of this.desk.orders(scope)){if(order.nextCheckAt>Date.now())continue;const check=formula.checkConditions(order.conditions,order.combine,data);if(check.met){this.firing=true;void this.fireConditional(order).catch(()=>{}).finally(()=>{this.firing=false;});break;}
+        // Review of item 3, point 1: a stop whose condition reads as not met ends its retries (the fire is not called then).
+        // Only a condition actually read: a missing price is not a recovery.
+        if(!(check.results??[]).some(r=>r.error||r.actual==null)){const patch=this.stopUnmetPatch(order);if(patch)this.desk.update(order,patch);}}
     }
     // Open app orders follow the best bid or ask every 3 seconds while the app runs, auto trading on or not.
     // The buy-back block's cancels run on their own, tracking on or off.

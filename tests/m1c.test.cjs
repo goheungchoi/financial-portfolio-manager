@@ -33,7 +33,8 @@ test('a review and a conditional order name the expired check, not the request l
   a.marketQuotes=()=>[{symbol:'005930',price:1000,timestamp:Date.now()}];a.placementPrice=async()=>({price:1000});a.emergencyState=()=>({active:false});
   const r=a.desk.setOrder(a.watchScope(),{action:'add',symbol:'005930',side:'Sell',quantity:1,limitPrice:null,conditions:[{expr:'price("005930")',op:'<=',value:2000}],combine:'all',purpose:'stop_loss',expiresInHours:1,reason:'fixture'},{config:a.config,universe:['005930'],quotes:a.marketQuotes()});
   await a.fireConditional(a.desk.orders(a.watchScope()).find(x=>x.id===r.id));const armed=a.desk.rows('conditional_orders',a.watchScope()).find(x=>x.id===r.id);
-  assert.equal(armed.status,'armed');assert.equal(armed.waiting,'temporary refusal (TICKET_EXPIRED)');db.close();
+  // A stop loss: item 3's rule for a refusal that never reached KIS (review point 5), named by the expired check.
+  assert.equal(armed.status,'armed');assert.equal(armed.waiting,'tried again shortly (TICKET_EXPIRED)');assert.equal(armed.stopRetries,1);db.close();
 });
 test('an order whose cancellation is unconfirmed keeps reserving its lot',()=>{
   const balance={holdings:[{symbol:'005930',quantity:5,availableQuantity:5}]};

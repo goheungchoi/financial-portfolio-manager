@@ -1315,10 +1315,95 @@ the app: `syncConditionalPermits` (above). The conditional order an order belong
 10. Outcomes: `submitted`; unclear reply → `submitted`, marked unconfirmed, never retried; KIS refusal → `rejected`;
     a passing refusal before KIS (rate limit, timeout, expired ticket) → armed again, up to 3 attempts a minute apart,
     then `rejected`; another order being sent → checked again in 10 s.
+11. **A stop loss tried again** (item 3; the user, 2026-12-01: "keep it armed and try again"; found in live use: a
+    trailing stop's preparation failed once with a KIS gateway code KIS does not document, EGW00215, mapped to
+    `REQUEST_FAILED`; nothing was sent, and the stop was closed).
+    - **Which orders:** a Sell of cash shares with purpose `stop_loss`, and a short's cover stop (a Buy with credit
+      `cover` and purpose `stop_loss`). No other Buy, whatever its purpose label. Other conditional orders keep the
+      3-attempt rule above.
+    - **Retried** when nothing of the stop can be at KIS (no proposal, or its proposal is still Ready; the step before
+      the send only reads): at that step `REQUEST_FAILED` (an unknown gateway code), `NETWORK_UNAVAILABLE`,
+      `REQUEST_TIMEOUT`, `SERVER_ERROR`, `RATE_LIMITED`, `INVALID_RESPONSE` and the other temporary codes
+      (`STOP_PASSING`); at the send, a refusal the engine is certain never reached KIS (`ORDER_NOT_SENT`: KIS's request
+      limit held back by the app, never before its `retryAt`; an expired check ticket, `TICKET_EXPIRED`).
+    - **Not retried:** `AUTH_FAILED`, the app's own checks (limits, rules, `INVALID_ORDER`, `PRICE_MOVED`, `CREDIT_PATH_
+      UNVERIFIED` …) and KIS refusing the order (`BROKER_REJECTED`): handled as before. Anything that may be at KIS
+      (Submitting, Uncertain, an unclear reply) is never resent.
+    - **Left to their own waits:** `SESSION_CLOSED` (the market closed), `KIS_ORDER_BUSY` (another order being sent), the
+      holds (one open order at a time, buy-back list, shorts' cash), and an expired KIS sign-in (`ORDER_NOT_SENT` with
+      cause `token-expired`: renewed and tried each minute with no end; for a stop, after 5 minutes of it, said once in
+      Activity, in a phone alert and on Home's red line, "The stop for … cannot be sent: the KIS sign-in has expired").
+    - **Schedule:** tried again 10 seconds later, then 30, then every 60, every try passing every check again at the
+      price of that moment, for at most 5 minutes (`STOP_RETRY_MS`) of tries that follow one another. Tries more than
+      90 seconds apart (`STOP_RETRY_GAP_MS`: an app restart, a Stop and Start) do not follow one another, and any fire
+      that is not a failed try (a hold, a wait, a send, the condition not met) ends the run, so the next failure starts
+      a fresh count and window. The tick ends a run as soon as it reads the stop's condition as not met (a missing price
+      is not a reading).
+    - **The episode** (second rerun, B): it starts at a stop's first failed try and ends only when a try is sent, or
+      when the condition has been read as not met for 5 minutes on end (`stopUnmetSince`, `STOP_EPISODE_END_MS`). Waits
+      and short recoveries do not end it and are not tries. After 7 failed tries in all within an episode
+      (`STOP_EPISODE_TRIES`, what one uninterrupted run makes), whatever the gaps between them, the stop is rejected.
+      Found by the rerun: with the run alone, a stop failing behind another order, a flickering price or the app's own
+      rate hold was tried for an hour with no alert.
+    - **Said:** one Activity line at the first failure of an episode ("… up to 7 tries"); the outcome line adds "It was
+      tried N times." (the episode's tries); still failing, it is `rejected` "(temporary)", with the alert, and listed as
+      unprotected for a passing reason. The row's "tried again shortly" text is cleared when the run ends.
+12. **KIS's balance behind or ahead of the app's** (item 3a). The engine checks the order against KIS's balance read in
+    the step before the send (`credit-paths.check`); `EXCEEDS_LOT` carries the shares free (`available`) and held
+    (`held`) on it. For a fired stop loss on cash shares only (not a credit lot):
+    - some free: tried again on the schedule of 11 for those (`freeCap`, for the very next try only);
+    - none free and none held → `cancelled` as "Not needed: KIS's balance shows no … shares held now.", with no alert;
+    - none free but shares held (all in another sale, the app's or yours at KIS) → it stays armed and waits, checked
+      again in 30 seconds, said once, as behind another open order.
+    - When a stop is sent or proposed for fewer shares than it wanted because fewer were free, every cash share held and
+      not in this sale keeps a stop for the rest, whatever holds it (an app sale, or your own sale in KIS's app, which
+      only KIS's orderable count shows): min(wanted − sent, cash shares held − sent), at the same level, trail and expiry
+      (`armRest`, `restOf`), first checked 30 seconds later; margin-loan shares are not counted; never more than the
+      original quantity in total; the outcome line names it (third rerun, N1).
+    - **Cash shares held but none orderable, with no app sale taking them** (your own sale in KIS's app, seen on the
+      app's balance): the stop waits armed, checked every 30 seconds, said once, with the words used at the send ("its
+      shares are all in another sale"). Only a holding that really is all margin-loan lots keeps the refusal "No cash
+      shares free to sell: the shares held are margin-loan lots…" (third rerun, N2).
+    - **An open app sale is subtracted from KIS's orderable count, on purpose** (`credit-paths.remaining`). For a sale KIS
+      has already accepted this counts it twice, since KIS's count leaves it out, so a stop may wait behind it although
+      a share is free. That stays: if KIS's balance ever lagged its own acceptance of a sale, counting it once would send
+      a sale for shares already in another app sale, with KIS's refusal the only guard (a stop for 3 behind an accepted
+      app sale of 2 was then sent for 3, refused and closed). Item 9 handles a stop behind an app sale.
+    - **A sale already waiting never closes a stop** (second rerun, A and C). While an open sale (the app's) takes every
+      free share of a stop on the app's balance, the stop stays armed and waits behind it, checked every 30 seconds, said
+      once ("a sale already waiting takes its shares"); it sells what is free once that sale ends, and is closed as not
+      held only when the balance then shows none held. With some shares free it sells those at once, and its rest stop
+      covers the shares the other sale takes, waiting behind it the same way.
+      Before, the stop was cancelled as "Not needed: a sale already waiting takes these shares", so a rest stop was closed
+      5 seconds after it was armed, and a stop behind an app sale priced above the market was gone when that sale was
+      later cancelled. Whether a hit stop should cancel the app's own waiting sale to sell at once is asked of the user;
+      until then it waits.
+    Found by the independent review: a share sold at KIS before the stop fired, and two stops on one stock with the
+    second checked before the balance showed the first one's sale.
 
 A rejected stop loss sends an alert ("The position is not protected until a new one is armed", `:1435`), and the
 holding is listed as **unprotected** to the user and to every later review until stops cover it, the shares are gone,
 or the user dismisses it (`unprotected`, `agent-desk.cjs:194-205`).
+
+**Fewer shares covered** (item 3c; the planner's ruling, 2026-12-01). Home and the Journal also list a holding with at
+least one live stop loss (armed or firing) whose stops together cover fewer shares than are held
+(`automation.uncoveredHoldings`, rows `{symbol, heldQuantity, coveredQuantity, uncovered:true}` in `unprotectedNow`). A stop being fired counts as cover. A linked stop whose purchase record cannot be read makes that holding's cover "not known" (`coveredQuantity` null, `coverUnknown`), shown as "(cover of N not known)", never a number. A
+purchase still open with its own linked stop: that stop's share of the purchase not yet filled is counted with what it
+buys, not as cover of shares held, so a position being built is not short of cover and the new purchase's stop does not
+hide older shares without one. A holding with no stop at all is not listed (the agents' and the user's choice). It is
+information, not a fault, since stops may be split: Home's muted line "Stops cover fewer shares than you hold: <stock>
+(3 of 5)." with More naming each and a Dismiss for each; the Journal shows the same row apart from the unprotected
+alerts. A dismissal is kept per holding at its counts (`uncovered_dismissed`) and the row comes back once the shares held
+or covered change. The review is not asked about it and its context is unchanged: it already gets each holding's
+quantity and each armed order's quantity (`desk.unprotected`, which the review and its gate read, has no such row).
+
+**Price checks past the reader's capacity** (item 3b). Armed orders on stocks outside the app's price lists are priced by
+a reader that reads one stock per market every 3 seconds and keeps a price 2 minutes, so 40 at once per market
+(`outsidePolls().capacity`). With no limit on armed orders, more than that rotate in and out of being checked; Home's
+capacity line says how many are not being checked right now (see 1-ui), and the agent's tool answer for a newly armed
+order on such a stock says so (`priceChecks`); for an order on a listed stock whose condition reads an outside
+stock it names that price ("The price this order watches (…) is outside the app's price lists."). Stops on stocks you
+hold are not affected unless their condition reads such a stock.
 
 **Shares sold outside the app** (`closeStopsNotHeld`, at each Korean balance reading, monitoring or not). An armed Sell
 order on a Korean stock acts only on evidence, shown on two balance readings at least 3 minutes apart, with no app order

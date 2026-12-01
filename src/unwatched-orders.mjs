@@ -29,10 +29,19 @@ export function whileStoppedLines(state){const w=state?.desk?.whileStopped,confi
   if(w.lossLimit)return {block:`Daily loss limit reached: auto trading stopped. ${w.lossLimit.closing} closing ${w.lossLimit.closing===1?'order is':'orders are'} still watched${w.lossLimit.covers?` (${w.lossLimit.covers} ${w.lossLimit.covers===1?'cover':'covers'})`:''}; ${w.lossLimit.buysWait} ${w.lossLimit.buysWait===1?'buy waits':'buys wait'}.`,info:null};
   if(!w.orders)return {block:null,info:'Auto trading is stopped. Armed orders will be watched while it is stopped.'};
   return {block:null,info:`Auto trading is stopped. ${w.said??''}${later}`.trim()};}
-// B-1's capacity, carried: more armed stocks outside the app's own price lists than about 10 per market.
-export function capacityLine(state){const d=state?.desk,o=d?.outsidePolls;if(!d||d.monitoringActive!==true||!o)return null;
-  const over=[['Korea',o.KR],['U.S.',o.US]].filter(([,n])=>Number(n)>10);if(!over.length)return null;
-  return over.map(([m,n])=>`${m}: ${n} armed stocks are outside the app's price lists; about 10 can be kept current, so their prices may age.`).join(' ');}
+// B-1's capacity: more armed stocks outside the app's own price lists than the reader keeps priced at once (capacity, 40
+// per market). Item 3b: says how many are not being checked right now, and that stops on stocks you hold are not affected.
+export function capacityLine(state){const d=state?.desk,o=d?.outsidePolls;if(!d||d.monitoringActive!==true||!o)return null;const cap=Number(o.capacity)>0?Number(o.capacity):40;
+  const over=[['Korea',o.KR],['U.S.',o.US]].filter(([,n])=>Number(n)>cap);if(!over.length)return null;
+  return over.map(([m,n])=>`${m}: about ${n-cap} of ${n} armed-order stocks are not being checked right now: the app keeps at most ${cap} priced among stocks outside its price lists.`).join(' ')+' Stops on stocks you hold are not affected unless their condition reads such a stock.';}
+// Review of item 3, point 6: stops that have not been sendable for 5 minutes because KIS's sign-in expired (tried each
+// minute still). Red status line.
+export function signInStopsLine(state){const s=(state?.desk?.signInStops??[]).filter(x=>typeof x==='string');if(!s.length)return null;
+  return `The stop${s.length>1?'s':''} for ${s.slice(0,3).join(', ')}${s.length>3?` and ${s.length-3} more`:''} cannot be sent: the KIS sign-in has expired. Tried again each minute.`;}
+// Item 3c: holdings whose stops together cover fewer shares than are held. Information, not a fault (stops may be split):
+// one line naming the first, "(+N more)" for the rest, which Home's More names with each one's Dismiss.
+export function uncoveredLine(state){const u=(state?.desk?.unprotected??[]).filter(x=>x?.uncovered);if(!u.length)return null;const one=x=>x.coverUnknown||x.coveredQuantity==null?`${x.symbol} (cover of ${x.heldQuantity} not known)`:`${x.symbol} (${x.coveredQuantity} of ${x.heldQuantity})`;
+  return {line:`Stops cover fewer shares than you hold: ${one(u[0])}${u.length>1?` (+${u.length-1} more)`:''}.`,rows:u.map(x=>({symbol:x.symbol,text:`${one(x)}.`}))};}
 // A stop that was hit and is held by the one-open rule (B-4 review): the holding has no working stop until that order is
 // done. Running or stopped.
 export function heldStopsLine(state){const u=(state?.desk?.unprotected??[]).filter(x=>x?.held);if(!u.length)return null;

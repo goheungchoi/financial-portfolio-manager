@@ -303,3 +303,5 @@ tests/linked-stop-settle.test.cjs
 tests/stops-several.test.cjs
 tests/phone-read.test.cjs
 tests/orders-tracked-until.test.cjs
+tests/stop-retry.test.cjs
+tests/stop-cover-lines.test.cjs

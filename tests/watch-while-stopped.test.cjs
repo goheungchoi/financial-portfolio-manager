@@ -259,8 +259,10 @@ test('B-4: Home: watched while stopped, the loss limit, Stop everything, not con
   // Off: the 1.5.73 line, and no while-stopped line.
   const o=world();o.start();o.arm('Sell');AL.stop(o.a);assert.deepEqual(whileStoppedLines(st(o)),{block:null,info:null});assert.equal(unwatchedLine(st(o)),'1 stop is not watched until auto trading is started.');
   assert.equal(o.a.deskState().whileStopped.on,false);assert.equal('watchPermit' in o.live.getState(),false,'no permit, nothing new in the engine state');
-  assert.equal(capacityLine({desk:{monitoringActive:true,outsidePolls:{KR:12,US:3}}}),'Korea: 12 armed stocks are outside the app\'s price lists; about 10 can be kept current, so their prices may age.');
-  assert.equal(capacityLine({desk:{monitoringActive:true,outsidePolls:{KR:10,US:0}}}),null);assert.equal(w.a.deskState().outsidePolls.KR,0,'its stock is in the polled quotes');
+  // Item 3b: the reader keeps 40 priced per market (2 minutes / 3 seconds); past that, how many are not checked now.
+  assert.equal(capacityLine({desk:{monitoringActive:true,outsidePolls:{KR:50,US:3,capacity:40}}}),'Korea: about 10 of 50 armed-order stocks are not being checked right now: the app keeps at most 40 priced among stocks outside its price lists. Stops on stocks you hold are not affected unless their condition reads such a stock.');
+  assert.equal(capacityLine({desk:{monitoringActive:true,outsidePolls:{KR:40,US:0,capacity:40}}}),null);assert.equal(w.a.deskState().outsidePolls.KR,0,'its stock is in the polled quotes');
+  assert.equal(w.a.deskState().outsidePolls.capacity,40);
   const n=world();n.on();n.arm('Sell');assert.deepEqual(n.a.deskState().whileStopped.notStarted,[SYM]);assert.match(whileStoppedLines(st(n)).info??'',/Not watched until you start auto trading on this account: 123450\./);
 });
 test('B-4: Activity and the phone say "while auto trading was stopped"; not while it runs',async()=>{
@@ -375,9 +377,10 @@ test('B-4 review 3-2: the review context names a held stop with its cause and th
   assert.equal(Object.keys(h[0]).sort().join(','),'fact,heldQuantity,quantity,since,stopOrderId,symbol,waitsFor');
 });
 test('B-4 review 3-3: a review\'s sale cannot double up with the waiting stop',async()=>{
-  // A review sells every share: the stop ends "Not needed" (the existing free-shares rule), nothing more is sent.
+  // A review sells every share: nothing more is sent, and the stop waits behind that sale, armed (item 3, second rerun:
+  // a waiting sale never closes a stop; it may be cancelled).
   let w=world();w.start();const all=w.live.propose({symbol:SYM,side:'Sell',quantity:10,limitPrice:1000});w.live.save({...w.live.orders().find(x=>x.id===all.id),status:'Accepted',brokerOrderId:'9300'});
-  let o=await w.fire(w.arm('Sell'));assert.equal(o.status,'cancelled');assert.match(o.outcome,/Not needed: a sale already waiting takes these shares/);assert.equal(w.placed.length,0);
+  let o=await w.fire(w.arm('Sell'));assert.equal(o.status,'armed');assert.equal(o.waiting,'a sale already waiting takes its shares');assert.equal(w.placed.length,0);
   // A review sells 9 of 10: the stop (2 shares) waits; once that sale fills it sends only what is left (1).
   w=world();w.start();const part=w.live.propose({symbol:SYM,side:'Sell',quantity:9,limitPrice:1000});w.live.save({...w.live.orders().find(x=>x.id===part.id),status:'Accepted',brokerOrderId:'9301'});
   w.a.desk.setOrder(w.a.watchScope(),{action:'add',id:'',symbol:SYM,side:'Sell',quantity:2,limitPrice:null,conditions:[{expr:`price("${SYM}")`,op:'<=',value:1001}],combine:'all',purpose:'stop_loss',expiresInHours:24,reason:'Fixture'},{config:w.a.config,universe:[SYM]});

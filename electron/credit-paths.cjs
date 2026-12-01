@@ -42,7 +42,9 @@ function remaining(balance,{symbol,side,credit=null},orders=[]){
   const wait=lagging.map(o=>require('./short-rules.cjs').balanceWaitWords(o,Date.parse(balance?.timestamp??''))).find(Boolean);
   return {lot,available:Math.max(0,lot.available-reserved),reserved,...(wait?{waiting:wait}:{})};
 }
-function check(balance,order,orders=[]){const r=remaining(balance,order,orders);if(r&&order.quantity>r.available)throw new Error('EXCEEDS_LOT');return r;}
+// The refusal carries the shares free on that balance (available) and the shares of the lot held on it (held), so a stop
+// can be tried again for the free ones, or waits while they are held but in another sale (item 3a; review point 7).
+function check(balance,order,orders=[]){const r=remaining(balance,order,orders);if(r&&order.quantity>r.available)throw Object.assign(new Error('EXCEEDS_LOT'),{available:r.available,held:Number(r.lot?.quantity)});return r;}
 // The broker contract of each credit path. executable: every field the order sends has a confirmed meaning.
 // Stage 4 correction (2026-11-05): a margin repayment was marked executable in Stage 3, but which balance rows are margin
 // loans and whether a loan is the broker's own or a distribution loan (CRDT_TYPE 25 or 27) are read from trad_dvsn_name

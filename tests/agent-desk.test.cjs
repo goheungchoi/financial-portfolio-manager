@@ -234,20 +234,23 @@ test('an automatic submission follows what KIS replied: rejected, unclear, needs
 });
 test('M-1a: an order the request limit stopped before it was sent is armed again for when KIS may be asked, not closed as rejected',async()=>{
   const at=Date.now()+180000;const {automation,events}=harness();const reply=r=>({kr:{autoSubmit:async function(id){return {id,...r};}}});
-  const a=engines(automation,reply({status:'Rejected',reason:'ORDER_NOT_SENT',retryAt:at}));const o=await fired(a,armOrder(a,{side:'Sell'}));
+  const a=engines(automation,reply({status:'Rejected',reason:'ORDER_NOT_SENT',retryAt:at}));const o=await fired(a,armOrder(a,{side:'Sell',purpose:'take_profit'}));
   assert.equal(o.status,'armed');assert.equal(o.waiting,'temporary refusal (RATE_LIMITED)');assert.equal(o.retries,1);assert.ok(o.nextCheckAt>=at,'not before KIS may be asked');
   assert.ok(events.some(e=>e.title==='Conditional order · waiting'&&/RATE_LIMITED before anything reached the broker; trying again at .* KST \(attempt 1 of 3\)/.test(e.body)));
   assert.equal(a.guardrails.autoOrdersToday(),0,'its slot is released: it was never sent');
+  // A stop gets item 3's rule (review of item 3, point 5), still not before KIS may be asked.
+  const {automation:s}=harness();const b=engines(s,reply({status:'Rejected',reason:'ORDER_NOT_SENT',retryAt:at}));const st=await fired(b,armOrder(b,{side:'Sell'}));
+  assert.equal(st.status,'armed');assert.equal(st.waiting,'tried again shortly (RATE_LIMITED)');assert.equal(st.stopRetries,1);assert.ok(st.nextCheckAt>=at);
 });
-test('a temporary refusal before anything reached KIS is retried three times without leaving a second proposal',async()=>{
-  const {automation,events}=harness();const a=engines(automation,{kr:{autoSubmit:async()=>{throw new Error('RATE_LIMITED');}}});const order=armOrder(a,{side:'Sell'});const scope=a.watchScope();
+test('a temporary refusal before anything reached KIS is retried three times without leaving a second proposal (a conditional order other than a stop; stops: tests/stop-retry.test.cjs)',async()=>{
+  const {automation,events}=harness();const a=engines(automation,{kr:{autoSubmit:async()=>{throw new Error('RATE_LIMITED');}}});const order=armOrder(a,{side:'Sell',purpose:'take_profit'});const scope=a.watchScope();
   for(let i=1;i<=3;i++){const o=await fired(a,a.desk.orders(scope)[0]);assert.equal(o.status,'armed',`attempt ${i}`);assert.equal(o.waiting,'temporary refusal (RATE_LIMITED)');assert.equal(o.retries,i);}
   assert.equal(a.calls.propose.length,3);assert.ok(a.book.every(p=>p.expiresAt<=Date.now()&&p.reason==='SUPERSEDED'),'each unsent proposal was retired before the next');
   assert.equal(events.filter(e=>e.title==='Conditional order · waiting'&&/not executed/.test(e.body)).length,3);
   const o=await fired(a,a.desk.orders(scope)[0]);assert.equal(o.status,'rejected');assert.match(o.outcome,/RATE_LIMITED on three attempts.*temporary/);
-  assert.equal(a.desk.unprotected(scope,{'005930':{quantity:10}})[0].temporary,true);assert.equal(order.id,o.id);
+  assert.equal(order.id,o.id);
   // Attempts count in a row: a check where the conditions are no longer met starts the count again.
-  const {automation:c}=harness();engines(c,{kr:{autoSubmit:async()=>{throw new Error('SERVER_ERROR');}}});const cs=c.watchScope();armOrder(c,{side:'Sell'});
+  const {automation:c}=harness();engines(c,{kr:{autoSubmit:async()=>{throw new Error('SERVER_ERROR');}}});const cs=c.watchScope();armOrder(c,{side:'Sell',purpose:'take_profit'});
   await fired(c,c.desk.orders(cs)[0]);await fired(c,c.desk.orders(cs)[0]);assert.equal(c.desk.orders(cs)[0].retries,2);
   const ctx=c.live.context;c.live.context=async()=>({...(await ctx()),quotes:[{symbol:'005930',price:300000}]});assert.equal((await fired(c,c.desk.orders(cs)[0])).retries,0,'not met: the count restarts');
   // The proposal reached Submitting before the error: it may be at KIS, so it is unconfirmed and never retried.
@@ -343,7 +346,8 @@ test('a conditional stop sells only free cash shares: never margin-loan shares, 
   const bal=(extra={})=>({holdings:[{symbol:'005930',quantity:10,availableQuantity:10,loans:[{quantity:6,loanDate:'2026-09-01',availableQuantity:6}]}],...extra});
   let {automation:a}=harness();engines(a,{kr:{riskBalance:bal()}});let o=await fired(a,armOrder(a,{side:'Sell',quantity:10}));assert.equal(o.status,'submitted');assert.equal(a.calls.propose[0].quantity,4,'the 4 cash shares, not the 6 on loan');
   ({automation:a}=harness());engines(a,{kr:{riskBalance:bal(),orders:()=>[{symbol:'005930',side:'Sell',quantity:4,filled:0,status:'Accepted'}]}});o=await fired(a,armOrder(a,{side:'Sell',quantity:4}));
-  assert.equal(o.status,'cancelled');assert.match(o.outcome,/already waiting/);assert.equal(a.calls.propose.length,0,'no second order for the same shares');
+  // Item 3, second rerun: a waiting sale never closes a stop; it waits behind it, armed (that sale may be cancelled).
+  assert.equal(o.status,'armed');assert.equal(o.waiting,'a sale already waiting takes its shares');assert.equal(a.calls.propose.length,0,'no second order for the same shares');
   ({automation:a}=harness());engines(a,{kr:{riskBalance:{holdings:[{symbol:'005930',quantity:10,availableQuantity:10,loans:[{quantity:10,loanDate:'2026-09-01',availableQuantity:10}]}]}}});o=await fired(a,armOrder(a,{side:'Sell'}));
   assert.equal(o.status,'rejected');assert.match(o.outcome,/margin-loan lots/);
 });

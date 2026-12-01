@@ -57,7 +57,8 @@ test('the send paths treat TOKEN_EXPIRED as passing: relayed as itself, an order
   const fs=require('node:fs'),path=require('node:path'),read=f=>fs.readFileSync(path.join(__dirname,'..','electron',f),'utf8');
   assert.match(read('live-engine.cjs'),/notSentCause:error\.message==='TICKET_EXPIRED'\?'ticket-expired':error\.message==='TOKEN_EXPIRED'\?'token-expired':'rate-limit'/);
   assert.match(read('live-engine.cjs'),/const notSentError=e=>e\?\.message==='ORDER_NOT_SENT'\|\|e\?\.message==='TOKEN_EXPIRED'/,'a revision or cancellation: not sent, nothing changed at KIS');
-  const a=read('automation.cjs');assert.match(a,/if\(sent==='Rejected'&&placed\.reason==='ORDER_NOT_SENT'&&placed\.notSentCause==='token-expired'\)\{retire\(\);[^\n]*status:'armed',waiting:w,nextCheckAt:Date\.now\(\)\+60000\}\);return;\}/);
+  // Item 3 (review point 6) adds, for a stop, a notice after 5 minutes of this; the order stays armed, tried each minute.
+  const a=read('automation.cjs');assert.match(a,/if\(sent==='Rejected'&&placed\.reason==='ORDER_NOT_SENT'&&placed\.notSentCause==='token-expired'\)\{retire\(\);[^\n]*\n[^\n]*\n[^\n]*\n\s*this\.desk\.update\(order,\{status:'armed',waiting:w,nextCheckAt:now\+60000[^\n]*\);return;\}/);
   assert.match(a,/if\(code==='TOKEN_EXPIRED'\)\{this\.noteTrack\(/);assert.match(a,/'Order not sent · sign-in renewed'/);
   assert.equal(require('../electron/activity-today.cjs').NOT_SENT['token-expired'],"KIS had ended the app's sign-in; it was renewed");
 });
