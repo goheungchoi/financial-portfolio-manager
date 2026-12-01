@@ -782,6 +782,10 @@ class Automation {
   // covers (null with the switch on: the whole lot, as before).
   appCoverCap(appInfo,lot){if(this.shortsEnabled())return null;const e=appInfo.lots.get(`${lot.symbol}|${lot.loanDate}`);return e?Math.max(0,e.quantity-e.open):0;}
   shortsOnFor(kind,symbol,loanDate){try{return this.live?.shortsOnFor?.({kind,loanDate:loanDate||null},symbol)===true;}catch{return false;}}
+  // Lending list, stage L2 (review of L2): only a trading review asks for a refresh, and only when its Korean context lists
+  // short candidates; it starts the read and goes on (lendRefresh never awaits), so the review never waits. A fired armed
+  // order's context never asks (a stop must not queue behind a list page).
+  askLendRefresh(kr){try{const c=kr?.productRisk?.credit?.short?.candidates;if(Array.isArray(c)&&c.length)this.lendRefresh?.();}catch{}}
   shortsEnabled(){try{return this.live?.exposure?.policy?.(this.live.identity())?.short?.enabled===true;}catch{return false;}}
   // The short's trail (short.trailingStop, off by default): each armed stop-loss cover of the Korean account follows the
   // lowest fresh price (the watch's view, at most 60 s old, the regular session) since its fill, from its entry; its level
@@ -1167,7 +1171,7 @@ class Automation {
         if(this.config.scope==='us'||this.config.scope==='both')usValue=await this.refreshUS();
         if(externalDecision)throw new Error('EXTERNAL_KIS_DISABLED');
         if(require('./ai-models.cjs').decisionMaker(this.config)==='ai'&&!this.consentFor(this.agentModel('trading').openaiModel))throw new Error('DATA_SHARING_NOT_ENABLED');
-        if(this.config.scope==='both'){const kr=await this.live.context(),us=await this.usLive.context(usValue);kr.tradingCosts=this.costs?.context('KR',kr.universe,kr.positions);us.tradingCosts=this.costs?.context('US',us.universe,us.positions);context=require('./combined-context.cjs').combinedContext(kr,us,this.fx?.(),this.metadata?.());}else context=await execution.context(this.config.scope==='us'?usValue:null);context.news=this.newsContext();if(context.environment!=='local-paper'){const stories=this.storiesContext();if(stories.length)context.topStories=stories;}context.reviewedLessons=this.db.prepare('SELECT text FROM lessons WHERE approved=1 ORDER BY rowid DESC LIMIT 5').all().map(row=>row.text);
+        if(this.config.scope==='both'){const kr=await this.live.context(),us=await this.usLive.context(usValue);kr.tradingCosts=this.costs?.context('KR',kr.universe,kr.positions);us.tradingCosts=this.costs?.context('US',us.universe,us.positions);context=require('./combined-context.cjs').combinedContext(kr,us,this.fx?.(),this.metadata?.());this.askLendRefresh(kr);}else{context=await execution.context(this.config.scope==='us'?usValue:null);if(this.config.scope!=='us')this.askLendRefresh(context);}context.news=this.newsContext();if(context.environment!=='local-paper'){const stories=this.storiesContext();if(stories.length)context.topStories=stories;}context.reviewedLessons=this.db.prepare('SELECT text FROM lessons WHERE approved=1 ORDER BY rowid DESC LIMIT 5').all().map(row=>row.text);
       }else context=this.context();
       // Short selling B3e: each open short's cover stop, as a fact, while shorts are enabled.
       if(context.environment!=='local-paper')try{this.coverStopFacts(context,watchScope);}catch{}

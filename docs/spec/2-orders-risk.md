@@ -896,7 +896,18 @@ determined here.
     day, and at one request every 2 s or slower the list is an unlikely trigger; no lending call at all with short selling off. Rows are parsed by
     `parseBorrowable`; a repeated symbol: the last wins, counted; a row that does not parse is counted and skipped. A
     complete read replaces the stored list in one transaction; a partial one updates only its own rows. bass_dt and
-    output2 are stored as returned and shown to no one (their meaning is not known). The list is read and stored only:
+    output2 are stored as returned and shown to no one (their meaning is not known). **Refresh** (stage L2; the user,
+    2026-12-01: "Yes, whole list"; the first live read was 2 pages): when a trading review's Korean context lists short
+    candidates (`automation.askLendRefresh`; a fired armed order's context never asks, so a stop never queues behind a
+    list page) or the order ticket is set to Short sell (`lending:refresh`), the app starts the same
+    whole read (kind "refresh") and never waits for it: that context uses the stored figures with their read time, the
+    next one gets the fresh ones; one read at a time. Only during the Korean regular session after the quiet time (09:10
+    to 15:30 KST; outside it no short can be sent, and the 08:40 daily read covers the scout's pre-open run), with the
+    same gates, not within 10 minutes of the last read's start of any kind whatever its outcome, at most 12 refreshes a
+    day (apart from the daily read's 3 tries), none after a request-limit refusal that day. The exact per-stock read a
+    short makes before it is sent writes that stock's row (`putOne`, from the prepared order's CTSC2702R figures; a
+    refused short carries no figures and writes nothing, so its stored row may still say lendable until the next whole
+    read; nothing is written while a whole read runs). A daily try is also 10 minutes after the last read of any kind. No other per-stock call. The list is read and stored only:
     nothing in the order, stop, sizing or credit paths reads it, and it never sends, blocks or sizes an order.
   - the cap: all shorts together (open obligations, waiting short orders, this one) at most 20% of the account value,
     the low bound when it is a range; no value, no short; an open short or waiting order whose amount cannot be read

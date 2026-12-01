@@ -544,7 +544,9 @@ class LiveEngine {
     const reads=this.lendReads??new Map();s.candidates=(value.quotes??[]).map(q=>q.symbol).filter(sym=>/^[0-9A-Z]{6}$/.test(String(sym))).map(sym=>{const r=reads.get(sym);return {symbol:sym,borrowable:r?r.borrowable:null,readAt:r?new Date(r.at).toISOString():null};});}
   // The last lending-list answer of a short's preparation, per stock: borrowable (tradable now covered the order or not).
   noteLend(order,prepared,error){if(order?.credit?.kind!=='short')return;const code=error?.message;if(error&&!['SHORT_NOT_LENDABLE','SHORT_BORROW_SHORT'].includes(code))return;
-    (this.lendReads??=new Map()).set(order.symbol,{borrowable:!error,at:Date.now()});}
+    (this.lendReads??=new Map()).set(order.symbol,{borrowable:!error,at:Date.now()});
+    // Stage L2: the exact per-stock read of a short that was prepared writes that stock's row of the stored list.
+    const f=!error&&prepared?.capacity?.tr==='CTSC2702R'?prepared.capacity.fields:null;if(f)try{this.onLendRead?.(order.symbol,{tradable:f.trad_psbl_qty2,limit:f.lmt_qty1??null,used:f.use_qty1??null});}catch{}}
   tokenResendCheck(order,prepared,now=Date.now()){const {sameStock}=require('./broker-open-orders.cjs');
     const tries=this.orders().filter(o=>o.id!==order.id&&o.status==='Rejected'&&o.notSentCause==='token-expired'&&Number.isFinite(o.tokenAttemptAt)&&!o.tokenChecked&&now-o.tokenAttemptAt<86400000&&o.side===order.side&&sameStock(o.symbol,order.symbol));
     if(!tries.length||!Array.isArray(prepared?.todayOrders))return;

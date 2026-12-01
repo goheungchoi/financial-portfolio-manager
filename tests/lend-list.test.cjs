@@ -67,7 +67,8 @@ test('the order path never reads the stored list: zeros stored and a short the l
   await L.readWhole({page:kis([{rows:[row('990002',999999)],more:false}]).page,...fast});const none=R.parseBorrowable(row('990002',0),now,R.lendExchange('KOSPI'));assert.equal(R.borrowable(none,10,now,{symbol:'990002',market:'KOSPI'}).ok,false);
   // No order, stop, sizing or credit path refers to the stored list.
   for(const f of ['short-rules.cjs','live-engine.cjs','kis-client.cjs','automation.cjs','funding-ledger.cjs','credit-paths.cjs','agent-desk.cjs'])assert.ok(!/lend_list|lendList\b|LendList/.test(fs.readFileSync(path.join(__dirname,'../electron',f),'utf8').replace(/automation\.lendList=lendList/,'')),f);
-  const main=fs.readFileSync(path.join(__dirname,'../electron/main.cjs'),'utf8');assert.ok(main.includes("lendList.due({now,shortsOn:automation.shortsEnabled?.()===true,connected:kisState.status==='connected'&&Boolean(kisState.snapshot?.accountKey)&&kisState.snapshot?.environment==='live',tradingDay})"),'gated by the short-selling switch, the live account only');
+  const main=fs.readFileSync(path.join(__dirname,'../electron/main.cjs'),'utf8');assert.ok(main.includes("shortsOn:automation.shortsEnabled?.()===true,connected:kisState.status==='connected'&&Boolean(kisState.snapshot?.accountKey)&&kisState.snapshot?.environment==='live',"),'gated by the short-selling switch, the live account only');
+  assert.ok(main.includes("if(!lendList.due(g))return;startLendRead('daily',g.stillOk);")&&main.includes("if(!lendList.refreshDue({...g,needed:true}))return false;startLendRead('refresh',g.stillOk);"),'the daily read and the refresh share the gates');
   assert.ok(main.includes("const r=await kisService.request('lend-list-page',p);"),'each page through the queued KIS line');assert.ok(main.includes("throw new Error('ACCOUNT_CHANGED')"),'another account mid-read ends it');
 });
 
@@ -155,4 +156,58 @@ test('a list page never signs in: no valid token held gives no token request and
   await assert.rejects(c.lendListPage(),/TOKEN_NOT_HELD/);assert.deepEqual(log,[],'nothing sent, no sign-in');
   const {L}=setup();const r=await L.readWhole({page:p=>c.lendListPage(p),...fast});assert.deepEqual([r.complete,r.reason,r.error],[false,'page failed','TOKEN_NOT_HELD']);assert.deepEqual(log,[]);
   await c.authenticate();const p=await c.lendListPage();assert.equal(p.rows.length,1);assert.deepEqual(log,['token','page']);
+});
+
+test('stage L2: a refresh re-reads the whole list when needed, in the session after the quiet time, 10 minutes after the last read of any kind, at most 12 a day, none after a request-limit refusal',async()=>{
+  const at=hm=>Date.parse(`2099-03-02T${hm}:00+09:00`);const on={needed:true,shortsOn:true,connected:true,tradingDay:true};const {L,c}=setup(at('09:20'));
+  assert.equal(L.refreshDue({...on,now:at('09:05')}),false,'the quiet time');assert.equal(L.refreshDue({...on,now:at('15:30')}),false,'after the close: no short can be sent');
+  assert.equal(L.refreshDue({...on,now:at('08:45')}),false,'before the session: the daily read covers the scout\'s pre-open run');
+  for(const k of ['needed','shortsOn','connected','tradingDay'])assert.equal(L.refreshDue({...on,[k]:false,now:at('09:20')}),false,k+' off: no call');
+  // The 10-minute rule at its edges, against the last read of any kind, whatever its outcome.
+  c.now=at('09:20');await L.readWhole({page:kis([{rows:[]}],{failAt:0}).page,kind:'daily',...fast});
+  assert.equal(L.refreshDue({...on,now:at('09:20')+599999}),false,'9:59.999 after');assert.equal(L.refreshDue({...on,now:at('09:30')}),true,'10:00 after');
+  // Refreshes do not count against the daily read's 3 tries, and have their own bound.
+  for(let i=0;i<12;i++){c.now=at('09:30')+i*600000;assert.equal(L.refreshDue({...on,now:c.now}),true,'refresh '+(i+1));await L.readWhole({page:kis([{rows:[row('990001',i)],more:false}]).page,kind:'refresh',...fast});}
+  assert.equal(L.refreshDue({...on,now:at('15:20')}),false,'12 refreshes: no more today');assert.equal(L.readsOn('2099-03-02').filter(r=>r.kind==='daily').length,1);
+  // A request-limit refusal ends refreshes for the day.
+  const r=setup(at('10:00'));await r.L.readWhole({page:async()=>{throw new Error('RATE_LIMITED');},kind:'refresh',...fast});assert.equal(r.L.refreshDue({...on,now:at('11:00')}),false);
+});
+
+test('stage L2: two contexts asking at once start one read; a context is never delayed (the build returns before the read ends)',async()=>{
+  const at=hm=>Date.parse(`2099-03-02T${hm}:00+09:00`);const {L}=setup(at('10:00'));let pages=0,release;const gate=new Promise(r=>{release=r;});
+  const page=async()=>{pages++;await gate;return {rows:[row('990001',3)],more:false};};
+  const want=()=>L.refreshDue({needed:true,shortsOn:true,connected:true,tradingDay:true,now:at('10:00')});
+  // As main's lendRefresh does: check, then start without awaiting.
+  const ask=()=>{if(!want())return false;void L.readWhole({page,kind:'refresh',...fast});return true;};
+  const t0=Date.now();const a=ask(),b=ask();assert.ok(Date.now()-t0<50,'returned at once');assert.deepEqual([a,b],[true,false],'one read for two asks');
+  await new Promise(r=>setTimeout(r,5));assert.equal(pages,1);assert.deepEqual(L.rows(),[],'the context uses the stored figures meanwhile');release();await new Promise(r=>setTimeout(r,5));
+  assert.deepEqual(L.rows().map(x=>x.tradable),[3],'the next context gets the fresh ones');
+});
+
+test('stage L2: the exact per-stock read of a prepared short writes that stock\'s row; the engine never waits on the refresh; the ticket asks for one',()=>{
+  const {L}=setup();assert.equal(L.putOne('990001',{tradable:40,limit:40,used:0},12345),true);assert.deepEqual(L.rows().map(x=>[x.symbol,x.tradable,x.readAt,x.from]),[['990001',40,12345,'order check']]);
+  assert.equal(L.putOne('990001',{tradable:-1}),false,'an odd figure is not written');assert.equal(L.putOne('bad',{tradable:1}),false);
+  const {LiveEngine}=require('../electron/live-engine.cjs');const e=new LiveEngine(new DatabaseSync(':memory:'),{request:async()=>({})},()=>({status:'connected',snapshot:{accountKey:'acct',environment:'live',cash:0,holdings:[]}}));
+  const seen=[];e.onLendRead=(s,f)=>seen.push([s,f]);e.noteLend({symbol:'990002',credit:{kind:'short'}},{capacity:{tr:'CTSC2702R',fields:{trad_psbl_qty2:25,lmt_qty1:30,use_qty1:5}}},null);
+  e.noteLend({symbol:'990003',credit:{kind:'short'}},null,new Error('SHORT_NOT_LENDABLE'));e.noteLend({symbol:'990004',credit:{kind:'cash'}},{capacity:{tr:'CTSC2702R',fields:{trad_psbl_qty2:1}}},null);
+  assert.deepEqual(seen,[['990002',{tradable:25,limit:30,used:5}]],'only a prepared short\'s exact read; a refusal carries no figures');
+  const main=fs.readFileSync(path.join(__dirname,'../electron/main.cjs'),'utf8');assert.ok(main.includes("automation.lendRefresh=()=>{lendRefresh();};")&&main.includes("live.onLendRead=(symbol,figures)=>{try{lendList.putOne(symbol,figures);}catch{}};")&&main.includes("ipcMain.handle('lending:refresh',event=>{authorize(event);return {started:lendRefresh()};});"));
+  assert.ok(fs.readFileSync(path.join(__dirname,'../src/LiveTrading.tsx'),'utf8').includes("if(kind==='short')void window.portfolio?.lendingRefresh?.().catch(()=>{});"),'the ticket asks when Short sell is chosen');
+});
+
+test('the review of L2: only a review with short candidates asks; a fired order\'s context never does; a daily try waits 10 minutes after a refresh; a running read blocks a refresh; putOne needs a whole figure and keeps the name',async()=>{
+  const {Automation}=require('../electron/automation.cjs');let asked=0;const a=Object.create(Automation.prototype);a.lendRefresh=()=>{asked++;};
+  a.askLendRefresh({productRisk:{credit:{short:{candidates:[{symbol:'990001'}]}}}});a.askLendRefresh({productRisk:{credit:{short:{candidates:[]}}}});a.askLendRefresh({});a.askLendRefresh(null);
+  assert.equal(asked,1,'only with candidates');
+  const le=fs.readFileSync(path.join(__dirname,'../electron/live-engine.cjs'),'utf8');assert.ok(!/onShortCandidates/.test(le),'the engine\'s context (also built for a fired armed order) never asks');
+  const au=fs.readFileSync(path.join(__dirname,'../electron/automation.cjs'),'utf8');const calls=au.split('this.askLendRefresh(').length-1;assert.equal(calls,2,'asked only in the review\'s context build (one scope or both)');
+  // A daily try is also 10 minutes after the last read of any kind.
+  const at=hm=>Date.parse(`2099-03-02T${hm}:00+09:00`);const {L,c}=setup(at('09:12'));const on={shortsOn:true,connected:true,tradingDay:true};
+  c.now=at('09:12');await L.readWhole({page:kis([{rows:[]}],{failAt:0}).page,kind:'refresh',...fast});assert.equal(L.due({...on,now:at('09:13')}),false,'one minute after a refresh');assert.equal(L.due({...on,now:at('09:22')}),true);
+  // A running read blocks a refresh, and an order check's write waits for it.
+  let release;const gate=new Promise(r=>{release=r;});const run=L.readWhole({page:async()=>{await gate;return {rows:[row('990001',1)],more:false};},...fast});
+  assert.equal(L.refreshDue({...on,needed:true,now:at('10:00')}),false,'a read is running');assert.equal(L.putOne('990001',{tradable:5}),false,'not while a whole read runs');release();await run;
+  // putOne: a whole tradable required; the name kept; the list's base date not carried over.
+  assert.equal(L.putOne('990001',{}),false,'no tradable');assert.equal(L.putOne('990001',{tradable:1.5}),false);
+  assert.equal(L.putOne('990001',{tradable:7,limit:9,used:2},42),true);const r1=L.rows()[0];assert.deepEqual([r1.name,r1.tradable,r1.baseDate,r1.readAt],['Fixture 990001',7,null,42]);
 });

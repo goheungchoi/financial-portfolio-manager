@@ -689,13 +689,24 @@ app.whenReady().then(async () => {
   // with short selling on and KIS connected, on a Korean trading day (the KIS calendar's closed days), from 08:40 KST, at
   // most 3 tries a day 10 minutes apart. Each page is its own queued request through kisService, behind orders and stops.
   const lendList=new (require('./lend-list.cjs').LendList)(store.db);automation.lendList=lendList;
-  setInterval(()=>{try{const now=Date.now(),L=require('./lend-list.cjs'),B=require('./business-days.cjs');const closed=new Set([...(automation.closedDays??[]),...(automation.officialClosedDays?.()??[])]);
+  // The gates both reads share, and one start for either (stage L2: a refresh is the same whole read, kind 'refresh').
+  const lendGates=()=>{const now=Date.now(),L=require('./lend-list.cjs'),B=require('./business-days.cjs');const closed=new Set([...(automation.closedDays??[]),...(automation.officialClosedDays?.()??[])]);
     const tradingDay=B.isBusinessDay('KR',L.kstDay(now),{krOpen:d=>closed.has(d)?false:null});
-    if(!lendList.due({now,shortsOn:automation.shortsEnabled?.()===true,connected:kisState.status==='connected'&&Boolean(kisState.snapshot?.accountKey)&&kisState.snapshot?.environment==='live',tradingDay}))return;
+    return {now,tradingDay,shortsOn:automation.shortsEnabled?.()===true,connected:kisState.status==='connected'&&Boolean(kisState.snapshot?.accountKey)&&kisState.snapshot?.environment==='live',
+      stillOk:()=>automation.shortsEnabled?.()!==true?'short selling turned off':kisState.status!=='connected'||kisState.snapshot?.environment!=='live'?'KIS disconnected':!B.isBusinessDay('KR',L.kstDay(Date.now()),{krOpen:d=>closed.has(d)?false:null})?'not a trading day':null};};
+  const startLendRead=(kind,stillOk)=>{
     // The account the read started with: another one connected mid-read ends it partial (its keys are not the new one's).
     const startedFor=`${kisState.snapshot.accountKey}|${kisState.snapshot.environment}`;
-    const stillOk=()=>automation.shortsEnabled?.()!==true?'short selling turned off':kisState.status!=='connected'||kisState.snapshot?.environment!=='live'?'KIS disconnected':!B.isBusinessDay('KR',L.kstDay(Date.now()),{krOpen:d=>closed.has(d)?false:null})?'not a trading day':null;
-    void lendList.readWhole({page:async p=>{if(`${kisState.snapshot?.accountKey}|${kisState.snapshot?.environment}`!==startedFor)throw new Error('ACCOUNT_CHANGED');const r=await kisService.request('lend-list-page',p);if(`${kisState.snapshot?.accountKey}|${kisState.snapshot?.environment}`!==startedFor)throw new Error('ACCOUNT_CHANGED');return r;},log:(title,body)=>{try{automation.log(require('node:crypto').randomUUID(),'System',title,body);}catch{}},stillOk}).catch(()=>{});}catch{}},60000).unref?.();
+    void lendList.readWhole({kind,page:async p=>{if(`${kisState.snapshot?.accountKey}|${kisState.snapshot?.environment}`!==startedFor)throw new Error('ACCOUNT_CHANGED');const r=await kisService.request('lend-list-page',p);if(`${kisState.snapshot?.accountKey}|${kisState.snapshot?.environment}`!==startedFor)throw new Error('ACCOUNT_CHANGED');return r;},log:(title,body)=>{try{automation.log(require('node:crypto').randomUUID(),'System',title,body);}catch{}},stillOk}).catch(()=>{});};
+  setInterval(()=>{try{const g=lendGates();if(!lendList.due(g))return;startLendRead('daily',g.stillOk);}catch{}},60000).unref?.();
+  // Stage L2 (the user, 2026-12-01: "Yes, whole list"): a refresh when one is needed, started and never waited for: a
+  // review's Korean context with short candidates (live.onShortCandidates) and the ticket opened for a short sale
+  // (lending:refresh). That context uses the stored figures with their read time; the next one gets the fresh ones.
+  const lendRefresh=()=>{try{const g=lendGates();if(!lendList.refreshDue({...g,needed:true}))return false;startLendRead('refresh',g.stillOk);return true;}catch{return false;}};
+  automation.lendRefresh=()=>{lendRefresh();};
+  // The exact per-stock read before a short is sent writes that stock's row (lend-list.cjs putOne).
+  live.onLendRead=(symbol,figures)=>{try{lendList.putOne(symbol,figures);}catch{}};
+  ipcMain.handle('lending:refresh',event=>{authorize(event);return {started:lendRefresh()};});
   const readTime=x=>{const v=typeof x==='number'?x:Date.parse(x);return Number.isFinite(v)?v:null;};
   detectFlows=()=>{try{const s=kisState.snapshot;if(!s?.accountKey)return;latchStart(s.accountKey);const us=usSnapshot?.accountKey===s.accountKey+':US'?usSnapshot:null;try{brokerBalances.record(s.accountKey,'KR',kisState.heldReading??s);if(us)brokerBalances.record(s.accountKey,'US',usHeldReading??us);}catch{}
     if(us&&us!==lastInFlightReading){lastInFlightReading=us;try{const r=inFlight.observe(s.accountKey,{us,orders:usLive?.orders()??[],fx:automation.fx?.()?.usdKRW??null,netting:us.settlementProvisional?null:(()=>{try{const t=inFlightOf(s.accountKey);return fundingTransfers.peekNet(s.accountKey,{us,orders:usLive?.orders()??[],fx:automation.fx?.()?.usdKRW??null,openOrderIds:new Set((t?.open??[]).filter(p=>p.side==='Buy').map(p=>String(p.id))),openBuysUSD:t?.buysUSD??0,reportedOpenIds:require('./valuation.cjs').reportedOpenIds(t)});}catch{return null;}})(),krwGroups:(()=>{try{return fundingTransfers.current(s.accountKey).krwRouteGroups;}catch{return null;}})()});for(const n of r.notes)automation.log(require('node:crypto').randomUUID(),'System','U.S. settlement tracking',n);}catch(e){readingFailed('U.S. settlement tracking',e);}

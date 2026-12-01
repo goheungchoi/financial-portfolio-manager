@@ -18,6 +18,10 @@
 // its request limit ends the day's tries (the limit's cooldown holds every request, stops included, so the list never
 // risks a second one); pages at least 2 seconds apart in the app (PAGE_GAP_MS, beside the client's own spacing).
 const PAGE_CAP=100,TIME_CAP_MS=5*60000,PAGE_GAP_MS=2000,RETRY_MS=10*60000,TRIES_PER_DAY=3,START_MIN=8*60+40,QUIET_FROM=8*60+55,QUIET_TO=9*60+10;
+// Stage L2 (the user, 2026-12-01: "Yes, whole list"): a refresh re-reads the whole list (2 requests on the first live
+// read) when a short may be needed, during the Korean regular session after the quiet time (09:10 to 15:30 KST), at most
+// REFRESHES_PER_DAY a day, never within 10 minutes of the last read's start (daily or refresh, whatever its outcome).
+const REFRESHES_PER_DAY=12,REFRESH_FROM=QUIET_TO,REFRESH_TO=15*60+30;
 const kstDay=t=>new Date(t+9*3600000).toISOString().slice(0,10),kstMinute=t=>{const d=new Date(t+9*3600000);return d.getUTCHours()*60+d.getUTCMinutes();};
 const str=v=>typeof v==='string'?v:v==null?'':String(v);
 const sane=q=>q==null||Number.isSafeInteger(q)&&q>=0&&q<=1e12;// review of L1: odd quantities are skipped, never stored
@@ -34,14 +38,29 @@ class LendList{
   // read today, fewer than 3 tries today, the last one at least 10 minutes ago, none running.
   due({now=this.clock(),shortsOn=false,connected=false,tradingDay=false}={}){
     const m=kstMinute(now);if(!shortsOn||!connected||!tradingDay||this.running||m<START_MIN||m>=QUIET_FROM&&m<QUIET_TO)return false;const today=this.readsOn(kstDay(now));
-    if(today.some(r=>r.complete||r.error==='RATE_LIMITED')||today.length>=TRIES_PER_DAY)return false;const last=today.at(-1);return !last||now-last.startedAt>=RETRY_MS;}
+    const daily=today.filter(r=>r.kind!=='refresh');if(today.some(r=>r.complete||r.error==='RATE_LIMITED')||daily.length>=TRIES_PER_DAY)return false;const last=daily.at(-1),any=this.reads(1)[0];
+    return (!last||now-last.startedAt>=RETRY_MS)&&(!any||now-any.startedAt>=RETRY_MS);}
+  // Stage L2: whether a refresh may start now that one is needed (a short candidate in a review's context, or the ticket
+  // opened for a short sale). The same gates as the daily read; Korean regular session after the quiet time only (outside
+  // it no short can be sent, and the 08:40 daily read covers the scout's pre-open run); the last read of any kind began
+  // 10 minutes ago or more; at most REFRESHES_PER_DAY refreshes today; none after a request-limit refusal today.
+  refreshDue({now=this.clock(),needed=false,shortsOn=false,connected=false,tradingDay=false}={}){
+    const m=kstMinute(now);if(!needed||!shortsOn||!connected||!tradingDay||this.running||m<REFRESH_FROM||m>=REFRESH_TO)return false;const today=this.readsOn(kstDay(now));
+    if(today.some(r=>r.error==='RATE_LIMITED')||today.filter(r=>r.kind==='refresh').length>=REFRESHES_PER_DAY)return false;
+    const last=this.reads(1)[0];return !last||now-last.startedAt>=RETRY_MS;}
+  // Stage L2: a short's own exact read before it is sent (the per-stock CTSC2702R in prepare) writes that stock's row.
+  // A refused exact read (not lendable, or too few shares) carries no figures and writes nothing: the stored row may still
+  // say lendable until the next whole read. Nothing is written while a whole read runs (it would overwrite it).
+  putOne(symbol,{tradable,limit=null,used=null}={},at=this.clock()){if(this.running||!/^[0-9A-Z]{6}$/.test(String(symbol??''))||!Number.isSafeInteger(tradable)||!sane(tradable)||!sane(limit)||!sane(used))return false;
+    const prev=this.db.prepare('SELECT payload FROM lend_list WHERE symbol=?').get(symbol);const old=prev?JSON.parse(prev.payload):{};
+    this.db.prepare('INSERT INTO lend_list(symbol,payload) VALUES(?,?) ON CONFLICT(symbol) DO UPDATE SET payload=excluded.payload').run(symbol,JSON.stringify({symbol,name:old.name??null,tradable,limit,used,open:true,baseDate:null,readAt:at,from:'order check'}));return true;}
   // stillOk(): null, or why the read must stop now (short selling off, disconnected, not a trading day): checked before
   // every page, with the quiet time (08:55 to 09:10 KST), so a read that reaches them ends partial.
-  async readWhole({page,log=()=>{},wait=ms=>new Promise(r=>setTimeout(r,ms)),gapMs=PAGE_GAP_MS,pageCap=PAGE_CAP,timeCapMs=TIME_CAP_MS,stillOk=()=>null}={}){
+  async readWhole({page,log=()=>{},wait=ms=>new Promise(r=>setTimeout(r,ms)),gapMs=PAGE_GAP_MS,pageCap=PAGE_CAP,timeCapMs=TIME_CAP_MS,stillOk=()=>null,kind='daily'}={}){
     if(this.running)return {started:false,reason:'running'};this.running=true;const R=require('./short-rules.cjs');
     const startedAt=this.clock(),day=kstDay(startedAt);let id=null;
     const got=new Map();const seenKeys=new Set();let pages=0,repeats=0,skipped=0,output2=null,reason=null,complete=false,keyNames=null,fk='',nk='',error=null,emptyRun=0;
-    try{id=Number(this.db.prepare('INSERT INTO lend_list_reads(day,startedAt,payload) VALUES(?,?,?)').run(day,startedAt,JSON.stringify({day,startedAt,state:'running',complete:false})).lastInsertRowid);
+    try{id=Number(this.db.prepare('INSERT INTO lend_list_reads(day,startedAt,payload) VALUES(?,?,?)').run(day,startedAt,JSON.stringify({day,startedAt,kind,state:'running',complete:false})).lastInsertRowid);
       for(;;){if(pages>=pageCap){reason='page cap';break;}if(this.clock()-startedAt>timeCapMs){reason='time cap';break;}if(pages)await wait(gapMs);
         {const m=kstMinute(this.clock());if(m>=QUIET_FROM&&m<QUIET_TO){reason='quiet time';break;}let why=null;try{why=stillOk();}catch{why='check failed';}if(why){reason=String(why).slice(0,80);break;}}
         let res;try{res=await page({fk,nk,continuation:pages?'N':''});}catch(e){reason='page failed';error=/^[A-Z][A-Z0-9_]{2,63}$/.test(e?.message??'')?e.message:'READ_FAILED';break;}
@@ -59,7 +78,7 @@ class LendList{
       const finishedAt=this.clock();this.beforeCount=this.db.prepare('SELECT COUNT(*) n FROM lend_list').get().n;this.db.exec('SAVEPOINT lend_list_store');
       try{if(complete)this.db.exec('DELETE FROM lend_list');const put=this.db.prepare('INSERT INTO lend_list(symbol,payload) VALUES(?,?) ON CONFLICT(symbol) DO UPDATE SET payload=excluded.payload');
         for(const r of got.values())put.run(r.symbol,JSON.stringify(r));
-        this.finishRow(id,{day,startedAt,finishedAt,state:complete?'complete':'partial',complete,pages,rows:got.size,repeats,skipped,...(reason?{reason}:{}),...(error?{error}:{}),...(keyNames?{keyNames}:{}),output2});
+        this.finishRow(id,{day,startedAt,kind,finishedAt,state:complete?'complete':'partial',complete,pages,rows:got.size,repeats,skipped,...(reason?{reason}:{}),...(error?{error}:{}),...(keyNames?{keyNames}:{}),output2});
         this.db.exec('RELEASE lend_list_store');}catch(e){this.db.exec('ROLLBACK TO lend_list_store');this.db.exec('RELEASE lend_list_store');
         try{this.finishRow(id,{day,startedAt,finishedAt,state:'partial',complete:false,pages,rows:0,reason:'store failed'});}catch{}throw e;}
       if(complete){const before=this.beforeCount??null;log('Lending list',`Read: ${got.size} stocks from ${pages} page${pages===1?'':'s'}${before!=null?`; ${before} were stored before`:''}.`);}
@@ -68,4 +87,4 @@ class LendList{
       return {started:true,id,complete,pages,rows:got.size,repeats,skipped,reason,error,keyNames};
     }finally{this.running=false;}}
 }
-module.exports={LendList,PAGE_CAP,TIME_CAP_MS,PAGE_GAP_MS,RETRY_MS,TRIES_PER_DAY,kstDay};
+module.exports={LendList,PAGE_CAP,TIME_CAP_MS,PAGE_GAP_MS,RETRY_MS,TRIES_PER_DAY,REFRESHES_PER_DAY,kstDay};
