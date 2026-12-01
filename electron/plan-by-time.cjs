@@ -50,7 +50,8 @@ function build({holdings=[],markets=[],usdKRW=null,record=null,fills=[],now=Date
 // From a trading review's context: positions, quotes or universe prices, markets (combined) or the one market, fx.
 function fromReviewContext(context,{record,fills,now}){const price=s=>(context.quotes??[]).find(q=>q.symbol===s)?.price??(context.universe??[]).find(u=>u.symbol===s)?.price??null;
   const holdings=Object.entries(context.positions??{}).map(([symbol,p])=>({symbol,quantity:p?.quantity,price:price(symbol),market:symbol.includes(':')?'US':'KR'}));
-  const markets=Array.isArray(context.markets)&&context.markets.length?context.markets.map(m=>({market:m.market,equity:m.equity,cash:typeof m.cash==='number'?m.cash:m.cash?.[m.currency]??null})):[{market:context.market??'KR',equity:context.equity,cash:typeof context.cash==='number'?context.cash:context.cash?.[context.currency??'KRW']??null}];
+  // Item A3: wealth, not sizing: the cash KIS reports (reportedCash) when the check's figure replaced it for the review.
+  const markets=Array.isArray(context.markets)&&context.markets.length?context.markets.map(m=>({market:m.market,equity:m.equity,cash:Number.isFinite(m.reportedCash)?m.reportedCash:typeof m.cash==='number'?m.cash:m.cash?.[m.currency]??null})):[{market:context.market??'KR',equity:context.equity,cash:Number.isFinite(context.reportedCash)?context.reportedCash:typeof context.cash==='number'?context.cash:context.cash?.[context.currency??'KRW']??null}];
   return build({holdings,markets,usdKRW:context.fx?.usdKRW??null,record,fills,now});}
 // From the scout's accounts: [{market, equity, cash, positions:[{symbol, quantity, price}]}].
 function fromScoutAccounts(accounts,{usdKRW,record,fills,now}){const live=(accounts??[]).filter(a=>a&&a.status!=='unavailable');

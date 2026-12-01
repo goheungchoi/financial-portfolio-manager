@@ -112,7 +112,7 @@ const setPath=(o,p,v)=>{const [k,...rest]=p.split('.');return rest.length?{...o,
 // symbol (held, in the trigger evidence, in an order, a pending decision or an armed conditional order) and where the
 // full section is (get_context_detail). A section not registered here is treated as background and, once over
 // UNREGISTERED_BYTES, given as a reference from the start and named in the size report (unregistered).
-const TYPES={environment:'string',market:'string',currency:'string',baseCurrency:'string',equity:'number',cash:'number|object',depositCash:'number',pendingSaleProceeds:'number',unsettledKRW:'number',
+const TYPES={environment:'string',market:'string',currency:'string',baseCurrency:'string',equity:'number',cash:'number|object',reportedCash:'number',cashBasis:'string',depositCash:'number',pendingSaleProceeds:'number',unsettledKRW:'number',
   unsettledUncertainKRW:'number',unsettledUSBuysKRW:'number',positions:'object',orders:'array',orderReconciliation:'array|object',equityReliability:'object',equityUncertainty:'object',markets:'array',risk:'object',
   emergency:'object',marketSession:'object',executionEnabled:'boolean',automaticExecutionEnabled:'boolean',buyingPower:'object',productRisk:'object',quotes:'array',universe:'array',triggerEvidence:'object',fx:'object',
   tradingCosts:'object',userGuidelines:'string',objective:'string',paperVersion:'number|string',
@@ -121,7 +121,7 @@ const TYPES={environment:'string',market:'string',currency:'string',baseCurrency
   decisionScoreboard:'object',reviewInterval:'object',extendedSessions:'array',performance:'object',scoutBrief:'object',news:'array',scoutPlan:'object',planGap:'object',planByTime:'object',lending:'object',positionSizing:'object',previousReview:'object',reviewedLessons:'array',
   lessonConflicts:'array',assessments:'array',positionMemory:'array',orderBooks:'object',reviewScope:'object',ordersPerReview:'number',notHeldPriceReviews:'string',
   ordersMadeOutsideApp:'object',buybackBlocked:'object',openOrdersOutsideApp:'array',appBuysWait:'object'};
-const EXTRA_MANDATORY=['depositCash','pendingSaleProceeds','unsettledKRW','unsettledUncertainKRW','unsettledUSBuysKRW','paperVersion','extendedSessions','notHeldPriceReviews'];
+const EXTRA_MANDATORY=['depositCash','reportedCash','cashBasis','pendingSaleProceeds','unsettledKRW','unsettledUncertainKRW','unsettledUSBuysKRW','paperVersion','extendedSessions','notHeldPriceReviews'];
 // Orders made outside the app (outside-context.cjs): the block and the open orders are kept whole (bounded at 20 rows);
 // the trades are background.
 const PROTECTIVE=['agentDesk','orderFollowUp','pendingDecisions','waits','reviewWatches','researchGaps','buybackBlocked','openOrdersOutsideApp','appBuysWait'];
@@ -366,5 +366,26 @@ function sameInputs(failed,next,tolerancePct){
 }
 // Compared exactly, beside the fingerprint (which allows a price tolerance and ignores trigger evidence): cash in every
 // market and what set this review off (a new agent trigger, news event or price watch is material).
+// Item A3 (the planner's ruling, 2026-12-01): the Korean cash the review sizes buys from is the figure the cash check
+// applies (FundingLedger.krCash, given to the review as buyingPower {fundingCashKRW, cashBasis} by live.fundingHold),
+// less the KRW committed to unsettled U.S. buys as the context's cash already is. Only when that figure is missing or
+// lower than the context's cash by more than ₩1 (krCheck's own tolerance): then `cash` is that figure (null when
+// missing), `reportedCash` keeps the one it replaced and `cashBasis` says why, and the Korean buyingPower pair is
+// dropped (cash now says it). Otherwise, the mock case included, the context is left exactly as it was. Never raises
+// the figure. Run once at the review's assembly point only: the engine's own context (armed orders, the scout) is not
+// touched. Equity and everything that reports wealth stay as they are.
+function sizingCash(context){
+  if(!context||typeof context!=='object')return context;
+  const apply=(row,setCash)=>{const bp=row?.buyingPower;if(!bp||typeof bp!=='object'||!('fundingCashKRW' in bp)||!bp.cashBasis)return false;
+    const cash=row.cash;if(typeof cash!=='number'||!Number.isFinite(cash))return false;
+    const f=bp.fundingCashKRW,applied=Number.isFinite(f)?f-(Number(row.unsettledUSBuysKRW)||0):null;
+    if(applied!=null&&!(cash-applied>1))return false;
+    const next={};for(const [k,v] of Object.entries(row)){if(k==='buyingPower')continue;if(k==='cash'){next.cash=applied;next.reportedCash=cash;next.cashBasis=bp.cashBasis;continue;}next[k]=v;}
+    for(const k of Object.keys(row))delete row[k];Object.assign(row,next);setCash?.(applied);return true;};
+  if(Array.isArray(context.markets)){const kr=context.markets.find(m=>m?.market==='KR');
+    if(kr)apply(kr,v=>{if(context.cash&&typeof context.cash==='object')context.cash.KRW=v;});return context;}
+  if((context.market??'KR')==='KR'&&context.currency==='KRW'&&context.environment==='kis')apply(context);
+  return context;
+}
 const cashOf=context=>({cash:context.cash??null,markets:(context.markets??[]).map(m=>[m.market,m.cash]),trigger:context.triggerEvidence??null});
-module.exports={KEEP,SCHEMA,TYPES,PROTECTIVE,REFERENCE_ORDER,EXTRA_MANDATORY,UNREGISTERED_BYTES,classOf,focusSymbols,reference,sizeFailure,sameInputs,cashOf,detailPart,chunks,combineTradingCosts,shape,report,bound,resultStore,wire,bytes,outBytes,MANDATORY,SUMMARIES,COMPRESS,PINNED,DETAIL_TOOL};
+module.exports={KEEP,SCHEMA,TYPES,PROTECTIVE,REFERENCE_ORDER,EXTRA_MANDATORY,UNREGISTERED_BYTES,classOf,focusSymbols,reference,sizeFailure,sameInputs,cashOf,sizingCash,detailPart,chunks,combineTradingCosts,shape,report,bound,resultStore,wire,bytes,outBytes,MANDATORY,SUMMARIES,COMPRESS,PINNED,DETAIL_TOOL};
