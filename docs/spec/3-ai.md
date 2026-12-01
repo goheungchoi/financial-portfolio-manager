@@ -542,7 +542,9 @@ plan. Results are bounded to 12 KB each and stay readable through `get_context_d
 
 **The answer** (`SCHEMA`, `scout.cjs:4-12`; `validatePlan`, `:28-43`): at most 12 targets, each a valid symbol with a
 role (`hold`, `add`, `candidate`, `trim`, `exit`), a weight 0–100 or null, thesis ≤400 and risks ≤300 characters;
-targets failing a check are left out and logged ("Scout targets left out").
+targets failing a check are left out and logged ("Scout targets left out"). Every text field has control characters other
+than tab and newline removed (`cut`; found 2026-12-01: a stored target's risks ended in a NUL from the model's answer),
+and the phone's /scout and /decision replies do the same (`phone-commands` `str`, `sentences`).
 
 **The empty-plan rule** (`planProblem`, `scout.cjs:48-53`; `acceptPlan`, `:108-113`): an answer with no summary, no
 focus, or no target for a focused market where the account holds stocks is refused, logged ("Scout answer refused"),

@@ -168,11 +168,13 @@ const lostRefusal=error=>{const code=typeof error?.message==='string'&&/^[A-Z_]{
 // connected account as the Journal lists them (automation.reviewHistory); scout plans of the watched scope as the Scout
 // panel reads them (scoutStore). A long text is cut at whole sentences with "…continued on the PC." (fitReply).
 const kstAt=t=>{if(!Number.isFinite(t))return 'time not known';const d=new Date(t);return `${d.toLocaleDateString('en-CA',{timeZone:'Asia/Seoul'}).slice(5)} ${d.toLocaleTimeString('en-GB',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',hour12:false})} KST`;};
-const sentences=text=>String(text??'').replace(/\s+/g,' ').trim().split(/(?<=[.!?])\s+(?=[A-Z0-9"'(₩$])/).filter(Boolean).map(s=>[s]);
+// Control characters other than tab and newline removed (as scout.cjs cut does), then whitespace collapsed.
+const CONTROL=/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+const sentences=text=>String(text??'').replace(CONTROL,'').replace(/\s+/g,' ').trim().split(/(?<=[.!?])\s+(?=[A-Z0-9"'(₩$])/).filter(Boolean).map(s=>[s]);
 const CONTINUED=()=>'…continued on the PC.';
 // A stored field shown only when it is a string, spaces collapsed and cut to a sane length; an action only when it is one
 // of the app's own (review of item 2: an object printed "[object Object]").
-const str=(v,n)=>{if(typeof v!=='string')return null;const s=v.replace(/\s+/g,' ').trim();return s?s.slice(0,n):null;};
+const str=(v,n)=>{if(typeof v!=='string')return null;const s=v.replace(CONTROL,'').replace(/\s+/g,' ').trim();return s?s.slice(0,n):null;};
 const ACTIONS=new Set(['Buy','Sell','Hold']);const actionOf=d=>ACTIONS.has(d?.action)?d.action:'?';
 // A text cut to about max characters at whole sentences, then "…" (a first sentence longer than max is cut inside it).
 const upTo=(text,max)=>{const all=sentences(text).map(s=>s[0]);let out='';for(const s of all){const next=out?`${out} ${s}`:s;if(next.length>max)break;out=next;}

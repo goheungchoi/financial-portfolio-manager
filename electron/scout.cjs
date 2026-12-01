@@ -21,7 +21,10 @@ const BRIEF_SCHEMA={type:'object',properties:{
   feedback:{type:'array',items:{type:'object',properties:{symbol:{type:'string'},verdict:{type:'string',enum:['acted','passed','waiting']},reason:{type:'string'}},required:['symbol','verdict','reason'],additionalProperties:false}}
 },required:['request','reason','lookingFor','avoid','questions','feedback'],additionalProperties:false};
 const validSymbol=s=>typeof s==='string'&&(/^\d{6}$/.test(s)||/^(NASD|NYSE|AMEX):[A-Z][A-Z0-9.-]{0,14}$/.test(s));
-const cut=(text,limit)=>{const t=String(text??'').trim();if(t.length<=limit)return t;const room=t.slice(0,limit-1);const end=Math.max(room.lastIndexOf('. '),room.lastIndexOf('다. '));return (end>limit/2?room.slice(0,end+1):room).trimEnd()+'…';};
+// Control characters other than tab and newline are removed from every scout text field (found 2026-12-01: a stored
+// target's risks ended in a NUL from the model's answer). The same in the phone's text (phone-commands str, sentences).
+const CONTROL=/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+const cut=(text,limit)=>{const t=String(text??'').replace(CONTROL,'').trim();if(t.length<=limit)return t;const room=t.slice(0,limit-1);const end=Math.max(room.lastIndexOf('. '),room.lastIndexOf('다. '));return (end>limit/2?room.slice(0,end+1):room).trimEnd()+'…';};
 const pct=v=>v==null?null:Number.isFinite(v)&&v>=0&&v<=100?Math.round(v*10)/10:undefined;
 // skipped (2026-11-18, artifacts/reviews/2026-11-18-empty-scout-plan): an array that receives each target left out and why,
 // so the run can say so; the plan itself is unchanged.
