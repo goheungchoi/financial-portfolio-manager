@@ -16,3 +16,8 @@
 .scout-coverage td,.scout-coverage th{text-align:right}
 .scout-coverage td:nth-child(2),.scout-coverage th:nth-child(2){text-align:left}
 .scout-screen-status p{margin:2px 0;font-size:.85rem}
+/* Item 8 stage (c): the Plan overview reads like the briefs below it: small headings, small muted rows */
+.plan-overview h3{font-size:.8rem;margin:12px 0 4px;color:var(--muted,#6b7280);font-weight:600}
+.plan-overview h4{font-size:.8rem;margin:10px 0 2px;font-weight:600}
+.plan-overview .compact-rows>li{font-size:12px;padding:6px 0;display:block}
+.plan-overview td:first-child,.plan-overview th:first-child{text-align:left}

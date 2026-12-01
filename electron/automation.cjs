@@ -952,8 +952,15 @@ class Automation {
   planOverview(scope){const rec=this.scoutStore.latest(scope);if(!rec?.plan)return null;const PBT=require('./plan-by-time.cjs');
     const holdings=[],markets=[];for(const [e,m] of [[this.live,'KR'],[this.usLive,'US']]){if(!e)continue;let snap=null;try{snap=e.riskBalance??e.getConnection?.()?.snapshot;}catch{snap=null;}if(!snap)continue;
       markets.push({market:m,equity:snap.reportedTotal,cash:snap.cash});for(const h of snap.holdings??[])if(h?.quantity>0)holdings.push({symbol:h.symbol,quantity:h.quantity,price:h.marketValue>0?h.marketValue/h.quantity:h.price,market:m});}
-    let usdKRW=null;try{usdKRW=this.fx?.()?.usdKRW??null;}catch{}const now=Date.now();const block=PBT.build({holdings,markets,usdKRW,record:rec,fills:this.planFills(),now});
-    const native=s=>{const m=/:/.test(s)?'US':'KR',eq=Number(markets.find(x=>x.market===m)?.equity),h=holdings.find(x=>x.symbol===s);return eq>0&&h?Math.round(h.quantity*h.price/eq*1000)/10:h?null:0;};
+    let usdKRW=null;try{usdKRW=this.fx?.()?.usdKRW??null;}catch{}const now=Date.now();let block=PBT.build({holdings,markets,usdKRW,record:rec,fills:this.planFills(),now});
+    // Held shares are numbers only when known (review of stage (c), 2026-12-01: "0%" showed with no balance read). By time:
+    // every connected account's market read with a known equity above 0, else the groups', "not in a group"'s and cash's
+    // held shares are null (shown "—"). The AI's planByTime block is built elsewhere and is not changed here.
+    const connected=[[this.live,'KR'],[this.usLive,'US']].filter(([e])=>{try{return Boolean(e?.getConnection?.()?.snapshot?.accountKey);}catch{return false;}}).map(([,m])=>m);
+    const read=new Set(markets.filter(x=>Number(x.equity)>0).map(x=>x.market));const allKnown=read.size>0&&markets.every(x=>Number(x.equity)>0)&&connected.every(m=>read.has(m));
+    if(block&&!allKnown)block={...block,...(Array.isArray(block.groups)?{groups:block.groups.map(g=>({...g,actualPct:null}))}:{}),...(block.notInAGroup?{notInAGroup:{actualPct:null}}:{}),...(block.cash?{cash:{...block.cash,actualPct:null}}:{})};
+    // By stock: of the stock's own market, only when that market's equity is known above 0 (0 when known and not held).
+    const native=s=>{const m=/:/.test(s)?'US':'KR',eq=Number(markets.find(x=>x.market===m)?.equity),h=holdings.find(x=>x.symbol===s);return !(eq>0)?null:h?Math.round(h.quantity*h.price/eq*1000)/10:0;};
     const per=new Map((block?.holdings??[]).map(h=>[h.symbol,h]));
     const byStock=(rec.plan.targets??[]).map(t=>({symbol:t.symbol,name:t.name??null,role:t.role,plannedPct:t.targetWeightPct??null,heldPct:native(t.symbol),scoutNow:PBT.scoutNow(t,rec.plan,rec.timestamp,now),...(per.get(t.symbol)?{atPurchase:per.get(t.symbol).atPurchase}:{}),...(t.notRestated?{notRestated:true}:{})}));
     let runs=[];try{runs=this.scoutStore.recent(scope,6)??[];}catch{runs=[];}

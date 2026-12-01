@@ -53,3 +53,22 @@ test('the phone: "(was N days)" when the run before stated another period for th
   // The oldest run has none before it.
   assert.doesNotMatch(C.scoutText(a,2),/\(was /);
 });
+
+test('held shares not known show null, never 0: no balance read, or a connected market not read; known and not held is 0',async()=>{
+  const {planByTimeLine}=await import('../src/unwatched-orders.mjs');
+  const groups=[{name:'Core',plannedPct:40}],targets=[t('990001','hold',{horizonDays:90,horizonGroup:'Core'}),t('NASD:FXTA','candidate',{horizonDays:30})];
+  // Connected to Korea, no balance read yet (as before the first balance after a start).
+  const a=rig(),scope=a.watchScope();a.live={identity:()=>'kis:made-up',getConnection:()=>({snapshot:{accountKey:'kis:made-up'}})};
+  a.scoutStore.save(scope,plan(targets,groups),{timestamp:H});let o=a.planOverview(scope);
+  assert.deepEqual(o.block.groups.map(g=>g.actualPct),[null]);assert.equal(o.block.notInAGroup.actualPct,null);assert.equal(o.block.cash.actualPct,null);
+  assert.deepEqual(o.byStock.map(s=>s.heldPct),[null,null]);
+  assert.equal(planByTimeLine({scout:{planOverview:o}}),'Plan by time: Core — of 40% · Cash — of 30%.');
+  // Korea read, the U.S. account connected but not read: by time not known; Korea's own stock known.
+  const b=rig();b.usLive={identity:()=>'kis:made-up-us',getConnection:()=>({snapshot:{accountKey:'kis:made-up-us'}})};b.scoutStore.save(b.watchScope(),plan(targets,groups),{timestamp:H});o=b.planOverview(b.watchScope());
+  assert.deepEqual(o.block.groups.map(g=>g.actualPct),[null]);assert.deepEqual(o.byStock.map(s=>s.heldPct),[40,null]);
+  // Only Korea connected and read: by time known (shares of the connected account); a U.S. target's own market not read: null.
+  const c=rig();c.scoutStore.save(c.watchScope(),plan(targets,groups),{timestamp:H});o=c.planOverview(c.watchScope());
+  assert.deepEqual(o.block.groups.map(g=>g.actualPct),[40]);assert.equal(o.block.cash.actualPct,50);assert.deepEqual(o.byStock.map(s=>s.heldPct),[40,null]);
+  // Known and not held: 0.
+  const d=rig();d.scoutStore.save(d.watchScope(),plan([t('990009','candidate')],groups),{timestamp:H});assert.deepEqual(d.planOverview(d.watchScope()).byStock.map(s=>s.heldPct),[0]);
+});
