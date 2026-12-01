@@ -306,3 +306,4 @@ tests/orders-tracked-until.test.cjs
 tests/stop-retry.test.cjs
 tests/stop-cover-lines.test.cjs
 tests/scout-control-chars.test.cjs
+tests/scout-not-restated.test.cjs

@@ -100,7 +100,7 @@ class ScoutStore {
 function reviewContext(record,now=Date.now(),{stale=[],failed=null,facts=null}={}){
   if(!record||now-record.timestamp>36*3600000)return null;const p=record.plan;const flagged=new Map(stale.map(s=>[s.symbol,s.reasons]));
   const lastRunFailed=failed&&Number.isFinite(failed.at)&&failed.at>record.timestamp?{at:new Date(failed.at).toISOString(),reason:String(failed.reason??'SCOUT_FAILED').slice(0,60)}:null;
-  return {asOf:new Date(record.timestamp).toISOString(),...(lastRunFailed?{lastRunFailed}:{}),summary:p.summary,cashTargetPct:p.cashTargetPct,focus:p.focus,targets:p.targets.map(t=>({symbol:t.symbol,name:t.name,role:t.role,targetWeightPct:t.targetWeightPct,thesis:t.thesis})).map((x,i)=>{const t=p.targets[i],carriedFrom=t.carriedFrom;return {...x,...(carriedFrom?{setAt:carriedFrom}:{}),...(carriedFrom&&typeof facts==='function'?(()=>{try{const{setAt,...f}=facts(t)??{};return f;}catch{return {};}})():{}),...(carriedFrom&&flagged.has(x.symbol)?{needsReassessment:flagged.get(x.symbol)}:{})};}),...(record.answered?.length?{briefAnswers:record.answered}:{}),...(p.substitutions?.length?{substitutions:p.substitutions}:{})};
+  return {asOf:new Date(record.timestamp).toISOString(),...(lastRunFailed?{lastRunFailed}:{}),summary:p.summary,cashTargetPct:p.cashTargetPct,focus:p.focus,targets:p.targets.map(t=>({symbol:t.symbol,name:t.name,role:t.role,targetWeightPct:t.targetWeightPct,thesis:t.thesis})).map((x,i)=>{const t=p.targets[i],carriedFrom=t.carriedFrom;return {...x,...(carriedFrom?{setAt:carriedFrom}:{}),...(t.notRestated?{notRestated:true}:{}),...(carriedFrom&&typeof facts==='function'?(()=>{try{const{setAt,...f}=facts(t)??{};return f;}catch{return {};}})():{}),...(carriedFrom&&flagged.has(x.symbol)?{needsReassessment:flagged.get(x.symbol)}:{})};}),...(record.answered?.length?{briefAnswers:record.answered}:{}),...(p.substitutions?.length?{substitutions:p.substitutions}:{})};
 }
 // Research rounds: the AI calls tools until it writes a plan; the last round must answer.
 // Three rounds of at most six requests: two research rounds (up to 12 tool calls), then the plan. maxBytes is the whole
@@ -150,7 +150,7 @@ async function runScout({request,tools,log,maxRounds=3,maxCalls=6,maxBytes=SCOUT
         usage.inputTokens+=again.usage?.inputTokens??0;usage.outputTokens+=again.usage?.outputTokens??0;usage.cachedTokens+=again.usage?.cachedTokens??0;
         if(!again.plan)throw Object.assign(new Error('SCOUT_EMPTY_PLAN'),{detail:`${reason}; the second answer had no plan`});return again;}:null;
       const final=await acceptPlan(result,{check,log,retry});
-      return {plan:final.plan,usage,model,rounds:round+1,metrics:meter.summary(watched),...(retried?{retried:true}:{})};}
+      return {plan:final.plan,...(final.answer!=null?{answer:final.answer}:{}),usage,model,rounds:round+1,metrics:meter.summary(watched),...(retried?{retried:true}:{})};}
     if(!result.toolCalls?.length||!Array.isArray(result.continuation))throw Object.assign(new Error('INVALID_AI_RESPONSE'),{detail:'the model returned neither a plan nor a tool request'});
     continuation=result.continuation;const keepFrom=continuation.length;lastFrom=keepFrom;
     // Every call needs an answer; requests beyond the per-round limit are told to wait for the next round.
@@ -284,7 +284,18 @@ function focusTools(discovery,focus,{reads=NEXT_SESSION_READS,guard=()=>{},reass
 // a carried target, so a returned target for a deferred-market symbol that is in the previous plan replaces that target
 // only, as a reassessed one does (it is a new target: the run's time and price, no carriedFrom). A deferred-market
 // symbol not in the previous plan is handled as before (the run covers that market).
-function carryForward(plan,previous,deferred,now=Date.now(),{reassessed=[]}={}){
+// Held stocks omitted (the planner's ruling, 2026-12-01; found in live use: a run left held stocks out of the plan): a stock held now
+// (held: symbols), in a market the run covered itself, with no target in the answer keeps the previous plan's target,
+// marked notRestated with carriedFrom, within the same 72 hours. Only held stocks: an omitted candidate is dropped as
+// before. The scout drops a holding from the plan by giving it the role exit (then it is in the answer, not carried).
+function carryForward(plan,previous,deferred,now=Date.now(),{reassessed=[],held=[]}={}){
+  const out=carryDeferred(plan,previous,deferred,now,{reassessed});if(!previous||!held.length)return out;
+  const have=new Set(out.targets.map(t=>t.symbol)),prevAt=new Date(previous.timestamp).toISOString();
+  const kept=(previous.plan?.targets??[]).filter(t=>held.includes(t.symbol)&&!deferred.includes(marketOf(t.symbol))&&!have.has(t.symbol))
+    .map(t=>({...t,carriedFrom:t.carriedFrom??prevAt,notRestated:true})).filter(t=>now-Date.parse(t.carriedFrom)<=72*3600000);
+  return kept.length?{...out,targets:[...out.targets,...kept].slice(0,16)}:out;
+}
+function carryDeferred(plan,previous,deferred,now=Date.now(),{reassessed=[]}={}){
   if(!previous||!deferred.length)return plan;const symbols=new Set(plan.targets.map(t=>t.symbol));
   const before=new Set((previous.plan?.targets??[]).map(t=>t.symbol));const restated=plan.targets.filter(t=>deferred.includes(marketOf(t.symbol))&&before.has(t.symbol)).map(t=>t.symbol);
   const replaceOnly=new Set([...reassessed,...restated]);const covered=new Set(plan.targets.filter(t=>!replaceOnly.has(t.symbol)).map(t=>marketOf(t.symbol)));const prevAt=new Date(previous.timestamp).toISOString();

@@ -508,7 +508,16 @@ or close; a scheduled run focuses on its slot's market. Tools are limited to the
 screening and the overview of a deferred market are refused, up to three company reads there are answered as
 "next-session". Targets for deferred markets are carried forward from the previous plan, dated, for at most three
 days (`carryForward`, `:200-203`); carried targets contradicted by a later review or a large price move are flagged
-for reassessment (`staleCarried`, `:209-213`). Carried scout targets (2026-11-24, the user's "I like these ideas"):
+for reassessment (`staleCarried`, `:209-213`). **Held stocks a run leaves out** (the planner's ruling, 2026-12-01; found in live use:
+a run left held stocks out of the plan): a stock
+held now (`held`, from the run's accounts), in a market the run covered itself, with no target in the answer keeps the
+previous plan's target, marked `notRestated: true` with `carriedFrom`, within the same 72 hours. Only held stocks: an
+omitted candidate is dropped as before. The scout drops a holding from the plan by giving it the role exit. The review's
+scoutPlan marks such a target `notRestated`; the Scout panel says "Not restated in this run: X, Y (carried from <time>)."
+and, for held stocks with no target at all, "Not in this plan: Z (held)." (`scoutState().planHoldings`); the phone's
+/scout marks a carried target "(carried from …)" or "(not restated, carried from …)". Each scout run keeps its answer as
+written (before the checks, cuts and carry) as one console event, "Scout answer (as written)", in that run's research log
+(at most 31,000 characters; sent nowhere). Carried scout targets (2026-11-24, the user's "I like these ideas"):
 any run may restate a carried target from what it already has. A returned target for a deferred-market symbol that is
 in the previous plan replaces that target only (a new target: the run's time and price, no `carriedFrom`), as a
 reassessed one does; a deferred-market symbol not in the previous plan is handled as before (the run covers that
@@ -846,7 +855,7 @@ named.
 | `sectorLeads` | sector moves in the other market | `sectorLeads` (set by main) `:585` | KIS, when available | B |
 | `orderFollowUp` | each pending order as the app follows it, and a note on when reviews wait for it | `:587-589` | a pending order exists | P |
 | `scoutPlan` | the latest scout plan ≤36 h old (2.4); a carried target has `setAt` and its facts `priceWhenSet`, `priceNow`, `movePct`, `sessionsSince` (`carriedFacts`; at most 1,312 bytes for 16 targets), with no instruction text (the review's text and fingerprints unchanged) | `scout.cjs` `reviewContext`; `:589` | KIS, plan exists | B |
-| `planGap` | cash and invested share per market and each target's planned vs held weight; `minimumPosition` per target: one share's value and weight, `checks` (`cash`, `sizing`, `companyCap`, `orderCap`, `marketOpen`: the target's market takes the app's orders now, from that market's `marketSession`; false for a market the context does not cover, null when no session is reported) and `feasible` (no check false and cash true; so false while the market is closed, since 1.5.70); only for roles `add` and `candidate` (`BUY_ROLES`): a `hold`, `trim` or `exit` target has no `minimumPosition` (since 1.5.75; sizing and buy checks unchanged) | `plan-gap.cjs` `addMinimumPositions` | with `scoutPlan` | B |
+| `planGap` | cash and invested share per market and each target's planned vs held weight; `notInPlan`: held stocks of a market the context covers with no target in the plan at all (a fact, 2026-12-01); `minimumPosition` per target: one share's value and weight, `checks` (`cash`, `sizing`, `companyCap`, `orderCap`, `marketOpen`: the target's market takes the app's orders now, from that market's `marketSession`; false for a market the context does not cover, null when no session is reported) and `feasible` (no check false and cash true; so false while the market is closed, since 1.5.70); only for roles `add` and `candidate` (`BUY_ROLES`): a `hold`, `trim` or `exit` target has no `minimumPosition` (since 1.5.75; sizing and buy checks unchanged) | `plan-gap.cjs` `addMinimumPositions` | with `scoutPlan` | B |
 | `scoutBrief` | whether a scout run may be requested, remaining runs, scheduled runs, open briefs | `scoutBriefState` `:1809` | scout usable and in use | B |
 | `agentDesk` | notes, triggers, conditional orders (allowed, limits, armed, recent, `monitoring`) | `desk.context` `:589` | KIS | P |
 | `marketNarrative`, `similarEpisodes` | confirmed drivers; similar past episodes | `storyContext` `:1763` | KIS, narrative ≤72 h old | B |

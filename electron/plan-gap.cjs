@@ -13,7 +13,11 @@ function planGap(context){
     return {symbol:t.symbol,name:t.name,role:t.role,targetPct:t.targetWeightPct??null,heldPct,gapPct:t.targetWeightPct==null||heldPct==null?null:Math.round((t.targetWeightPct-heldPct)*10)/10};});
   const summary=markets.filter(m=>m.equity>0).map(m=>{const inMarket=targets.filter(t=>marketOf(t.symbol)===m.market&&t.targetPct!=null);
     return {market:m.market,cashPct:pct(m.cash??0,m.equity),investedPct:Math.round((100-(pct(m.cash??0,m.equity)??0))*10)/10,...(inMarket.length?{plannedInvestedPct:Math.round(inMarket.reduce((s,t)=>s+t.targetPct,0)*10)/10}:{})};});
-  return {planAsOf:plan.asOf,planCashTargetPct:plan.cashTargetPct??null,markets:summary,targets};
+  // notInPlan: held stocks of a market this context covers with no target in the plan at all (older than the carry window,
+  // or never a target). A fact; the review decides what it means (the planner's ruling, 2026-12-01).
+  const inPlan=new Set(plan.targets.map(t=>t.symbol)),covered=new Set(markets.map(m=>m.market));
+  const notInPlan=Object.entries(context.positions??{}).filter(([s,p])=>p?.quantity>0&&!inPlan.has(s)&&covered.has(marketOf(s))).map(([s])=>s);
+  return {planAsOf:plan.asOf,planCashTargetPct:plan.cashTargetPct??null,markets:summary,targets,...(notInPlan.length?{notInPlan}:{})};
 }
 // The smallest feasible position for each target: one share, as a share of total equity, and whether cash, the sizing
 // rules and the caps allow it. Facts for the review's comparison with staying in cash; one share can be a large weight.

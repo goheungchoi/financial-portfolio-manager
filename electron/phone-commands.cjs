@@ -212,7 +212,10 @@ function scoutText(a,n,stock){const list=plansOf(a);if(list===null)return 'The s
   const summary=typeof plan.summary==='string'?upTo(plan.summary,600):'';
   const head=[planLine(p.row),...(Number.isFinite(plan.cashTargetPct)?[`Cash target: ${plan.cashTargetPct}%.`]:[]),...(summary?[summary]:[])];
   return fitReply(head,targets.map(t=>[targetLine(t)]),['/scout n stock for one target in full.']);}
-const targetLine=t=>`${str(t.role,20)??'target'} · ${str(t.symbol,24)??'?'} ${str(t.name,60)??''}`.trim();
+// A carried target is marked with when it was set: one of a market the run deferred ("carried"), or a held stock the run
+// did not restate ("not restated, carried"; the planner's ruling, 2026-12-01).
+const carriedMark=t=>{const at=Date.parse(typeof t.carriedFrom==='string'?t.carriedFrom:'');if(!Number.isFinite(at))return '';return ` (${t.notRestated===true?'not restated, carried':'carried'} from ${kstAt(at)})`;};
+const targetLine=t=>`${str(t.role,20)??'target'} · ${str(t.symbol,24)??'?'} ${str(t.name,60)??''}`.trim()+carriedMark(t);
 function createExecutor({automation,equity=()=>null,launch=L}){
   const handling=new Set();// orders a /link or /nottaken is working on now: a second one waits its turn by refusing
   return {
