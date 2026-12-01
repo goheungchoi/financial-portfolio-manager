@@ -34,7 +34,7 @@ test('versions: the current pin is unchanged; the proposed set has its own versi
   assert.equal(RI.PROPOSED_VERSION,'proposed 2026-11-25.3');assert.equal(RI.fingerprint('proposed'),'4125be8df9bf2e10');
   assert.deepEqual(C.instructions(),{version:'review 2026-11-25.5',fingerprint:'1004c642ceabd60d'});
   assert.deepEqual(C.instructions({environment:'kis-combined',extendedSessions:[],agentDesk:{}}),{version:'review 2026-11-25.5',fingerprint:'1004c642ceabd60d',parts:['two-markets','desk']},'the review record keeps the parts');
-  assert.deepEqual(RI.scoutRecord({products:{leveragedOrInverseEtps:{allowed:true}}}),{version:'scout 2026-12-01',parts:['leveraged']});
+  assert.deepEqual(RI.scoutRecord({products:{leveragedOrInverseEtps:{allowed:true}}}),{version:'scout 2026-12-01b',parts:['leveraged']});
   assert.match(src('automation.cjs'),/scoutStore\.save\(scope,plan,\{runId:id,trigger,focus:focus\.markets,instructions:require\('\.\/review-instructions\.cjs'\)\.scoutRecord\(context\)/,'each plan record keeps the scout version');
 });
 

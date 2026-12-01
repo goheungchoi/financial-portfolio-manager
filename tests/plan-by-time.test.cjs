@@ -57,7 +57,7 @@ test('both contexts get the full block; the review\'s texts and fingerprints are
   assert.match(src,/fromReviewContext\(context,\{record:plan\?latestPlan:null,fills:this\.planFills\(\),now:Date\.now\(\)\}\);if\(f\)context\.planByTime=f;/,'the review');
   assert.match(src,/fromScoutAccounts\(accounts,\{usdKRW:this\.fx\?\.\(\)\?\.usdKRW\?\?null,record:previous,fills:this\.planFills\(\),now:Date\.now\(\)\}\);if\(f\)context\.planByTime=f;/,'the scout');
   const rc=require('node:fs').readFileSync(require.resolve('../electron/review-context.cjs'),'utf8');assert.match(rc,/planByTime:'object'/);
-  const RI=require('../electron/review-instructions.cjs');assert.equal(RI.INSTRUCTIONS_VERSION,'review 2026-11-25.5');assert.equal(RI.fingerprint(),'1004c642ceabd60d');assert.equal(RI.fingerprint('proposed'),'4125be8df9bf2e10');assert.equal(RI.SCOUT_INSTRUCTIONS_VERSION,'scout 2026-12-01');
+  const RI=require('../electron/review-instructions.cjs');assert.equal(RI.INSTRUCTIONS_VERSION,'review 2026-11-25.5');assert.equal(RI.fingerprint(),'1004c642ceabd60d');assert.equal(RI.fingerprint('proposed'),'4125be8df9bf2e10');assert.equal(RI.SCOUT_INSTRUCTIONS_VERSION,'scout 2026-12-01b');
   assert.doesNotMatch(require('node:fs').readFileSync(require.resolve('../electron/review-instructions.cjs'),'utf8'),/planByTime/);
   // The scout's input is checked against SCOUT_REQUEST_BYTES (180,000) before anything is sent; over it, the run fails as today.
   const A=require('../electron/anthropic-client.cjs'),S=require('../electron/scout.cjs');let sent=0;const transport=async()=>{sent++;throw new Error('not reached');};

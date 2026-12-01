@@ -576,7 +576,7 @@ app.whenReady().then(async () => {
   // A review's run (S4): its own stocks only (env.allowed), live() from its quotes that are fresh by the app's own rule
   // (not stale, under 90 s, the session open), the rest through the reader; a dry run reads nothing from KIS.
   const reviewReader=review=>require('./screen-run.cjs').reviewReader({...review,sessionOpen:(m,t)=>automation.sessionOpen(m,t),readLive:(s,o)=>automation.screenLive(s,o)});
-  automation.openScreenRun=({guard,review=null}={})=>require('./screen-run.cjs').openRun({readLive:review?reviewReader(review):automation.screenLive,exec:(kind,payload)=>screenEngine.exec(kind,payload,{...screenEnv(),...(review?{allowed:review.allowed}:{})}),
+  automation.openScreenRun=({guard,review=null}={})=>require('./screen-run.cjs').openRun({readLive:review?reviewReader(review):automation.screenLive,exec:(kind,payload)=>screenEngine.exec(kind,payload,{...screenEnv(),...(review?{allowed:review.allowed}:{lendable:true,...(automation.shortsEnabled?.()===true?{}:{lendableOff:true})})}),
     finish:missing=>{guard?.();require('./screen-universe.cjs').recordMissing(automation.screens,missing);},orderSending,cancelled:()=>closing||Boolean(automation.disposed)});
   if(!process.env.PORTFOLIO_SMOKE_DATA){
     setInterval(()=>{try{screenRefresher.tick();}catch{}},1000).unref();
@@ -701,9 +701,12 @@ app.whenReady().then(async () => {
   setInterval(()=>{try{const g=lendGates();if(!lendList.due(g))return;startLendRead('daily',g.stillOk);}catch{}},60000).unref?.();
   // Stage L2 (the user, 2026-12-01: "Yes, whole list"): a refresh when one is needed, started and never waited for: a
   // review's Korean context with short candidates (live.onShortCandidates) and the ticket opened for a short sale
-  // (lending:refresh). That context uses the stored figures with their read time; the next one gets the fresh ones.
+  // (lending:refresh). From stage L3 that context reads the stored figures with their read time (key `lending`); the next one gets the fresh ones. A dry run builds the same context, so it can start a refresh too.
   const lendRefresh=()=>{try{const g=lendGates();if(!lendList.refreshDue({...g,needed:true}))return false;startLendRead('refresh',g.stillOk);return true;}catch{return false;}};
   automation.lendRefresh=()=>{lendRefresh();};
+  // Stage L3: a stock's KIS index-industry name from the master the app downloads (securities.sector → index_codes), "ETF/ETN"
+  // for those, else null. KIS's own groups, kept apart from the app's 11 sectors.
+  automation.kisIndustry=symbol=>{const sec=master.get(symbol);if(!sec)return null;if(['etf','etn'].includes(sec.type))return 'ETF/ETN';return master.indexName(sec.sector)??null;};
   // The exact per-stock read before a short is sent writes that stock's row (lend-list.cjs putOne).
   live.onLendRead=(symbol,figures)=>{try{lendList.putOne(symbol,figures);}catch{}};
   ipcMain.handle('lending:refresh',event=>{authorize(event);return {started:lendRefresh()};});

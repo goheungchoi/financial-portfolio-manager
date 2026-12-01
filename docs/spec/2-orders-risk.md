@@ -891,7 +891,11 @@ determined here.
     waits at most about that behind one, and a page never signs in: with no valid token held it fails at once, and an ended sign-in at a page is not renewed
     inside it (the page fails, the read ends partial, and the next ordinary request signs in, as today); a read with no rows is partial ("empty") and never replaces the list; keys that
     repeat any earlier pair end it, and so do two empty pages in a row; a quantity that is not a whole number from 0 to
-    10^12 skips its row; a complete read says its count beside the count stored before. Limit: a page refused for KIS's
+    10^12 skips its row; a complete read says its count beside the count stored before. At today's size (2 pages) this is up to 15 whole reads a day (3 daily tries and 12 refreshes), two
+    requests each. A dry run builds the review's context like a review, so it can start a refresh too (read-only, within the
+    same limits). The scout's screen scripts get lendable(S) from the stored list (KIS's tradable shares; 0 when a complete
+    read is stored and the stock is not on it (a later partial read only updates figures of that list); unknown when no complete read is stored ("read only in part") or short selling is off, said once in the line; an
+    unknown value is kept by filter() and left unsorted by rank()); a review's screens do not. Limit: a page refused for KIS's
     request limit puts KIS's cooldown on every request, stops included, for 60 s or more; the read then ends for the
     day, and at one request every 2 s or slower the list is an unlikely trigger; no lending call at all with short selling off. Rows are parsed by
     `parseBorrowable`; a repeated symbol: the last wins, counted; a row that does not parse is counted and skipped. A

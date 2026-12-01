@@ -45,6 +45,8 @@ const COMPRESS=[
   // three strongest and weakest sectors; watchlist reasons and research-gap explanations are clipped (gap status and
   // retry limits stay). Price-watch reasons and desk notes come last, in TIGHT.
   ['sectorLeads',l=>l&&typeof l==='object'?Object.fromEntries(Object.entries(l).map(([m,v])=>[m,v&&Array.isArray(v.sectors)&&v.sectors.length>6?{...v,sectors:[...v.sectors.slice(0,3),...v.sectors.slice(-3)],sectorCount:v.sectors.length}:v])):l],
+  // Stage L3: the lending facts keep their header and tradable; the KIS-industry rows and the rest go first.
+  ['lending',l=>l&&typeof l==='object'&&!Array.isArray(l)?{basis:l.basis,listReadAt:l.listReadAt,complete:l.complete,...(l.note?{note:l.note}:{}),stocks:l.stocks,withShares:l.withShares,tradable:l.tradable}:l],
   ['discovery',d=>d&&Array.isArray(d.watchlist)?{...d,watchlist:d.watchlist.map(w=>({...w,...(w.reason?{reason:clipBytes(w.reason,90)}:{})}))}:d],
   // Sections added 2026-10-29 had no compressor, so a review over budget could not shorten them and failed
   // (a review just over the byte limit, with large assessments). The full sections stay readable as detail.
@@ -116,14 +118,14 @@ const TYPES={environment:'string',market:'string',currency:'string',baseCurrency
   tradingCosts:'object',userGuidelines:'string',objective:'string',paperVersion:'number|string',
   agentDesk:'object',orderFollowUp:'object',pendingDecisions:'array',waits:'array',reviewWatches:'array',researchGaps:'array',
   sectorLeads:'object',discovery:'object',topStories:'array',similarEpisodes:'array',eventCalendar:'array',macro:'object|array',marketRegime:'object',portfolioExposure:'object',marketNarrative:'object',
-  decisionScoreboard:'object',reviewInterval:'object',extendedSessions:'array',performance:'object',scoutBrief:'object',news:'array',scoutPlan:'object',planGap:'object',planByTime:'object',positionSizing:'object',previousReview:'object',reviewedLessons:'array',
+  decisionScoreboard:'object',reviewInterval:'object',extendedSessions:'array',performance:'object',scoutBrief:'object',news:'array',scoutPlan:'object',planGap:'object',planByTime:'object',lending:'object',positionSizing:'object',previousReview:'object',reviewedLessons:'array',
   lessonConflicts:'array',assessments:'array',positionMemory:'array',orderBooks:'object',reviewScope:'object',ordersPerReview:'number',notHeldPriceReviews:'string',
   ordersMadeOutsideApp:'object',buybackBlocked:'object',openOrdersOutsideApp:'array',appBuysWait:'object'};
 const EXTRA_MANDATORY=['depositCash','pendingSaleProceeds','unsettledKRW','unsettledUncertainKRW','unsettledUSBuysKRW','paperVersion','extendedSessions','notHeldPriceReviews'];
 // Orders made outside the app (outside-context.cjs): the block and the open orders are kept whole (bounded at 20 rows);
 // the trades are background.
 const PROTECTIVE=['agentDesk','orderFollowUp','pendingDecisions','waits','reviewWatches','researchGaps','buybackBlocked','openOrdersOutsideApp','appBuysWait'];
-const REFERENCE_ORDER=['sectorLeads','discovery','topStories','similarEpisodes','eventCalendar','macro','marketRegime','portfolioExposure','marketNarrative','decisionScoreboard','reviewInterval','performance',
+const REFERENCE_ORDER=['sectorLeads','lending','discovery','topStories','similarEpisodes','eventCalendar','macro','marketRegime','portfolioExposure','marketNarrative','decisionScoreboard','reviewInterval','performance',
   'researchGaps','scoutBrief','news','scoutPlan','planGap','planByTime','positionSizing','reviewWatches','previousReview','reviewedLessons','lessonConflicts','assessments','ordersMadeOutsideApp','positionMemory','orderBooks','reviewScope','waits','pendingDecisions',
   'appBuysWait','openOrdersOutsideApp','buybackBlocked','orderFollowUp','agentDesk'];
 const UNREGISTERED_BYTES=2000;
@@ -147,6 +149,8 @@ const flagged=rows=>rows.filter(r=>r&&typeof r==='object'&&(r.stale===true||Arra
 const tightWait=TIGHT.find(([k])=>k==='waits')[1],tightPending=TIGHT.find(([k])=>k==='pendingDecisions')[1];
 const KEEP={
   agentDesk:(d,focus,pick)=>({triggers:d.triggers,conditionalOrders:d.conditionalOrders,notes:{count:(d.notes??[]).length,index:(d.notes??[]).map(n=>({symbol:n.symbol??null,updated:n.updated??n.updatedAt??null})),...((d.notes??[]).some(n=>about(n,focus))?{focusNotes:pick(d.notes.filter(n=>about(n,focus)))}:{})}}),
+  // Stage L3 (review): a reference of the lending facts keeps their time, age note, counts and tradable.
+  lending:l=>({listReadAt:l.listReadAt??null,...(l.note?{note:l.note}:{}),stocks:l.stocks,withShares:l.withShares,tradable:l.tradable}),
   orderFollowUp:f=>({orders:f.orders}),
   pendingDecisions:p=>({rows:tightPending(p)}),waits:w=>({rows:tightWait(w)}),
   reviewWatches:w=>({levels:w.map(x=>({symbol:x.symbol,direction:x.direction,price:x.price,percent:x.percent,...(x.priceFired?{priceFired:true}:{})}))}),

@@ -260,6 +260,11 @@ function execute(text,ctx){const out=[],coverage=[],vars=new Map(),varMarks=new 
   const sig=(n,line,min,max)=>{if(n.named.length||n.args.length<min||n.args.length>max)throw new ScriptError('WRONG_ARGUMENTS',USAGE[n.fn],line);};
   const call=(n,line,sc)=>{const fn=n.fn;
     if(own(F.FUNCS,fn))return formula(n,line,sc);
+    // Stage L3: lendable(S), the scout's runs only (ctx.lendable): KIS's tradable shares for S on the stored lending list,
+    // 0 when a list is stored and S is not on it (KIS lends none of it through the list); unknown when no list is stored or
+    // short selling is off (said once in the line's notes). Not a function in a review's run.
+    if(fn==='lendable'&&ctx.lendable&&typeof ctx.lendable==='object'){sig(n,line,1,1);const v=value(n.args[0],line,sc);if(typeof v!=='string')throw new ScriptError('WRONG_ARGUMENTS','lendable needs a stock: S or a code in quotes',line);
+      const sym=symbolOf(v);if(typeof ctx.lendableNote==='string'&&ctx.lendableNote)notes.add(ctx.lendableNote);const q=ctx.lendable[sym];return Number.isSafeInteger(q)?q:ctx.lendableStored===true&&/^[0-9A-Z]{6}$/.test(sym)?0:U;}
     if(!SCRIPT_FUNCS.has(fn))throw new ScriptError('UNKNOWN_FUNCTION',fn,line);
     if(fn==='print'||fn==='log')throw new ScriptError('NOT_HERE',`${fn} is a line of its own`,line);
     if(fn==='live')return liveCall(n,line,sc);

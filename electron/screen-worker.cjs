@@ -15,6 +15,8 @@ function handle(msg){
     settings:()=>env.settings??{perExchange:300,etfs:true},closedDays:()=>new Set(Array.isArray(env.closedDays)?env.closedDays:[]),clock:()=>now,
     ...(Array.isArray(env.allowed)?{allowed:new Set(env.allowed),fallback:s=>{const row=d.prepare("SELECT at,payload FROM research_cache WHERE symbol=? AND source='daily'").get(s);if(!row)return null;const v=JSON.parse(row.payload);return Array.isArray(v?.closes)?{closes:v.closes,at:Number(row.at)}:null;}}:{})};
   const c=U.screenContext(deps);
+  // Stage L3: the scout's runs only (env.lendable): lendable(S) reads the stored lending list, null when absent.
+  if(env.lendable===true){const l=require('./lend-list.cjs').screenLendable(d,now,{shortsOff:env.lendableOff===true});c.ctx={...c.ctx,lendable:l.map,lendableStored:l.stored===true,...(l.note?{lendableNote:l.note}:{})};}
   if(msg.kind==='plan')return R.planStep(msg.text,c.ctx);
   return {...R.finalStep(msg.text,c.ctx,{quotes:msg.quotes,why:msg.why}),asOf:c.asOf,missing:c.missingList()};}
 port.on('message',event=>{const msg=event&&typeof event==='object'&&'data' in event&&event.data&&typeof event.data==='object'&&'id' in event.data?event.data:event;

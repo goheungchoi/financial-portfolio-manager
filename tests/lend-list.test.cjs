@@ -66,7 +66,9 @@ test('the order path never reads the stored list: zeros stored and a short the l
   const now=Date.now();const live=R.parseBorrowable(row('990001',50),now,R.lendExchange('KOSPI'));assert.equal(R.borrowable(live,10,now,{symbol:'990001',market:'KOSPI'}).ok,true);
   await L.readWhole({page:kis([{rows:[row('990002',999999)],more:false}]).page,...fast});const none=R.parseBorrowable(row('990002',0),now,R.lendExchange('KOSPI'));assert.equal(R.borrowable(none,10,now,{symbol:'990002',market:'KOSPI'}).ok,false);
   // No order, stop, sizing or credit path refers to the stored list.
-  for(const f of ['short-rules.cjs','live-engine.cjs','kis-client.cjs','automation.cjs','funding-ledger.cjs','credit-paths.cjs','agent-desk.cjs'])assert.ok(!/lend_list|lendList\b|LendList/.test(fs.readFileSync(path.join(__dirname,'../electron',f),'utf8').replace(/automation\.lendList=lendList/,'')),f);
+  for(const f of ['short-rules.cjs','live-engine.cjs','kis-client.cjs','automation.cjs','funding-ledger.cjs','credit-paths.cjs','agent-desk.cjs'])assert.ok(!/lend_list|lendList\b|LendList/.test(fs.readFileSync(path.join(__dirname,'../electron',f),'utf8').replace(/automation\.lendList=lendList/,'').replace(/^.*lendingFacts\(symbols\)\{.*$/m,'')),f);
+  // Stage L3: automation reads the list only to build the review's and the scout's `lending` facts (that one method).
+  assert.equal((fs.readFileSync(path.join(__dirname,'../electron/automation.cjs'),'utf8').match(/this\.lendList\b/g)??[]).length,2,'only inside lendingFacts');
   const main=fs.readFileSync(path.join(__dirname,'../electron/main.cjs'),'utf8');assert.ok(main.includes("shortsOn:automation.shortsEnabled?.()===true,connected:kisState.status==='connected'&&Boolean(kisState.snapshot?.accountKey)&&kisState.snapshot?.environment==='live',"),'gated by the short-selling switch, the live account only');
   assert.ok(main.includes("if(!lendList.due(g))return;startLendRead('daily',g.stillOk);")&&main.includes("if(!lendList.refreshDue({...g,needed:true}))return false;startLendRead('refresh',g.stillOk);"),'the daily read and the refresh share the gates');
   assert.ok(main.includes("const r=await kisService.request('lend-list-page',p);"),'each page through the queued KIS line');assert.ok(main.includes("throw new Error('ACCOUNT_CHANGED')"),'another account mid-read ends it');
@@ -210,4 +212,61 @@ test('the review of L2: only a review with short candidates asks; a fired order\
   // putOne: a whole tradable required; the name kept; the list's base date not carried over.
   assert.equal(L.putOne('990001',{}),false,'no tradable');assert.equal(L.putOne('990001',{tradable:1.5}),false);
   assert.equal(L.putOne('990001',{tradable:7,limit:9,used:2},42),true);const r1=L.rows()[0];assert.deepEqual([r1.name,r1.tradable,r1.baseDate,r1.readAt],['Fixture 990001',7,null,42]);
+});
+
+test('stage L3: the review\'s and the scout\'s lending facts: compact, KIS\'s own industry groups by size, tradable only for the context\'s stocks, notOnList, orderCheck apart, the age said',async()=>{
+  const LL=require('../electron/lend-list.cjs');const {L,c}=setup();const ind={'990001':'Fixture Chemicals','990002':'Fixture Chemicals','990003':'Fixture Electronics','990004':'ETF/ETN'};
+  let f=LL.lendingFacts(L,{symbols:['990001'],industryOf:s=>ind[s]??null,now:c.now});assert.equal(f.note,'no lending list stored yet');assert.equal(f.listReadAt,null);assert.equal(f.complete,false);
+  await L.readWhole({page:kis([{rows:[row('990001',10),row('990002',0),row('990003',5),row('990004',2),row('990005',1)],more:false}]).page,...fast});
+  L.putOne('990006',{tradable:7,limit:7,used:0},c.now);
+  f=LL.lendingFacts(L,{symbols:['990001','990002','990006','990009','NASD:FXTA'],industryOf:s=>ind[s]??null,now:c.now+60000});
+  assert.equal(f.stocks,5);assert.equal(f.withShares,4);assert.equal(f.note,undefined);assert.ok(f.basis.includes('not a promise')&&f.basis.includes('not the app\'s sectors'));
+  assert.deepEqual(f.byKisIndustry,[['Fixture Chemicals',2,1],['ETF/ETN',1,1],['Fixture Electronics',1,1],['Unclassified',1,1]],'KIS\'s own groups, most stocks first; ETFs apart; no code: Unclassified');
+  assert.deepEqual(f.tradable,{'990001':10,'990002':0});assert.deepEqual(f.notOnList,['990009'],'a Korean stock of the context not on the list (U.S. ones are not counted)');
+  assert.deepEqual(f.orderCheck,{'990006':[7,new Date(c.now).toISOString()]},'a short\'s own exact read, apart, with its own time');
+  f=LL.lendingFacts(L,{symbols:[],now:c.now+3*86400000});assert.equal(f.note,'the last complete read was 3 days ago');assert.equal(LL.lendingFacts(L,{symbols:[],now:c.now+86400000+60000}).note,'the last complete read was 1 day ago');
+  const wire=o=>Buffer.byteLength(JSON.stringify(JSON.stringify(o)));assert.ok(wire(LL.lendingFacts(L,{symbols:['990001'],now:c.now}))<1500,'compact');
+});
+
+test('stage L3: shaping keeps the header and tradable and drops the KIS-industry rows first; the key is registered; both review fingerprints and the review\'s screen tool are unchanged; the scout\'s version names the new text',()=>{
+  const RC=require('../electron/review-context.cjs');const src=fs.readFileSync(path.join(__dirname,'../electron/review-context.cjs'),'utf8');
+  assert.ok(src.includes("lending:'object',"),'registered');assert.ok(src.includes("const REFERENCE_ORDER=['sectorLeads','lending',"),'referenced early');
+  const m=src.match(/\['lending',l=>[^\n]*\],/);assert.ok(m,'compressed early');const fn=eval(m[0].slice(m[0].indexOf(',')+1,-2));
+  const full={basis:'b',listReadAt:'t',complete:true,stocks:2,withShares:1,byKisIndustry:[['G',2,1]],tradable:{'990001':3},notOnList:['990002'],orderCheck:{'990003':[1,'t']}};
+  assert.deepEqual(fn(full),{basis:'b',listReadAt:'t',complete:true,stocks:2,withShares:1,tradable:{'990001':3}});
+  const RI=require('../electron/review-instructions.cjs');assert.equal(RI.fingerprint(),'1004c642ceabd60d');assert.equal(RI.fingerprint('proposed'),'4125be8df9bf2e10');assert.equal(RI.INSTRUCTIONS_VERSION,'review 2026-11-25.5');
+  const scout=require('../electron/scout.cjs');assert.ok(scout.SCREEN_TOOL.description.includes('In a scout run lendable(S) is KIS\'s tradable shares'));assert.ok(!scout.REVIEW_SCREEN_TOOL.description.includes('lendable'),'the review\'s screen tool untouched');
+  assert.equal(RI.SCOUT_INSTRUCTIONS_VERSION,'scout 2026-12-01b');assert.ok(RC);
+});
+
+test('stage L3: lendable(S) in a scout screen script: the shares, unknown when not on the list or none stored (said once), never a failure; not available in a review\'s run',async()=>{
+  const FS=require('../electron/formula-script.cjs');const ctx={lendable:{'990001':12}};
+  let r=FS.run('a = lendable("990001")\nprint(a)\nb = lendable("990002")\nprint(b)',ctx);assert.equal(r.stopped,undefined,JSON.stringify(r.stopped));assert.match(r.lines[0],/12/);assert.match(r.lines[1],/^\?/,'no list stored: unknown, printed as the scripts print one');
+  r=FS.run('b = lendable("990002")\nprint(b)',{lendable:{'990001':12},lendableStored:true});assert.match(r.lines[0],/^0/,'a stored list without the stock: 0');
+  r=FS.run('a = lendable("990001")\nprint(a)',{lendable:{},lendableNote:'lendable: no lending list stored'});assert.equal(r.stopped,undefined);assert.match(r.lines[0],/no lending list stored/);
+  r=FS.run('a = lendable("990001")\nprint(a)',{});assert.ok(r.stopped&&r.stopped.code==='UNKNOWN_FUNCTION','a review\'s run has no lendable()');
+  // The worker gives it to the scout's runs only: main sets env.lendable without a review's allowed list.
+  const main=fs.readFileSync(path.join(__dirname,'../electron/main.cjs'),'utf8');assert.ok(main.includes("...(review?{allowed:review.allowed}:{lendable:true,...(automation.shortsEnabled?.()===true?{}:{lendableOff:true})})"),'every scout run gets it; never a review\'s');
+  const {DatabaseSync:D}=require('node:sqlite');const db=new D(':memory:');new LendList(db);const LL=require('../electron/lend-list.cjs');assert.deepEqual(LL.screenLendable(db),{map:{},stored:false,note:'lendable: no lending list stored'});assert.deepEqual(LL.screenLendable(db,Date.now(),{shortsOff:true}),{map:{},stored:false,note:'lendable: short selling is off'});
+});
+
+test('the narrow review of L3: a referenced lending section keeps its time, note, counts and tradable; partial rows only are said; an array is not compressed into an object',async()=>{
+  const src=fs.readFileSync(path.join(__dirname,'../electron/review-context.cjs'),'utf8');assert.ok(src.includes("lending:l=>({listReadAt:l.listReadAt??null,"),'the reference keeps them');
+  const LL=require('../electron/lend-list.cjs');const {L,c}=setup();await L.readWhole({page:kis([{rows:[row('990001',4)],more:true,fk:'F',nk:'N'},{rows:[],more:true}],{failAt:1}).page,...fast});
+  const f=LL.lendingFacts(L,{symbols:['990001'],now:c.now});assert.equal(f.complete,false);assert.match(f.note,/^no complete read yet; the stored rows were read up to /);assert.deepEqual(f.tradable,{'990001':4});
+  const m=src.match(/\['lending',l=>[^\n]*\],/);const fn=eval(m[0].slice(m[0].indexOf(',')+1,-2));assert.deepEqual(fn(['x']),['x']);assert.equal(fn(null),null);
+});
+
+test('L3 planner\'s point: 0 and notOnList only once KIS\'s whole list is known (a complete read); with partial rows only, a stock not among them is unknown and simply absent; a later partial read keeps them valid',async()=>{
+  const LL=require('../electron/lend-list.cjs'),FS=require('../electron/formula-script.cjs');
+  // Partial rows only.
+  let {L,c}=setup();await L.readWhole({page:kis([{rows:[row('990001',4)],more:true,fk:'F',nk:'N'},{rows:[],more:true}],{failAt:1}).page,...fast});
+  let f=LL.lendingFacts(L,{symbols:['990001','990002'],now:c.now});assert.deepEqual(f.tradable,{'990001':4});assert.equal(f.notOnList,undefined,'not said without a complete read');assert.match(f.note,/^no complete read yet/);
+  let sl=LL.screenLendable(L.db,c.now);assert.deepEqual([sl.stored,sl.note],[false,'lendable: the lending list was read only in part']);
+  let r=FS.run('b = lendable("990002")\nprint(b)',{lendable:sl.map,lendableStored:sl.stored,lendableNote:sl.note});assert.match(r.lines[0],/^\?.*read only in part/,'unknown, said once');
+  // A complete read, then a later partial one: still the whole list with some newer figures.
+  ({L,c}=setup());await L.readWhole({page:kis([{rows:[row('990001',4),row('990003',1)],more:false}]).page,...fast});c.now+=11*60000;
+  await L.readWhole({page:kis([{rows:[row('990001',9)],more:true,fk:'F',nk:'N'},{rows:[],more:true}],{failAt:1}).page,...fast});
+  f=LL.lendingFacts(L,{symbols:['990001','990002'],now:c.now});assert.deepEqual(f.tradable,{'990001':9});assert.deepEqual(f.notOnList,['990002']);
+  sl=LL.screenLendable(L.db,c.now);assert.equal(sl.stored,true);r=FS.run('b = lendable("990002")\nprint(b)',{lendable:sl.map,lendableStored:sl.stored});assert.match(r.lines[0],/^0/);
 });

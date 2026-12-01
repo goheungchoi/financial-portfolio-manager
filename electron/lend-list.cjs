@@ -87,4 +87,32 @@ class LendList{
       return {started:true,id,complete,pages,rows:got.size,repeats,skipped,reason,error,keyNames};
     }finally{this.running=false;}}
 }
-module.exports={LendList,PAGE_CAP,TIME_CAP_MS,PAGE_GAP_MS,RETRY_MS,TRIES_PER_DAY,REFRESHES_PER_DAY,kstDay};
+// Stage L3: the facts for the trading review and the scout (context key `lending`, Korea only, with short selling on).
+// Compact (planner's ruling): one shared listReadAt; tradable only for stocks in that context and on the list; notOnList
+// for stocks in it that KIS's list does not have; orderCheck apart (a short's own exact read, with its own time);
+// byKisIndustry: [KIS's own index-industry name, stocks listed, with shares] by size (most stocks first), from the KIS
+// master the app downloads (not the app's 11 sectors), ETFs and ETNs as "ETF/ETN", the rest "Unclassified". The age of
+// the list is said, never hidden. industryOf(symbol): the KIS name, "ETF/ETN" or null.
+const LENDING_BASIS='KIS\'s lending list (CTSC2702R). tradable: KIS\'s tradable shares when the list was read (listReadAt), not a promise; a short is checked again with KIS before it is sent. byKisIndustry: [KIS index-industry group, stocks listed, with shares], KIS\'s own groups, not the app\'s sectors. orderCheck: a short\'s own exact read, [shares, time].';
+function lendingFacts(L,{symbols=[],industryOf=()=>null,now=Date.now()}={}){
+  const all=L.rows(),list=all.filter(r=>r.from!=='order check'),lastComplete=L.db.prepare("SELECT payload FROM lend_list_reads ORDER BY id DESC").all().map(r=>JSON.parse(r.payload)).find(r=>r.complete)??null;
+  const iso=t=>Number.isFinite(t)?new Date(t).toISOString():null;const base={basis:LENDING_BASIS,listReadAt:iso(lastComplete?.startedAt),complete:Boolean(lastComplete)};
+  if(!list.length&&!lastComplete)return {...base,note:'no lending list stored yet'};const ageH=lastComplete?(now-lastComplete.startedAt)/3600000:null;
+  const newest=list.reduce((m,r)=>Number.isFinite(r.readAt)&&r.readAt>m?r.readAt:m,0);
+  const out={...base,...(!lastComplete?{note:`no complete read yet; the stored rows were read up to ${iso(newest)}`}:ageH>24?{note:`the last complete read was ${Math.floor(ageH/24)} day${Math.floor(ageH/24)===1?'':'s'} ago`}:{}),stocks:list.length,withShares:list.filter(r=>r.tradable>0).length};
+  const groups=new Map();for(const r of list){let g=null;try{g=industryOf(r.symbol);}catch{g=null;}const k=typeof g==='string'&&g.trim()?g.trim().slice(0,30):'Unclassified';const e=groups.get(k)??[k,0,0];e[1]++;if(r.tradable>0)e[2]++;groups.set(k,e);}
+  out.byKisIndustry=[...groups.values()].sort((a,b)=>b[1]-a[1]||(a[0]<b[0]?-1:1));
+  const bySym=new Map(all.map(r=>[r.symbol,r]));const want=[...new Set(symbols.filter(s=>/^[0-9A-Z]{6}$/.test(String(s))))];
+  const tradable={},orderCheck={},notOnList=[];// A stock not on the list is said only when a complete read exists (the app knows KIS's whole list then; a later partial
+  // read only gives some newer figures to that list, so notOnList stays valid). With partial rows only, it is just absent.
+  for(const s of want){const r=bySym.get(s);if(!r){if(lastComplete)notOnList.push(s);continue;}if(r.from==='order check')orderCheck[s]=[r.tradable,iso(r.readAt)];else tradable[s]=r.tradable;}
+  out.tradable=tradable;if(notOnList.length)out.notOnList=notOnList;if(Object.keys(orderCheck).length)out.orderCheck=orderCheck;return out;}
+// For the scout's screen scripts (screen-worker.cjs, a read-only connection): shares by symbol from the stored list, and
+// once the reason when there is none (no list stored, or the last complete read is more than a day old).
+function screenLendable(db,now=Date.now(),{shortsOff=false}={}){if(shortsOff)return {map:{},stored:false,note:'lendable: short selling is off'};let rows=[],last=null;try{rows=db.prepare('SELECT payload FROM lend_list').all().map(r=>JSON.parse(r.payload)).filter(r=>r.from!=='order check');last=db.prepare('SELECT payload FROM lend_list_reads ORDER BY id DESC').all().map(r=>JSON.parse(r.payload)).find(r=>r.complete)??null;}catch{rows=[];}
+  if(!rows.length)return {map:{},stored:false,note:'lendable: no lending list stored'};const map={};for(const r of rows)if(Number.isSafeInteger(r.tradable))map[r.symbol]=r.tradable;
+  // 0 for a stock not on the list only when a complete read exists (KIS's whole list is known; a later partial read only
+  // updates some figures of it); with partial rows only, a stock not among them is unknown, said once.
+  if(!last)return {map,stored:false,note:'lendable: the lending list was read only in part'};
+  const old=now-last.startedAt>24*3600000;return {map,stored:true,note:old?'lendable: the lending list is more than a day old':null};}
+module.exports={LendList,lendingFacts,screenLendable,LENDING_BASIS,PAGE_CAP,TIME_CAP_MS,PAGE_GAP_MS,RETRY_MS,TRIES_PER_DAY,REFRESHES_PER_DAY,kstDay};
