@@ -22,9 +22,11 @@ const PAGE_CAP=100,TIME_CAP_MS=5*60000,PAGE_GAP_MS=2000,RETRY_MS=10*60000,TRIES_
 // read) when a short may be needed, during the Korean regular session after the quiet time (09:10 to 15:30 KST), at most
 // REFRESHES_PER_DAY a day, never within 10 minutes of the last read's start (daily or refresh, whatever its outcome).
 const REFRESHES_PER_DAY=12,REFRESH_FROM=QUIET_TO,REFRESH_TO=15*60+30;
-// Stage L4: whether "Read now" may read outside 09:10 to 15:30 KST (still 10 minutes apart, within the day's refreshes and
-// never in the quiet time). The user's question (asked by the planner); false until they answer.
-const READ_NOW_ANY_TIME=false;
+// Stage L4: whether "Read now" may read outside 09:10 to 15:30 KST and on days the Korean market is closed (the user: "Yes,
+// any time", 2026-12-01). The button only: the automatic refresh keeps 09:10 to 15:30 on a trading day, the daily read its
+// own schedule. Every other gate holds: short selling on, connected, no read running, never 08:55 to 09:10, 10 minutes after
+// the last read of any kind, the day's 12 refreshes (counted by the Seoul date), none after a request-limit refusal that day.
+const READ_NOW_ANY_TIME=true;
 const kstDay=t=>new Date(t+9*3600000).toISOString().slice(0,10),kstMinute=t=>{const d=new Date(t+9*3600000);return d.getUTCHours()*60+d.getUTCMinutes();};
 const str=v=>typeof v==='string'?v:v==null?'':String(v);
 const sane=q=>q==null||Number.isSafeInteger(q)&&q>=0&&q<=1e12;// review of L1: odd quantities are skipped, never stored

@@ -17,7 +17,7 @@ export function LendingSection(){
   // While a read runs, look again every 3 seconds (a whole read takes a few seconds).
   useEffect(()=>{if(!view?.running)return;const t=setTimeout(()=>void load(),3000);return()=>clearTimeout(t);},[view]);
   if(!window.portfolio?.getLending||!view)return null;
-  const readNow=async()=>{setNote('');try{const r=await window.portfolio!.lendingReadNow!();setView(r.view);setNote(r.started?'Reading the list…':`Not read: ${r.why}.`);}catch{setNote('Could not reach the engine.');}};
+  const readNow=async()=>{setNote('');try{const r=await window.portfolio!.lendingReadNow!();setView(r.view);setNote(r.started?'':`Not read: ${r.why}.`);if(r.started&&!r.view.running)void load();}catch{setNote('Could not reach the engine.');}};
   return <details className="inline-help lending-section" aria-label="Stocks KIS lends"><summary>{lendingSummary(view)}</summary>
     {view.groups.length>0&&<><p className="muted small-line">By KIS industry · KIS's own groups, not the app's sectors.</p>
       <ul className="compact-rows" aria-label="Lending list by KIS industry">{view.groups.map(g=><li key={g.name}><details><summary>{g.name} · {g.withShares} with shares of {g.stocks}</summary>
@@ -28,5 +28,5 @@ export function LendingSection(){
     <div className="card-actions"><button disabled={view.running||Boolean(view.readNow.why)} title={view.readNow.why?`Not now: ${view.readNow.why}`:'Read KIS\'s lending list now'} onClick={()=>void readNow()}>{view.running?'Reading…':'Read now'}</button>
       {view.readNow.why&&!view.running&&<small className="muted" aria-label="Why Read now is not available">Not now: {view.readNow.why}.</small>}</div>
     {note&&<p className="muted small-line" role="status">{note}</p>}
-    <Note summary="When the list is read">Read from KIS once each trading day from 08:40, and again when a review considers a short or you choose Short sell (at most every 10 minutes, 12 times a day). Tradable shares are KIS's figure when read, not a promise: every short is checked with KIS again just before it is sent. Groups are KIS's own industries from its stock list.</Note>
+    <Note summary="When the list is read">Read from KIS once each trading day from 08:40, and again when a review considers a short or you choose Short sell during 09:10 to 15:30. Read now works at any time, also on days the market is closed (the list is KIS's as it stands then), except 08:55 to 09:10. Reads are at least 10 minutes apart, 12 a day. Tradable shares are KIS's figure when read, not a promise: every short is checked with KIS again just before it is sent. Groups are KIS's own industries from its stock list.</Note>
   </details>;}

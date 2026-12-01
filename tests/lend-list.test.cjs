@@ -271,16 +271,19 @@ test('L3 planner\'s point: 0 and notOnList only once KIS\'s whole list is known 
   sl=LL.screenLendable(L.db,c.now);assert.equal(sl.stored,true);r=FS.run('b = lendable("990002")\nprint(b)',{lendable:sl.map,lendableStored:sl.stored});assert.match(r.lines[0],/^0/);
 });
 
-test('stage L4: why Read now does not start, in plain words; Read now outside the session is one constant (off until the user answers)',async()=>{
-  const LL=require('../electron/lend-list.cjs');assert.equal(LL.READ_NOW_ANY_TIME,false);
+test('stage L4: why Read now does not start, in plain words; Read now at any time (the user: "Yes, any time")',async()=>{
+  const LL=require('../electron/lend-list.cjs');assert.equal(LL.READ_NOW_ANY_TIME,true);
   const at=hm=>Date.parse(`2099-03-02T${hm}:00+09:00`);const on={shortsOn:true,connected:true,tradingDay:true};const {L,c}=setup(at('10:00'));
   assert.equal(L.refreshWhy({...on,shortsOn:false,now:at('10:00')}),'short selling is off');assert.equal(L.refreshWhy({...on,connected:false,now:at('10:00')}),'not connected');
   assert.equal(L.refreshWhy({...on,now:at('09:00')}),'the market is opening (08:55 to 09:10)');assert.equal(L.refreshWhy({...on,now:at('19:00')}),'outside 09:10 to 15:30 on a trading day');
   assert.equal(L.refreshWhy({...on,now:at('19:00'),anyTime:true}),null,'with the constant on: allowed in the evening');assert.equal(L.refreshWhy({...on,tradingDay:false,now:at('12:00')}),'outside 09:10 to 15:30 on a trading day');
+  assert.equal(L.refreshWhy({...on,tradingDay:false,now:at('12:00'),anyTime:true}),null,'Read now on a closed day');assert.equal(L.refreshWhy({...on,now:at('09:00'),anyTime:true}),'the market is opening (08:55 to 09:10)','never in the quiet time');
+  assert.equal(L.refreshWhy({...on,shortsOn:false,now:at('19:00'),anyTime:true}),'short selling is off');assert.equal(L.refreshWhy({...on,connected:false,now:at('19:00'),anyTime:true}),'not connected');
   assert.equal(L.refreshWhy({...on,now:at('10:00')}),null);c.now=at('10:00');await L.readWhole({page:kis([{rows:[row('990001',1)],more:false}]).page,kind:'refresh',...fast});
   assert.equal(L.refreshWhy({...on,now:at('10:05')}),'read less than 10 minutes ago');assert.equal(L.refreshWhy({...on,now:at('10:05'),anyTime:true}),'read less than 10 minutes ago','still 10 minutes apart');
   for(let i=1;i<12;i++){c.now=at('10:00')+i*600000;await L.readWhole({page:kis([{rows:[row('990001',1)],more:false}]).page,kind:'refresh',...fast});}
-  assert.equal(L.refreshWhy({...on,now:at('12:10')}),'the day\'s limit is reached');
+  assert.equal(L.refreshWhy({...on,now:at('12:10')}),'the day\'s limit is reached');assert.equal(L.refreshWhy({...on,now:at('21:00'),anyTime:true}),'the day\'s limit is reached','Read now shares the day\'s 12');
+  assert.equal(L.refreshWhy({...on,now:at('10:00')+86400000,anyTime:true}),null,'the next Seoul date starts a new count');
   const r=setup(at('10:00'));await r.L.readWhole({page:async()=>{throw new Error('RATE_LIMITED');},kind:'refresh',...fast});assert.equal(r.L.refreshWhy({...on,now:at('11:00')}),'KIS\'s request limit was reached today');
 });
 
@@ -302,7 +305,10 @@ test('stage L4: the screen view: states, KIS industry groups with their stocks (
 test('stage L4: Read now goes through the same limits and says why; the section is mounted under Korea → Short selling only; nothing on Home or the phone',()=>{
   const main=fs.readFileSync(path.join(__dirname,'../electron/main.cjs'),'utf8');
   assert.ok(main.includes("ipcMain.handle('lending:read-now',event=>{authorize(event);const g=lendGates(),L=require('./lend-list.cjs');const why=lendList.refreshWhy({...g,anyTime:L.READ_NOW_ANY_TIME});"));
-  assert.ok(main.includes("if(why)return {started:false,why,view:lendView()};startLendRead('refresh',g.stillOk);"));assert.ok(main.includes("ipcMain.handle('lending:get',event=>{authorize(event);return lendView();});"));
+  assert.ok(main.includes("if(why)return {started:false,why,view:lendView()};startLendRead('refresh',L.READ_NOW_ANY_TIME?g.stillOkAnyDay:g.stillOk);"));
+  // Read now at any time keeps every stop except the trading-day one; the automatic refresh and the daily read keep g.stillOk.
+  assert.ok(main.includes("stillOkAnyDay:()=>automation.shortsEnabled?.()!==true?'short selling turned off':kisState.status!=='connected'||kisState.snapshot?.environment!=='live'?'KIS disconnected':null,"));
+  assert.ok(main.includes("startLendRead('daily',g.stillOk)"));assert.ok(main.includes("if(!lendList.refreshDue({...g,needed:true}))return false;startLendRead('refresh',g.stillOk);"));assert.ok(main.includes("ipcMain.handle('lending:get',event=>{authorize(event);return lendView();});"));
   const sl=fs.readFileSync(path.join(__dirname,'../src/ShortLeverage.tsx'),'utf8');assert.ok(sl.includes("{market==='KR'&&x.key==='short'&&<LendingSection/>}"));
   for(const f of ['Dashboard.tsx','PhoneSettings.tsx'])if(fs.existsSync(path.join(__dirname,'../src',f)))assert.ok(!fs.readFileSync(path.join(__dirname,'../src',f),'utf8').includes('LendingSection'),f);
   assert.ok(!/lend/i.test(fs.readFileSync(path.join(__dirname,'../electron/phone-commands.cjs'),'utf8').replace(/lendable/g,'')),'nothing on the phone');

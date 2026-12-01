@@ -9,7 +9,7 @@ app.setPath('userData',process.env.PORTFOLIO_SMOKE_DATA);
 const output=process.env.PORTFOLIO_REPORT_DIR??path.resolve('artifacts/lending-desktop');fs.mkdirSync(output,{recursive:true});
 const now=Date.now();
 const setup=(async()=>{const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(path.join(process.env.PORTFOLIO_SMOKE_DATA,'portfolio.sqlite'));
-  const {SecurityMaster}=require('../electron/security-master.cjs');new SecurityMaster(db,async()=>({ok:false}));const {LendList}=require('../electron/lend-list.cjs');const L=new LendList(db,{clock:()=>now-60000});
+  const {SecurityMaster}=require('../electron/security-master.cjs');new SecurityMaster(db,async()=>({ok:false}));const {LendList}=require('../electron/lend-list.cjs');const L=new LendList(db,{clock:()=>now-11*60000});// 11 minutes ago: Read now is not held by the 10 minutes
   const cols=db.prepare('PRAGMA table_info(securities)').all().map(c=>c.name);
   const sec=(s,n,type,code)=>db.prepare(`INSERT OR REPLACE INTO securities(symbol,name,englishName,market,type,isin,industry${cols.includes('sector')?',sector':''}) VALUES(?,?,?,?,?,?,?${cols.includes('sector')?',?':''})`).run(...[s,n,'',type==='etf'?'KOSPI':'KOSPI',type,'',null,...(cols.includes('sector')?[code]:[])]);
   db.prepare('INSERT OR REPLACE INTO index_codes(code,div,name,updatedAt) VALUES(?,?,?,?)').run('9901','0','Fixture Chemicals',now);db.prepare('INSERT OR REPLACE INTO index_codes(code,div,name,updatedAt) VALUES(?,?,?,?)').run('9902','0','Fixture Electronics',now);
@@ -50,9 +50,14 @@ app.once('browser-window-created',(_event,win)=>{win.webContents.setBackgroundTh
   const rows=await run(`Array.from(${box}.querySelectorAll('[aria-label="Stocks KIS lends in Fixture Chemicals"] tbody tr')).map(r=>r.innerText.replace(/\\s+/g,' ').trim())`);
   assert.equal(rows.length,2);assert.match(rows[0],/990041.*1,200/);assert.match(rows[1],/990042.*0/);
   const oc=await run(`Array.from(${box}.querySelectorAll('[aria-label="From a short\\'s own check"] tbody tr')).map(r=>r.innerText.replace(/\\s+/g,' ').trim())`);assert.equal(oc.length,1);assert.match(oc[0],/990046.*40.*\d\d-\d\d \d\d:\d\d/);
-  const disabled=await run(`Array.from(${box}.querySelectorAll('button')).find(b=>b.textContent==='Read now').disabled`);const why=await run(`${box}.querySelector('[aria-label="Why Read now is not available"]')?.textContent??''`);
-  const kstMin=(()=>{const d=new Date(Date.now()+9*3600000);return d.getUTCHours()*60+d.getUTCMinutes();})();
-  if(kstMin<9*60+10||kstMin>=15*60+30){assert.equal(disabled,true);assert.match(why,/^Not now: (outside 09:10 to 15:30 on a trading day|the market is opening \(08:55 to 09:10\))\.$/,why);}
+  // Read now at any time (the user: "Yes, any time"): run outside Korean hours, the button is enabled; a read (the stand-in
+  // KIS refuses the page, so it ends partial) then holds it for 10 minutes, said on screen.
+  const button=`Array.from(${box}.querySelectorAll('button')).find(b=>b.textContent==='Read now'||b.textContent==='Reading…')`;const whyOf=`${box}.querySelector('[aria-label="Why Read now is not available"]')?.textContent??''`;
+  const kstMin=(()=>{const d=new Date(Date.now()+9*3600000);return d.getUTCHours()*60+d.getUTCMinutes();})();let why='';
+  assert.ok(kstMin<8*60+55||kstMin>=15*60+30,'this case runs outside Korean hours');
+  assert.equal(await run(`${button}.disabled`),false,'Read now enabled outside 09:10 to 15:30');assert.equal(await run(whyOf),'');
+  await run(`${button}.click();true`);await until(`(${whyOf})==='Not now: read less than 10 minutes ago.'`,'the 10-minute reason after a read');
+  assert.equal(await run(`${button}.disabled`),true);why=await run(whyOf);assert.equal(await run(`Boolean(${box}.querySelector('[role="status"]'))`),false,'no status line left after the read');
   for(const theme of ['dark','light']){if(await run('document.documentElement.dataset.theme')!==theme){await run(`document.querySelector('[aria-label="Dark mode"]').click()`);await until(`document.documentElement.dataset.theme===${JSON.stringify(theme)}`,'the theme switch');}
     await run(`${box}.scrollIntoView({block:'start'})`);await capture(`lending-${theme}`);}
   console.log('Lending desktop passed: '+summary+' | '+groups.join(' / ')+' | '+why);clearTimeout(timer);app.exit(0);

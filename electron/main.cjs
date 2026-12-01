@@ -693,6 +693,8 @@ app.whenReady().then(async () => {
   const lendGates=()=>{const now=Date.now(),L=require('./lend-list.cjs'),B=require('./business-days.cjs');const closed=new Set([...(automation.closedDays??[]),...(automation.officialClosedDays?.()??[])]);
     const tradingDay=B.isBusinessDay('KR',L.kstDay(now),{krOpen:d=>closed.has(d)?false:null});
     return {now,tradingDay,shortsOn:automation.shortsEnabled?.()===true,connected:kisState.status==='connected'&&Boolean(kisState.snapshot?.accountKey)&&kisState.snapshot?.environment==='live',
+      // Read now at any time (READ_NOW_ANY_TIME): the same stops without the trading-day one; on a closed day it reads KIS's list as it stands.
+      stillOkAnyDay:()=>automation.shortsEnabled?.()!==true?'short selling turned off':kisState.status!=='connected'||kisState.snapshot?.environment!=='live'?'KIS disconnected':null,
       stillOk:()=>automation.shortsEnabled?.()!==true?'short selling turned off':kisState.status!=='connected'||kisState.snapshot?.environment!=='live'?'KIS disconnected':!B.isBusinessDay('KR',L.kstDay(Date.now()),{krOpen:d=>closed.has(d)?false:null})?'not a trading day':null};};
   const startLendRead=(kind,stillOk)=>{
     // The account the read started with: another one connected mid-read ends it partial (its keys are not the new one's).
@@ -716,7 +718,7 @@ app.whenReady().then(async () => {
     return {...view,running:lendList.running,readNow:{why:lendList.refreshWhy({...g,anyTime:L.READ_NOW_ANY_TIME})}};};
   ipcMain.handle('lending:get',event=>{authorize(event);return lendView();});
   ipcMain.handle('lending:read-now',event=>{authorize(event);const g=lendGates(),L=require('./lend-list.cjs');const why=lendList.refreshWhy({...g,anyTime:L.READ_NOW_ANY_TIME});
-    if(why)return {started:false,why,view:lendView()};startLendRead('refresh',g.stillOk);return {started:true,view:lendView()};});
+    if(why)return {started:false,why,view:lendView()};startLendRead('refresh',L.READ_NOW_ANY_TIME?g.stillOkAnyDay:g.stillOk);return {started:true,view:lendView()};});
   const readTime=x=>{const v=typeof x==='number'?x:Date.parse(x);return Number.isFinite(v)?v:null;};
   detectFlows=()=>{try{const s=kisState.snapshot;if(!s?.accountKey)return;latchStart(s.accountKey);const us=usSnapshot?.accountKey===s.accountKey+':US'?usSnapshot:null;try{brokerBalances.record(s.accountKey,'KR',kisState.heldReading??s);if(us)brokerBalances.record(s.accountKey,'US',usHeldReading??us);}catch{}
     if(us&&us!==lastInFlightReading){lastInFlightReading=us;try{const r=inFlight.observe(s.accountKey,{us,orders:usLive?.orders()??[],fx:automation.fx?.()?.usdKRW??null,netting:us.settlementProvisional?null:(()=>{try{const t=inFlightOf(s.accountKey);return fundingTransfers.peekNet(s.accountKey,{us,orders:usLive?.orders()??[],fx:automation.fx?.()?.usdKRW??null,openOrderIds:new Set((t?.open??[]).filter(p=>p.side==='Buy').map(p=>String(p.id))),openBuysUSD:t?.buysUSD??0,reportedOpenIds:require('./valuation.cjs').reportedOpenIds(t)});}catch{return null;}})(),krwGroups:(()=>{try{return fundingTransfers.current(s.accountKey).krwRouteGroups;}catch{return null;}})()});for(const n of r.notes)automation.log(require('node:crypto').randomUUID(),'System','U.S. settlement tracking',n);}catch(e){readingFailed('U.S. settlement tracking',e);}
