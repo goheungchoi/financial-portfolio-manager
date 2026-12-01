@@ -557,6 +557,25 @@ targets failing a check are left out and logged ("Scout targets left out"). Ever
 than tab and newline removed (`cut`; found 2026-12-01: a stored target's risks ended in a NUL from the model's answer),
 and the phone's /scout and /decision replies do the same (`phone-commands` `str`, `sentences`).
 
+**The plan by time, stage (a)** (item 8; the user, 2026-12-01: "no let the scout agent decide them. The app takes its
+output and process it."; `scout 2026-12-01`): the scout states per target `horizonDays` (how many days from now it plans
+to hold it, 1–3650, or null) and `horizonGroup` (the name of one of its groups, or null), and per plan `horizonGroups`
+(its own groups by holding period, at most 6, names of 1–24 characters unique case aside, each with `plannedPct`, the
+share of the whole account's total equity it intends for it, 0–100 or null; cash stays `cashTargetPct`). The app defines
+no groups and holds no mix. In the schema every field is required and may be null or empty (OpenAI's strict form); the
+bounds are checked in `validatePlan`, which never fails a run on these fields: a missing, wrong-typed, out-of-range or
+unlisted value becomes null ("not stated") with a note (`kind: 'horizon'`), and shares that add past 100 with cash are
+kept as written and marked `sharesOver100`, never rescaled. An older plan without the fields reads "not stated". A carried
+target keeps its horizonDays (stated when it was set) and keeps its group only if the plan in force lists a group of that
+exact name. The instruction text says what each field is and each text field's length (summary about 900 characters,
+focus 400, a target's name 60, thesis 400, risks 300, a brief answer 400, retrospective 500, a substitution's why 200,
+exposure 160, reason 240); nothing about which periods, names or mix to choose. When the app cuts a text field it notes
+it (`kind: 'cut'`, "summary cut from N to M characters"). The run's log shows "Scout text cut" and "Scout horizon fields
+not stated" lines apart from "Scout targets left out"; nothing goes to the review or the phone. The phone's /scout shows a
+target's period ("· 60 days · Core") and, for one stock, "Holding period: 60 days · Core." Only the scout's version
+changed; the review's instruction version and both fingerprints are unchanged, so no Claude dry run is asked (its check
+reads the review's fingerprints). The scout's enforced Claude form counts 37 (28 before) against the guard of 54.
+
 **The empty-plan rule** (`planProblem`, `scout.cjs:48-53`; `acceptPlan`, `:108-113`): an answer with no summary, no
 focus, or no target for a focused market where the account holds stocks is refused, logged ("Scout answer refused"),
 and asked for once more with the same history. A second refusal fails the run with `SCOUT_EMPTY_PLAN`; the previous

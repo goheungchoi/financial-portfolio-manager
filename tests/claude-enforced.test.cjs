@@ -114,8 +114,8 @@ test('E10: a scoutBrief of request none reads as no brief',()=>{
   assert.deepEqual(d.scoutBrief,{request:'none',feedback:[]});const v=C.validateDecision(d,['005930'],{requirePlan:true,quotes:CTX.quotes,context:CTX});assert.equal(v.scoutBrief,undefined,'no brief');
 });
 
-test('the scout: enforced with its own schema (count 28), the same fallback; narrative, compacting and reflection unchanged',async()=>{
-  const scout=require('../electron/scout.cjs');const plan={summary:'Hold cash.',cashTargetPct:50,focus:'f',targets:[],briefAnswers:[],retrospective:'',substitutions:[]};
+test('the scout: enforced with its own schema (count 37 since item 8 stage (a), 28 before), the same fallback; narrative, compacting and reflection unchanged',async()=>{
+  const scout=require('../electron/scout.cjs');assert.equal(A.grammarCount(A.toAnthropicSchema(scout.SCHEMA)),37,'the pinned count: the horizon fields add 9');const plan={summary:'Hold cash.',cashTargetPct:50,focus:'f',targets:[],briefAnswers:[],retrospective:'',substitutions:[]};
   const t=transport(reply([text(JSON.stringify(plan))]));const r=await new A.AnthropicClient(KEY,t).scout({brief:'x'},OPTS);assert.deepEqual(r.plan.targets,[]);
   assert.deepEqual(t.sent[0].output_config,{effort:'medium',format:{type:'json_schema',schema:A.toAnthropicSchema(scout.SCHEMA)}});assert.equal(t.sent[0].system.length,1);
   const f=transport(GRAMMAR,reply([text(JSON.stringify(plan))]));const fr=await new A.AnthropicClient(KEY,f).scout({brief:'x'},OPTS);assert.equal(fr.formFallback,true);assert.equal(f.sent[1].output_config.format,undefined);assert.equal(f.sent[1].system[1].text,A.shapeText(scout.SCHEMA));

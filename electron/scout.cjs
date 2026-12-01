@@ -3,13 +3,17 @@ const {randomUUID}=require('node:crypto');
 const ROLES=['hold','add','candidate','trim','exit'];
 const SCHEMA={type:'object',properties:{
   summary:{type:'string'},cashTargetPct:{type:['number','null']},focus:{type:'string'},
-  targets:{type:'array',items:{type:'object',properties:{symbol:{type:'string'},name:{type:'string'},role:{type:'string',enum:ROLES},targetWeightPct:{type:['number','null']},thesis:{type:'string'},risks:{type:'string'}},required:['symbol','name','role','targetWeightPct','thesis','risks'],additionalProperties:false}},
+  targets:{type:'array',items:{type:'object',properties:{symbol:{type:'string'},name:{type:'string'},role:{type:'string',enum:ROLES},targetWeightPct:{type:['number','null']},thesis:{type:'string'},risks:{type:'string'},horizonDays:{type:['integer','null']},horizonGroup:{type:['string','null']}},required:['symbol','name','role','targetWeightPct','thesis','risks','horizonDays','horizonGroup'],additionalProperties:false}},
+  // Item 8 stage (a): the scout's own groups by holding period and the share of the whole account it plans for each. The
+  // bounds (1-3650 days, 6 groups, 24-character names, 0-100) are checked in validatePlan, not in the schema (OpenAI's
+  // strict form).
+  horizonGroups:{type:'array',items:{type:'object',properties:{name:{type:'string'},plannedPct:{type:['number','null']}},required:['name','plannedPct'],additionalProperties:false}},
   briefAnswers:{type:'array',items:{type:'object',properties:{briefId:{type:'string'},answer:{type:'string'}},required:['briefId','answer'],additionalProperties:false}},
   retrospective:{type:'string'},
   // Stocks set aside because one share is too large for the allocation or the buying power, and the affordable
   // instruments checked in their place (chosen, rejected or not researched), with the exposure each keeps.
   substitutions:{type:'array',items:{type:'object',properties:{forSymbol:{type:'string'},why:{type:'string'},alternatives:{type:'array',items:{type:'object',properties:{symbol:{type:'string'},exposure:{type:'string'},verdict:{type:'string',enum:['chosen','rejected','not-researched']},reason:{type:'string'}},required:['symbol','exposure','verdict','reason'],additionalProperties:false}}},required:['forSymbol','why','alternatives'],additionalProperties:false}}
-},required:['summary','cashTargetPct','focus','targets','briefAnswers','retrospective','substitutions'],additionalProperties:false};
+},required:['summary','cashTargetPct','focus','targets','horizonGroups','briefAnswers','retrospective','substitutions'],additionalProperties:false};
 const RESEARCH_SECTIONS=['overview','about','analysts','estimates','financials','dividends','events','release','flows','risk','valuation','peers','fund','holdings','factors','fairvalue'];
 const MARKET_TOOL={type:'function',name:'get_market_overview',description:'Read the Korean market today: KOSPI and KOSDAQ level, advancers versus decliners, limit moves, KOSPI sector index moves, and the stocks foreigners and institutions are buying most (preliminary intraday tallies). Read-only; no parameters.',strict:true,parameters:{type:'object',properties:{},required:[],additionalProperties:false}};
 const RESEARCH_TOOL={type:'function',name:'get_company_research',description:'Read research on one stock: a Korean 6-digit code, or a U.S. symbol such as NASD:AAPL (U.S. stocks have overview, risk, and with SEC access financials, dividends, events and release). sections picks what to read; an empty list returns overview, analysts, estimates and dividends for stocks, and overview, fund, holdings and risk for Korean ETFs and ETNs. fund (ETFs and ETNs only): issuer, underlying index, leverage factor (negative = inverse), NAV and premium or discount, tracking error, net assets, distribution cycle, and for leveraged or inverse products the estimated annual volatility drag. holdings (ETFs only): constituents with weights, top-5 and top-10 concentration and sector mix; funds holding foreign assets or futures may list none. overview: price, PER/PBR, market cap, 52-week range, foreign ownership. analysts: ratings and target prices by brokerage (180 days), recent target raises or cuts, and how the median target and EPS estimate changed over 1 and 3 months once the app has tracked them. estimates: consensus revenue, profit, EPS, PER and ROE for the next two years. financials: revenue, operating and net profit, margins, ROE, ROA, debt and liquidity ratios, growth and EV/EBITDA for recent years (the latest period may be year to date). dividends: per-share dividends by record date, trailing yield, frequency, and the annual report table (payout ratio, yield). events: upcoming record dates, shareholder meetings, estimated next earnings date, the figures of the latest preliminary-earnings filing (Korean stocks, read from the filing; undisclosed figures are null and listed as not disclosed) and recent material filings (earnings, buybacks, capital raises, contracts, lawsuits). about: what the company does, the opening of the business section of its latest annual report (10-K Item 1 or DART 사업의 개요), with the source. release: the latest earnings release as the company filed it, read from the document (U.S.: the 8-K exhibit 99.1 with its results and guidance sentences, source, filing date and text; Korean stocks: the DART preliminary-earnings figures); use it to verify figures and guidance before relying on a headline. flows: net buying by foreigners, institutions and individuals over 5 and 20 days, short-selling share of volume, margin loans outstanding and program trading. risk: volatility, beta and correlation to the market, 1- and 3-month returns versus the market and sector, drawdown, distance from moving averages, average daily traded value, and daily technicals (RSI, MACD, ATR, ADX, CCI, stochastic RSI, ultimate oscillator). factors: value, momentum, quality, growth and low-volatility percentiles against the largest same-sector stocks. fairvalue: a fair value range from analyst targets and peer and own-history multiples, with an uncertainty level. valuation: year-end PER and PBR over up to six years, where current multiples sit against that range, and 1-, 3- and 5-year returns. peers: the largest stocks in the same sector with market cap, PER and PBR, and the premium or discount to their median. Read-only. Ask only for sections you need.',strict:true,parameters:{type:'object',properties:{symbol:{type:'string'},sections:{type:'array',items:{type:'string',enum:RESEARCH_SECTIONS}}},required:['symbol','sections'],additionalProperties:false}};
@@ -27,22 +31,37 @@ const CONTROL=/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
 const cut=(text,limit)=>{const t=String(text??'').replace(CONTROL,'').trim();if(t.length<=limit)return t;const room=t.slice(0,limit-1);const end=Math.max(room.lastIndexOf('. '),room.lastIndexOf('다. '));return (end>limit/2?room.slice(0,end+1):room).trimEnd()+'…';};
 const pct=v=>v==null?null:Number.isFinite(v)&&v>=0&&v<=100?Math.round(v*10)/10:undefined;
 // skipped (2026-11-18, artifacts/reviews/2026-11-18-empty-scout-plan): an array that receives each target left out and why,
-// so the run can say so; the plan itself is unchanged.
+// so the run can say so; the plan itself is unchanged. Item 8 stage (a) adds notes with a kind: 'cut' when the app shortens
+// a text field ("summary cut from N to M characters"), 'horizon' when a horizon field is missing or unusable (it becomes
+// null, "not stated"); neither ever fails the run (the planner's ruling: the new form must not fail a scout run).
 function validatePlan(value,skipped=null){
   if(!value||typeof value!=='object'||typeof value.summary!=='string'||typeof value.focus!=='string'||!Array.isArray(value.targets))throw new Error('INVALID_AI_RESPONSE');
   const cash=pct(value.cashTargetPct);if(cash===undefined)throw new Error('INVALID_AI_RESPONSE');
   const seen=new Set();const targets=[];const skip=(t,reason)=>{if(skipped)skipped.push({symbol:typeof t?.symbol==='string'?t.symbol.slice(0,24):null,reason});};
+  const note=(kind,reason,symbol=null)=>{if(skipped)skipped.push({symbol,reason,kind});};
+  const text=(v,limit,label,symbol=null)=>{const raw=String(v??'').replace(CONTROL,'').trim(),out=cut(raw,limit);if(raw.length>limit)note('cut',`${label} cut from ${raw.length} to ${out.length} characters`,symbol);return out;};
+  // The scout's own groups (at most 6, names of 1-24 characters, unique case aside, plannedPct 0-100 or null). Kept as the
+  // scout wrote them; shares adding past 100 with cash are marked, never rescaled.
+  let groups=null;if(value.horizonGroups===undefined)note('horizon','horizonGroups not stated');else if(!Array.isArray(value.horizonGroups))note('horizon','horizonGroups not a list');
+  else {groups=[];const names=new Set();for(const g of value.horizonGroups){if(groups.length>=6){note('horizon','over 6 horizon groups');break;}
+    const name=typeof g?.name==='string'?g.name.replace(CONTROL,'').trim():'';if(!name||name.length>24){note('horizon','a horizon group without a usable name');continue;}
+    if(names.has(name.toLowerCase())){note('horizon',`horizon group "${name}" listed twice`);continue;}const p=g.plannedPct==null?null:pct(g.plannedPct);
+    if(p===undefined)note('horizon',`horizon group "${name}" plannedPct not a percent`);names.add(name.toLowerCase());groups.push({name,plannedPct:p===undefined?null:p});}}
+  const groupNames=new Set((groups??[]).map(g=>g.name));
   if(skipped&&value.targets.length>12)for(const t of value.targets.slice(12))skip(t,'over 12 targets');
   for(const t of value.targets.slice(0,12)){
     if(!t||!validSymbol(t.symbol)){skip(t,'not a symbol');continue;}if(!ROLES.includes(t.role)){skip(t,'unknown role');continue;}if(seen.has(t.symbol)){skip(t,'listed twice');continue;}
     const weight=pct(t.targetWeightPct);if(weight===undefined){skip(t,'weight not a percent');continue;}seen.add(t.symbol);
-    targets.push({symbol:t.symbol,name:cut(t.name,60),role:t.role,targetWeightPct:weight,thesis:cut(t.thesis,400),risks:cut(t.risks,300)});
+    let days=null;if(t.horizonDays===undefined)note('horizon','horizonDays not stated',t.symbol);else if(t.horizonDays!==null){if(Number.isInteger(t.horizonDays)&&t.horizonDays>=1&&t.horizonDays<=3650)days=t.horizonDays;else note('horizon','horizonDays out of range',t.symbol);}
+    let group=null;if(t.horizonGroup===undefined)note('horizon','horizonGroup not stated',t.symbol);else if(t.horizonGroup!==null){const g=typeof t.horizonGroup==='string'?t.horizonGroup.replace(CONTROL,'').trim():'';if(groupNames.has(g))group=g;else note('horizon','group not in horizonGroups',t.symbol);}
+    targets.push({symbol:t.symbol,name:text(t.name,60,`${t.symbol} name`,t.symbol),role:t.role,targetWeightPct:weight,thesis:text(t.thesis,400,`${t.symbol} thesis`,t.symbol),risks:text(t.risks,300,`${t.symbol} risks`,t.symbol),horizonDays:days,horizonGroup:group});
   }
-  const briefAnswers=(Array.isArray(value.briefAnswers)?value.briefAnswers:[]).filter(a=>a&&typeof a.briefId==='string'&&typeof a.answer==='string'&&a.answer.trim()).slice(0,8).map(a=>({briefId:a.briefId.trim().slice(0,20),answer:cut(a.answer,400)}));
+  const briefAnswers=(Array.isArray(value.briefAnswers)?value.briefAnswers:[]).filter(a=>a&&typeof a.briefId==='string'&&typeof a.answer==='string'&&a.answer.trim()).slice(0,8).map(a=>({briefId:a.briefId.trim().slice(0,20),answer:text(a.answer,400,`brief ${a.briefId.trim().slice(0,20)} answer`)}));
   const unique=(rows,key)=>{const seen=new Set();return rows.filter(r=>{const k=key(r);if(seen.has(k))return false;seen.add(k);return true;});};
-  const substitutions=unique((Array.isArray(value.substitutions)?value.substitutions:[]).filter(s=>s&&typeof s.forSymbol==='string'&&s.forSymbol.trim()&&Array.isArray(s.alternatives)),s=>s.forSymbol.trim()).slice(0,4).map(s=>({forSymbol:s.forSymbol.trim().slice(0,24),why:cut(s.why,200),
-    alternatives:unique(s.alternatives.filter(a=>a&&typeof a.symbol==='string'&&a.symbol.trim()&&['chosen','rejected','not-researched'].includes(a.verdict)),a=>a.symbol.trim()).slice(0,3).map(a=>({symbol:a.symbol.trim().slice(0,24),exposure:cut(a.exposure,160),verdict:a.verdict,reason:cut(a.reason,240)}))}));
-  return {summary:cut(value.summary,900),cashTargetPct:cash,focus:cut(value.focus,400),targets,briefAnswers,retrospective:cut(typeof value.retrospective==='string'?value.retrospective:'',500),...(substitutions.length?{substitutions}:{})};
+  const substitutions=unique((Array.isArray(value.substitutions)?value.substitutions:[]).filter(s=>s&&typeof s.forSymbol==='string'&&s.forSymbol.trim()&&Array.isArray(s.alternatives)),s=>s.forSymbol.trim()).slice(0,4).map(s=>({forSymbol:s.forSymbol.trim().slice(0,24),why:text(s.why,200,`${s.forSymbol.trim().slice(0,24)} substitution why`),
+    alternatives:unique(s.alternatives.filter(a=>a&&typeof a.symbol==='string'&&a.symbol.trim()&&['chosen','rejected','not-researched'].includes(a.verdict)),a=>a.symbol.trim()).slice(0,3).map(a=>({symbol:a.symbol.trim().slice(0,24),exposure:text(a.exposure,160,`${a.symbol.trim().slice(0,24)} exposure`),verdict:a.verdict,reason:text(a.reason,240,`${a.symbol.trim().slice(0,24)} reason`)}))}));
+  const over=groups&&groups.length&&(cash??0)+groups.reduce((n,g)=>n+(g.plannedPct??0),0)>100.5;
+  return {summary:text(value.summary,900,'summary'),cashTargetPct:cash,focus:text(value.focus,400,'focus'),targets,...(groups?{horizonGroups:groups}:{}),...(over?{sharesOver100:true}:{}),briefAnswers,retrospective:text(typeof value.retrospective==='string'?value.retrospective:'',500,'retrospective'),...(substitutions.length?{substitutions}:{})};
 }
 // Why a well-formed plan says nothing, or null (2026-11-18 empty plan: an answer with an empty summary and focus and
 // no Korean target replaced the plan on a Korean run). focus: the run's focused markets; heldMarkets: markets where the
@@ -55,7 +74,7 @@ function planProblem(plan,{focus=[],heldMarkets=[]}={}){
   return reasons.length?reasons.join('; '):null;
 }
 // The skipped targets as one short line: "2 targets left out: 1 unknown role, 1 weight not a percent (005930, XYZ)".
-function skippedLine(skipped){if(!skipped?.length)return null;const counts=new Map();for(const s of skipped)counts.set(s.reason,(counts.get(s.reason)??0)+1);
+function skippedLine(all){const skipped=(all??[]).filter(s=>!s?.kind);if(!skipped.length)return null;const counts=new Map();for(const s of skipped)counts.set(s.reason,(counts.get(s.reason)??0)+1);
   const symbols=skipped.map(s=>s.symbol).filter(Boolean).slice(0,6);
   return `${skipped.length} target${skipped.length===1?'':'s'} left out: ${[...counts].map(([r,n])=>`${n} ${r}`).join(', ')}${symbols.length?` (${symbols.join(', ')})`:''}`;}
 // The market narrative's times in Seoul on weekdays: [hour, minute]. The scout's scheduled runs follow the session
@@ -118,6 +137,10 @@ const SCOUT_REQUEST_BYTES=180000;
 const RETRY_NOTE=reason=>`Your answer had no plan (${reason}). Write the full plan now from the research above; tools are off.`;
 async function acceptPlan(result,{check,log,retry}){
   const line=skippedLine(result.skippedTargets);if(line)log('System','Scout targets left out',line);
+  // Item 8 stage (a): the app's cuts and the horizon fields not stated, each on its own line in the run's log (nothing goes to
+  // the review or the phone).
+  for(const [kind,title] of [['cut','Scout text cut'],['horizon','Scout horizon fields not stated']]){const notes=(result.skippedTargets??[]).filter(s=>s?.kind===kind);
+    if(notes.length)log('System',title,notes.slice(0,20).map(s=>kind==='horizon'&&s.symbol?s.symbol+' '+s.reason:s.reason).join('; ')+(notes.length>20?`; and ${notes.length-20} more`:''));}
   const reason=check?check(result.plan):null;if(!reason)return result;
   log('System','Scout answer refused',`${reason}. Answer: ${JSON.stringify(result.answer??result.plan).slice(0,4096)}`);
   if(!retry)throw Object.assign(new Error('SCOUT_EMPTY_PLAN'),{detail:reason});
@@ -288,7 +311,12 @@ function focusTools(discovery,focus,{reads=NEXT_SESSION_READS,guard=()=>{},reass
 // (held: symbols), in a market the run covered itself, with no target in the answer keeps the previous plan's target,
 // marked notRestated with carriedFrom, within the same 72 hours. Only held stocks: an omitted candidate is dropped as
 // before. The scout drops a holding from the plan by giving it the role exit (then it is in the answer, not carried).
-function carryForward(plan,previous,deferred,now=Date.now(),{reassessed=[],held=[]}={}){
+// Item 8 stage (a): a carried target keeps its horizonGroup only if the plan in force lists a group of that exact name, else
+// it reads "not stated" (null); its horizonDays travels with it, stated when it was set (carriedFrom).
+function carryForward(plan,previous,deferred,now=Date.now(),opts={}){const out=carryHeld(plan,previous,deferred,now,opts);
+  const names=new Set((out.horizonGroups??[]).map(g=>g.name));
+  return out.targets.some(t=>t.carriedFrom&&t.horizonGroup&&!names.has(t.horizonGroup))?{...out,targets:out.targets.map(t=>t.carriedFrom&&t.horizonGroup&&!names.has(t.horizonGroup)?{...t,horizonGroup:null}:t)}:out;}
+function carryHeld(plan,previous,deferred,now=Date.now(),{reassessed=[],held=[]}={}){
   const out=carryDeferred(plan,previous,deferred,now,{reassessed});if(!previous||!held.length)return out;
   const have=new Set(out.targets.map(t=>t.symbol)),prevAt=new Date(previous.timestamp).toISOString();
   const kept=(previous.plan?.targets??[]).filter(t=>held.includes(t.symbol)&&!deferred.includes(marketOf(t.symbol))&&!have.has(t.symbol))
@@ -330,4 +358,4 @@ function staleCarried(targets,{reviews=[],price=()=>null,movePct=6}={}){
     if(then>0&&last>0){const m=(last/then-1)*100;if(Math.abs(m)>=movePct)reasons.push(`The price moved ${m>0?'+':''}${m.toFixed(1)}% since the target was written (${then} at ${day(t.priceWhenSetAt)}).`);}
     return reasons.length?[{symbol:t.symbol,role:t.role,setAt:t.carriedFrom,reasons}]:[];});
 }
-module.exports={carriedFacts,sessionsStarted,staleCarried,researchFocus,carryForward,marketOf,focusTools,NEXT_SESSION_LABEL,SCOUT_REQUEST_BYTES,MARKET_TOOL,RESEARCH_SECTIONS,BRIEF_SCHEMA,REQUEST_LIMITS,SCHEMA,RESEARCH_TOOL,INSTRUCTIONS,SCHEDULES,ROLES,validatePlan,planProblem,skippedLine,RETRY_NOTE,dueSlot,ScoutStore,reviewContext,runScout,SCREEN_TOOL,REVIEW_SCREEN_TOOL,REVIEW_HELP,screenTool,screenFacts,SCREENS_KEPT,screenArgs,keptScript,screenStandIn,shrinkCalls,SCREEN_REQUEST_BYTES};
+module.exports={acceptPlan,carriedFacts,sessionsStarted,staleCarried,researchFocus,carryForward,marketOf,focusTools,NEXT_SESSION_LABEL,SCOUT_REQUEST_BYTES,MARKET_TOOL,RESEARCH_SECTIONS,BRIEF_SCHEMA,REQUEST_LIMITS,SCHEMA,RESEARCH_TOOL,INSTRUCTIONS,SCHEDULES,ROLES,validatePlan,planProblem,skippedLine,RETRY_NOTE,dueSlot,ScoutStore,reviewContext,runScout,SCREEN_TOOL,REVIEW_SCREEN_TOOL,REVIEW_HELP,screenTool,screenFacts,SCREENS_KEPT,screenArgs,keptScript,screenStandIn,shrinkCalls,SCREEN_REQUEST_BYTES};

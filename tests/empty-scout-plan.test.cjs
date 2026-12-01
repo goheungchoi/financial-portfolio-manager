@@ -20,7 +20,8 @@ test('validatePlan reports each target it leaves out, and the plan is unchanged'
   const skipped=[];const v={...full,targets:[{symbol:'BAD SYMBOL!',name:'x',role:'hold',targetWeightPct:1,thesis:'',risks:''},{symbol:'000660',name:'x',role:'buy-now',targetWeightPct:1,thesis:'',risks:''},
     {symbol:'005930',name:'x',role:'hold',targetWeightPct:150,thesis:'',risks:''},{symbol:'005930',name:'x',role:'hold',targetWeightPct:5,thesis:'',risks:''},{symbol:'005930',name:'x',role:'hold',targetWeightPct:5,thesis:'',risks:''}]};
   const p=S.validatePlan(v,skipped);assert.deepEqual(p,S.validatePlan(v),'the same plan with or without the report');assert.deepEqual(p.targets.map(t=>t.symbol),['005930']);
-  assert.deepEqual(skipped.map(s=>s.reason),['not a symbol','unknown role','weight not a percent','listed twice']);
+  // Item 8 stage (a): the same list also carries notes with a kind (horizon fields not stated, cuts); the targets left out have none.
+  assert.deepEqual(skipped.filter(s=>!s.kind).map(s=>s.reason),['not a symbol','unknown role','weight not a percent','listed twice']);
   assert.equal(S.skippedLine(skipped),'4 targets left out: 1 not a symbol, 1 unknown role, 1 weight not a percent, 1 listed twice (BAD SYMBOL!, 000660, 005930, 005930)');assert.equal(S.skippedLine([]),null);});
 // A run of the shape of 08:40: one research round, then the final answer.
 function fakeRun(answers){const calls=[];const logs=[];let i=0;

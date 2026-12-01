@@ -77,5 +77,5 @@ test('staleCarried: a passed verdict flags a carried target whatever its role; t
 test('carried targets add nothing to the review\'s text (its fingerprints are the risk-off step\'s, review 2026-11-25); the scout\'s text says what a run can do with carried targets',()=>{
   assert.equal(RI.fingerprint(),'1004c642ceabd60d');assert.equal(RI.fingerprint(undefined,{orders:true}),'ed412ea0edf116a2');
   for(const core of [RI.SCOUT_CORE,RI.PROPOSED_SCOUT_CORE])assert.match(core,/A carried target can be restated in this plan when its facts show the condition it rests on has passed; it then replaces that target only\. No new target can be added for those markets\./);
-  assert.equal(RI.SCOUT_INSTRUCTIONS_VERSION,'scout 2026-11-25b');
+  assert.equal(RI.SCOUT_INSTRUCTIONS_VERSION,'scout 2026-12-01');
 });

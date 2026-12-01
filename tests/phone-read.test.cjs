@@ -43,7 +43,7 @@ test('/scouts and /scout n [stock]: the runs, one run with its targets, one targ
   w.a.scoutStore.save(scope,plan('Korea',[{symbol:'990011',name:'Fixture Chips',role:'core',targetWeightPct:10,thesis:'Orders recover. Margins widen.',risks:'Memory prices fall.'},{symbol:'NASD:FXTR',name:'Fixture US',role:'tactical',targetWeightPct:null,thesis:'A setup.',risks:'Gap risk.'}]));
   const list=C.scoutsText(w.a).split('\n');assert.equal(list[0],'The last scout runs, newest first (/scout n for one in full):');assert.match(list[1],/^1\. \d\d-\d\d \d\d:\d\d KST · Korea · 2 targets$/);
   const run=C.scoutText(w.a,1);assert.match(run,/· Korea · 2 targets\nCash target: 20%\.\nBreadth improved\. Semiconductors led\.\ncore · 990011 Fixture Chips\ntactical · NASD:FXTR Fixture US\n\/scout n stock for one target in full\.$/);
-  const one=C.scoutText(w.a,1,'nasd:fxtr');assert.match(one,/^tactical · NASD:FXTR Fixture US\nFrom the run of .+\.\nA setup\.\nRisks: Gap risk\.$/,'exact code, case aside');
+  const one=C.scoutText(w.a,1,'nasd:fxtr');assert.match(one,/^tactical · NASD:FXTR Fixture US\nFrom the run of .+\.\nHolding period: not stated\.\nA setup\.\nRisks: Gap risk\.$/,'exact code, case aside');
   assert.equal(C.scoutText(w.a,1,'990099'),'That run has no target with that stock code. /scout n lists its targets.');
   assert.equal(C.scoutText(w.a,31),'Choose a number from 1 to 30: 1 is the latest.');assert.equal(C.scoutsText(app().a),'No scout runs yet.');
 });
@@ -55,7 +55,7 @@ test('review of item 2: a long summary leaves room for the targets; a long thesi
   const run=C.scoutText(w.a,1);const lines=run.split('\n');assert.ok(run.length<=1900,String(run.length));
   assert.ok(lines[2].length<=605&&/fixture text\. …$/.test(lines[2]),'the summary: about 600 characters, whole sentences, then …');
   assert.equal(lines[3],'core · 990000 Fixture','the targets follow the summary');assert.match(run,/\nand \d+ more; see the PC\.\n\/scout n stock for one target in full\.$/);
-  const one=C.scoutText(w.a,1,'990001');assert.ok(one.length<=1900);const thesis=one.split('\n')[2];assert.ok(thesis.length<=1005&&/ …$/.test(thesis),'the thesis: about 1,000 characters');
+  const one=C.scoutText(w.a,1,'990001');assert.ok(one.length<=1900);const thesis=one.split('\n')[3];assert.ok(thesis.length<=1005&&/ …$/.test(thesis),'the thesis: about 1,000 characters');
   assert.match(one,/\nRisks: Sentence 0 of the fixture text\./,'the risks keep room');assert.match(one,/\n…continued on the PC\.$/);
   // Not text: not printed. An action not the app's own: "?".
   w.review(1,{trigger:{x:1},model:['m'],decision:{action:{kind:'Buy'},symbol:{},quantity:'3',explanation:{a:1},withheld:{kind:{},reason:{}}},orderOutcome:{status:{}},executionNote:{}});

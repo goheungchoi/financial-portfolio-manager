@@ -28,7 +28,7 @@ test('step 1: today\'s texts, whatever parts apply',()=>{
   {const core252=require('./fixtures/risk-off-text.cjs').beforeThree(RI.REVIEW_CORE);assert.equal(core252.length,31057);assert.equal(sha(core252),'60cebc4a8956dc41');}
   const core2025=require('./fixtures/risk-off-text.cjs').beforeFour(RI.REVIEW_CORE);assert.equal(core2025.length,31482);assert.equal(sha(core2025),'6411a5c8791b0cd4');
   assert.equal(core2025.split(RISK_REVIEW[0]).length,2);const reviewBefore=core2025.replace(RISK_REVIEW[0],RISK_REVIEW[1]);assert.equal(reviewBefore.length,31563);assert.equal(sha(reviewBefore),'fe872efd61e04606');
-  assert.equal(RI.SCOUT_CORE.split(RISK_SCOUT[0]).length,2);const scoutBefore=RI.SCOUT_CORE.replace(RISK_SCOUT[0],RISK_SCOUT[1]);assert.equal(scoutBefore.length,9754);assert.equal(sha(scoutBefore),'edef24348a4575f5');
+  const scout8=require('./fixtures/scout-item8.cjs').beforeItem8(RI.SCOUT_CORE);assert.equal(scout8.length,9726,'the core before item 8 stage (a)');assert.equal(scout8.split(RISK_SCOUT[0]).length,2);const scoutBefore=scout8.replace(RISK_SCOUT[0],RISK_SCOUT[1]);assert.equal(scoutBefore.length,9754);assert.equal(sha(scoutBefore),'edef24348a4575f5');
   assert.doesNotMatch(RI.REVIEW_CORE,/risk_off|smaller positions and require stronger evidence/);assert.doesNotMatch(RI.SCOUT_CORE,/risk_off|more cash/);
   {const {PIECES}=require('./fixtures/leveraged-text-a.cjs');const S4=require('./fixtures/s4-text.cjs');assert.ok(S4.coreHasNewSentence());let core=reviewBefore.replace(S4.NEW_SENTENCE,S4.OLD_SENTENCE);for(const [before,after] of PIECES){assert.equal(core.split(after).length,2);core=core.split(after).join(before);}
     assert.equal(core.length,31003);assert.equal(sha(core),'137131132eea8ab3');}
@@ -41,7 +41,8 @@ test('step 1: today\'s texts, whatever parts apply',()=>{
   let beforeCarried;{const NEW=' the app carries forward the targets of the previous plan for those markets, dated and with their facts (priceWhenSet, priceNow, movePct, sessionsSince), until a run that focuses on them. A carried target can be restated in this plan when its facts show the condition it rests on has passed; it then replaces that target only. No new target can be added for those markets.';
     assert.equal(scoutBefore.split(NEW).length,2);const back=scoutBefore.replace(NEW,' the app carries forward the targets of the previous plan for those markets, dated, until a run that focuses on them.');
     assert.equal(back.length,9499);assert.equal(sha(back),'7d1654b0af466ec4');beforeCarried=back;}
-  assert.equal(RI.SCOUT_CORE.length,9726);assert.equal(sha(RI.SCOUT_CORE),'033461c41d96ab11');
+  // Item 8 stage (a) (scout 2026-12-01): today's text; with its edits undone it is exactly the text before (9,726, 033461…).
+  assert.equal(RI.SCOUT_CORE.length,10613);assert.equal(sha(RI.SCOUT_CORE),'539a123ef255be46');assert.equal(sha(scout8),'033461c41d96ab11');
   {const {SCOUT_PIECE:[before,after]}=require('./fixtures/leveraged-text-a.cjs');assert.equal(RI.SCOUT_CORE.split(after).length,2);
     assert.equal(sha(beforeCarried.replace(' Single-stock ones only when products.leveragedOrInverseEtps.singleStockAllowed is true.','').replace(after,before)),'ed636750c54c3942');}
   for(const s of subsets(ids))assert.equal(RI.reviewText(s),RI.REVIEW_CORE);
