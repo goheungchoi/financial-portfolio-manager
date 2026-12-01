@@ -316,3 +316,4 @@ tests/funding-evidence-kr.test.cjs
 tests/funding-overnight-hold.test.cjs
 tests/funding-unnetted.test.cjs
 tests/funding-words.test.cjs
+tests/lend-list.test.cjs

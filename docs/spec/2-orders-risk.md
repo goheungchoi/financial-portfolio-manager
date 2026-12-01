@@ -872,6 +872,32 @@ determined here.
   - borrowable: KIS's per-stock lending list (CTSC2702R, EXCG_DVSN_CD 02 KOSPI, 03 KOSDAQ), read just before the
     order and used for at most a minute, for this stock and this market only; lending open (psbl_yn Y) and the
     tradable quantity (trad_psbl_qty2) at least the order's, a positive whole number;
+    the stored whole list (item 7c, below) is never read here;
+  - **KIS's whole lending list** (item 7c, stage L1; the user, 2026-12-01: "Reads the whole list once a day and update
+    per stock when needed."; lend-list.cjs, main.cjs): with short selling on and KIS connected, on a Korean trading
+    day (the KIS calendar's closed days), on the live account only, from 08:40 KST but never starting between 08:55 and 09:10
+    (the opening rush), the app reads CTSC2702R with no stock given
+    (EXCG_DVSN_CD 00, THCO_STLN_PSBL_YN Y, INQR_DVSN_1 1), one page at a time, each page its own request in the KIS line
+    (behind orders and stops; an order's check-to-placement is never split by a page), pages at least 2 seconds apart;
+    a page refused for KIS's request limit ends the day's tries (the limit's cooldown holds every request, stops
+    included); another account connected mid-read ends it partial;
+    following KIS's continuation keys (whichever ctx_area_fk*/ctx_area_nk* the body carries, sent back as
+    CTX_AREA_FK200/CTX_AREA_NK100, tr_cont N; their names logged once per read, never their values). It ends partial
+    when KIS says more with no keys, when the keys do not change, when a page fails, past 100 pages or 5 minutes; a read
+    the app's close cut short is marked partial ("interrupted") at the next start. At most 3 tries a day, 10 minutes
+    apart; none once a read is complete; a failed store is recorded partial ("store failed"); rows that do not parse are
+    said in the Console; before each page the quiet time, short selling, the live connection and the trading day are
+    checked again (a read that reaches them ends partial); a page has its own 5-second timeout and no retry, so a stop
+    waits at most about that behind one, and an ended sign-in at a page is not renewed inside it (the page fails, the read
+    ends partial, and the next ordinary request renews the sign-in, as today); a read with no rows is partial ("empty") and never replaces the list; keys that
+    repeat any earlier pair end it, and so do two empty pages in a row; a quantity that is not a whole number from 0 to
+    10^12 skips its row; a complete read says its count beside the count stored before. Limit: a page refused for KIS's
+    request limit puts KIS's cooldown on every request, stops included, for 60 s or more; the read then ends for the
+    day, and at one request every 2 s or slower the list is an unlikely trigger; no lending call at all with short selling off. Rows are parsed by
+    `parseBorrowable`; a repeated symbol: the last wins, counted; a row that does not parse is counted and skipped. A
+    complete read replaces the stored list in one transaction; a partial one updates only its own rows. bass_dt and
+    output2 are stored as returned and shown to no one (their meaning is not known). The list is read and stored only:
+    nothing in the order, stop, sizing or credit paths reads it, and it never sends, blocks or sizes an order.
   - the cap: all shorts together (open obligations, waiting short orders, this one) at most 20% of the account value,
     the low bound when it is a range; no value, no short; an open short or waiting order whose amount cannot be read
     refuses; no per-stock cap. The waiting short orders are one list (`exposure.shortWaiting`), used by the check and by

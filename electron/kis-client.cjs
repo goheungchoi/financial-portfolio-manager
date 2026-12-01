@@ -110,7 +110,9 @@ class KisReadOnlyClient {
   // used: the Authorization header the refused request carried. A token renewed since by another request is kept.
   renewToken(used){if(this.#token&&used&&used!=='Bearer '+this.#token&&Date.now()<this.#expires)return Promise.resolve();this.#expires=0;return this.authenticate();}
   async request(path,options) {
-    const first=this.queued(path,options);if(path==='/oauth2/tokenP'||options?.renewed)return first;
+    // noRetry (the lending list's pages, review of L1): an ended sign-in is not renewed and resent inside the request; the page
+    // fails and the next ordinary request renews it, so the line is never held for the one-token-a-minute wait.
+    const first=this.queued(path,options);if(path==='/oauth2/tokenP'||options?.renewed||options?.noRetry)return first;
     return first.catch(async error=>{if(!KisReadOnlyClient.tokenGone(error))throw error;const used=options?.headers?.authorization;
       const get=String(options?.method??'GET').toUpperCase()==='GET';
       if(!get||SEND.getStore()){SEND.exit(()=>this.renewToken(used)).catch(()=>{});throw tokenExpired(error.brokerCode);}
@@ -127,13 +129,13 @@ class KisReadOnlyClient {
         // notSent: refused here, before the request left the app (M-1a); an order request refused so is not at KIS.
         if(Date.now()<(this.rateLimitedUntil??0)){const error=new KisError('RATE_LIMITED');error.retryAt=this.rateLimitedUntil;error.notSent=true;throw error;}
         this.lastHttpAt=Date.now();if(path==='/oauth2/tokenP')noteTokenAt(this.transport,this.#credentials.appKey,this.lastHttpAt);// the minute counts from when a token request leaves, per app key
-        try{return await this.performRequest(path,options);}catch(error){if(error.code==='RATE_LIMITED'){this.throttleCount=(Date.now()-(this.lastThrottleAt??0)>600000?0:this.throttleCount??0)+1;this.lastThrottleAt=Date.now();this.rateLimitedUntil=Date.now()+Math.min(300000,60000*2**(this.throttleCount-1));error.retryAt=this.rateLimitedUntil;}if(options.method!=='GET'||attempt===1||KisReadOnlyClient.tokenGone(error)||!['NETWORK_UNAVAILABLE','REQUEST_TIMEOUT','SERVER_ERROR'].includes(error.code))throw error;await this.wait(1200);}
+        try{return await this.performRequest(path,options);}catch(error){if(error.code==='RATE_LIMITED'){this.throttleCount=(Date.now()-(this.lastThrottleAt??0)>600000?0:this.throttleCount??0)+1;this.lastThrottleAt=Date.now();this.rateLimitedUntil=Date.now()+Math.min(300000,60000*2**(this.throttleCount-1));error.retryAt=this.rateLimitedUntil;}if(options.method!=='GET'||options.noRetry||attempt===1||KisReadOnlyClient.tokenGone(error)||!['NETWORK_UNAVAILABLE','REQUEST_TIMEOUT','SERVER_ERROR'].includes(error.code))throw error;await this.wait(1200);}
       }
     });this.httpQueue=task.catch(()=>{});return task;
   }
   async performRequest(path,options) {
     try {
-      const response=await this.transport(ORIGINS[this.#credentials.environment]+path,{...options,redirect:'error',signal:AbortSignal.timeout(15000)});
+      const response=await this.transport(ORIGINS[this.#credentials.environment]+path,{...options,redirect:'error',signal:AbortSignal.timeout(Number.isFinite(options?.timeoutMs)&&options.timeoutMs>0?options.timeoutMs:15000)});
       const text=await response.text();
       if(text.length>2000000) throw new KisError('INVALID_RESPONSE');
       let body;try{body=JSON.parse(text);}catch{if(response.ok)throw new KisError('INVALID_RESPONSE');}
@@ -387,6 +389,19 @@ class KisReadOnlyClient {
   async getLendable(symbol,market){const R=require('./short-rules.cjs');const code=R.lendExchange(market);if(!/^[0-9A-Z]{6}$/.test(String(symbol??'')))throw new KisError('INVALID_ORDER');
     const body=await this.quotation('lendable-by-company','CTSC2702R',{EXCG_DVSN_CD:code,PDNO:symbol,THCO_STLN_PSBL_YN:'Y',INQR_DVSN_1:'1',CTX_AREA_FK200:'',CTX_AREA_NK100:''});
     const row=(Array.isArray(body.output1)?body.output1:[]).find(r=>r?.pdno===symbol);return row?R.parseBorrowable(row,Date.now(),code):{symbol,exchange:code,open:false,tradable:0,limit:null,used:null,at:Date.now()};}
+  // Item 7c, stage L1: one page of KIS's whole lending list (CTSC2702R, no stock given), read-only. The caller sends each
+  // page as its own queued request (lend-list.cjs), never all pages in one operation. continuation: '' for the first page,
+  // 'N' after; fk, nk: the keys the previous page's body carried, sent back under the request's own field names.
+  // Returns the page's raw rows and output2 as KIS gave them, whether KIS says more follows (tr_cont M or F), and the
+  // continuation keys of this page's body (their names apart, for the log; values only to continue).
+  // Its own short bound (review of L1): a 5-second timeout and no retry, so a stop waits at most about that behind a page.
+  async lendListPage({fk='',nk='',continuation='',timeoutMs=5000}={}){
+    await this.authenticate();await this.wait(550);
+    const params=new URLSearchParams({EXCG_DVSN_CD:'00',PDNO:'',THCO_STLN_PSBL_YN:'Y',INQR_DVSN_1:'1',CTX_AREA_FK200:typeof fk==='string'?fk:'',CTX_AREA_NK100:typeof nk==='string'?nk:''});
+    const result=await this.request('/uapi/domestic-stock/v1/quotations/lendable-by-company?'+params,{method:'GET',headers:{'content-type':'application/json',authorization:'Bearer '+this.#token,appkey:this.#credentials.appKey,appsecret:this.#credentials.appSecret,tr_id:'CTSC2702R',custtype:'P',tr_cont:continuation==='N'?'N':''},timeoutMs,noRetry:true});
+    const body=result.body;if(body.rt_cd!=='0')throw rejected(body);if(!Array.isArray(body.output1))throw new KisError('INVALID_RESPONSE');
+    const keyOf=re=>{const k=Object.keys(body).find(x=>re.test(x));return k?{name:k,value:typeof body[k]==='string'?body[k]:''}:null;};const f=keyOf(/^ctx_area_fk/i),n=keyOf(/^ctx_area_nk/i);
+    return {rows:body.output1,output2:body.output2??null,more:['M','F'].includes(result.continuation),keyNames:[f?.name,n?.name].filter(Boolean),fk:f?.value??null,nk:n?.value??null};}
   // Credit order (order-credit): margin buy/repay and short sale/cover. Live accounts only; KIS does not support it on mock.
   async placeCreditOrder(command) {
     // Only a credit path whose fields are confirmed is ever sent (electron/credit-paths.cjs, audit 2026-11-04 Stage 3).

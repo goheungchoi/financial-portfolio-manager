@@ -266,6 +266,8 @@ here; parts 2 and 3 describe them.
 | `funding_releases` | funding-ledger.cjs:34, 37 | id PK, orderId, account, cents, route, reconciliationId, at, reason, citationId (added) | one release of committed funding | FundingLedger | kept |
 | `funding_transfers` | funding-transfers.cjs:79 | account, key, payload JSON; PK(account, key) | the KRW part of U.S. buys booked as a transfer; state per key | FundingTransfers | per key; deleted by key (funding-transfers.cjs:92, 280) |
 | `broker_balances` | broker-raw.cjs:19 | id PK auto, account, market, at, payload JSON | KIS's own balance figures at a reading, kept when they change | BrokerBalances (`detectFlows`, main.cjs:500) | by age and row cap (broker-raw.cjs:30-31) |
+| `lend_list` | lend-list.cjs | symbol PK, payload JSON (symbol, name, tradable, limit, used, open, baseDate as KIS gave bass_dt, readAt) | KIS's whole lending list, item 7c L1; read and stored only, never read by the order path | LendList (main.cjs, daily) | replaced whole by a complete read; a partial read updates its own rows |
+| `lend_list_reads` | lend-list.cjs | id PK auto, day, startedAt, payload JSON (state, complete, pages, rows, repeats, skipped, reason, error, keyNames, output2 as returned) | one whole read of the lending list | LendList | kept |
 | `broker_capacity` | broker-raw.cjs:42 | same columns | KIS's orderable answers at an order preparation | BrokerCapacity (main.cjs:470) | by age and row cap (broker-raw.cjs:51-52) |
 
 **Costs, tax, income, FX**

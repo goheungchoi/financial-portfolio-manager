@@ -1,0 +1,71 @@
+'use strict';
+// Item 7c, stage L1 (the user, 2026-12-01: "Reads the whole list once a day and update per stock when needed. Combine 1
+// and 2." and "Lending list first"; artifacts/reviews/2026-12-01-phone-and-live-issues/item7c-design.md): KIS's whole
+// lending list (CTSC2702R), read once each Korean trading day, stored locally. It is read and stored only: nothing in the
+// order path reads it (short-rules.borrowable still reads KIS live before every short), and it never sends, blocks or
+// sizes an order. bass_dt and output2 are stored as KIS gave them and shown to no one until their meaning is known.
+//
+// The read: one page at a time, each page its own queued KIS request (page(): the caller's kisService.request, so a stop
+// or an order waits at most for the page in flight, and an order's check-to-placement holds the line), at most one page
+// a second; following KIS's continuation keys (whichever ctx_area_fk*/ctx_area_nk* the body carries, sent back as
+// CTX_AREA_FK200/CTX_AREA_NK100). It ends partial when KIS says more but gives no keys, when the keys do not change
+// between two pages, when a page fails, or past 100 pages or 5 minutes. Rows are parsed by short-rules.parseBorrowable
+// (the per-stock read's parser); a row that does not parse is counted and skipped. A repeated symbol: the last wins, and
+// the read records how many repeated. Stored once, in one transaction, when the read ends: a complete read replaces the
+// whole list; a partial one updates only the rows it got. A read the app's close or a disconnect cut short stays marked
+// partial ("interrupted"), with nothing half-written.
+// Review of L1: no try starts in the opening rush (08:55 to 09:10 KST), when stops are busiest; a page KIS refused for
+// its request limit ends the day's tries (the limit's cooldown holds every request, stops included, so the list never
+// risks a second one); pages at least 2 seconds apart in the app (PAGE_GAP_MS, beside the client's own spacing).
+const PAGE_CAP=100,TIME_CAP_MS=5*60000,PAGE_GAP_MS=2000,RETRY_MS=10*60000,TRIES_PER_DAY=3,START_MIN=8*60+40,QUIET_FROM=8*60+55,QUIET_TO=9*60+10;
+const kstDay=t=>new Date(t+9*3600000).toISOString().slice(0,10),kstMinute=t=>{const d=new Date(t+9*3600000);return d.getUTCHours()*60+d.getUTCMinutes();};
+const str=v=>typeof v==='string'?v:v==null?'':String(v);
+const sane=q=>q==null||Number.isSafeInteger(q)&&q>=0&&q<=1e12;// review of L1: odd quantities are skipped, never stored
+class LendList{
+  constructor(db,{clock=Date.now}={}){this.db=db;this.clock=clock;this.running=false;
+    db.exec('CREATE TABLE IF NOT EXISTS lend_list(symbol TEXT PRIMARY KEY,payload TEXT NOT NULL);CREATE TABLE IF NOT EXISTS lend_list_reads(id INTEGER PRIMARY KEY AUTOINCREMENT,day TEXT NOT NULL,startedAt INTEGER NOT NULL,payload TEXT NOT NULL)');
+    // A read left running by a previous run of the app was cut short: partial, nothing of it stored.
+    for(const r of this.reads(50))if(r.state==='running')this.finishRow(r.id,{...r,state:'partial',complete:false,reason:'interrupted',finishedAt:r.startedAt});}
+  reads(limit=20){return this.db.prepare('SELECT id,payload FROM lend_list_reads ORDER BY id DESC LIMIT ?').all(limit).map(r=>({id:r.id,...JSON.parse(r.payload)}));}
+  readsOn(day){return this.db.prepare('SELECT id,payload FROM lend_list_reads WHERE day=? ORDER BY id').all(day).map(r=>({id:r.id,...JSON.parse(r.payload)}));}
+  rows(){return this.db.prepare('SELECT payload FROM lend_list ORDER BY symbol').all().map(r=>JSON.parse(r.payload));}
+  finishRow(id,payload){this.db.prepare('UPDATE lend_list_reads SET payload=? WHERE id=?').run(JSON.stringify(payload),id);}
+  // Whether today's whole read is due: short selling on, connected, a Korean trading day, at or after 08:40 KST, no complete
+  // read today, fewer than 3 tries today, the last one at least 10 minutes ago, none running.
+  due({now=this.clock(),shortsOn=false,connected=false,tradingDay=false}={}){
+    const m=kstMinute(now);if(!shortsOn||!connected||!tradingDay||this.running||m<START_MIN||m>=QUIET_FROM&&m<QUIET_TO)return false;const today=this.readsOn(kstDay(now));
+    if(today.some(r=>r.complete||r.error==='RATE_LIMITED')||today.length>=TRIES_PER_DAY)return false;const last=today.at(-1);return !last||now-last.startedAt>=RETRY_MS;}
+  // stillOk(): null, or why the read must stop now (short selling off, disconnected, not a trading day): checked before
+  // every page, with the quiet time (08:55 to 09:10 KST), so a read that reaches them ends partial.
+  async readWhole({page,log=()=>{},wait=ms=>new Promise(r=>setTimeout(r,ms)),gapMs=PAGE_GAP_MS,pageCap=PAGE_CAP,timeCapMs=TIME_CAP_MS,stillOk=()=>null}={}){
+    if(this.running)return {started:false,reason:'running'};this.running=true;const R=require('./short-rules.cjs');
+    const startedAt=this.clock(),day=kstDay(startedAt);let id=null;
+    const got=new Map();const seenKeys=new Set();let pages=0,repeats=0,skipped=0,output2=null,reason=null,complete=false,keyNames=null,fk='',nk='',error=null,emptyRun=0;
+    try{id=Number(this.db.prepare('INSERT INTO lend_list_reads(day,startedAt,payload) VALUES(?,?,?)').run(day,startedAt,JSON.stringify({day,startedAt,state:'running',complete:false})).lastInsertRowid);
+      for(;;){if(pages>=pageCap){reason='page cap';break;}if(this.clock()-startedAt>timeCapMs){reason='time cap';break;}if(pages)await wait(gapMs);
+        {const m=kstMinute(this.clock());if(m>=QUIET_FROM&&m<QUIET_TO){reason='quiet time';break;}let why=null;try{why=stillOk();}catch{why='check failed';}if(why){reason=String(why).slice(0,80);break;}}
+        let res;try{res=await page({fk,nk,continuation:pages?'N':''});}catch(e){reason='page failed';error=/^[A-Z][A-Z0-9_]{2,63}$/.test(e?.message??'')?e.message:'READ_FAILED';break;}
+        pages++;if(pages===1)output2=res?.output2??null;
+        if(!keyNames&&Array.isArray(res?.keyNames)&&res.keyNames.length){keyNames=res.keyNames.map(str).slice(0,4);log('Lending list',`KIS's continuation keys: ${keyNames.join(', ')}`);}
+        const list=Array.isArray(res?.rows)?res.rows:[];emptyRun=list.length?0:emptyRun+1;
+        const at=this.clock();for(const row of list){const p=R.parseBorrowable(row,at,'00');
+          if(!p||!/^[0-9A-Z]{6}$/.test(p.symbol)||![p.tradable,p.limit,p.used].every(sane)||[['trad_psbl_qty2',p.tradable],['lmt_qty1',p.limit],['use_qty1',p.used]].some(([k,v])=>str(row?.[k]).trim()!==''&&v==null)){skipped++;continue;}if(got.has(p.symbol))repeats++;
+          got.set(p.symbol,{symbol:p.symbol,name:str(row?.prdt_name).trim().slice(0,80)||null,tradable:p.tradable,limit:p.limit,used:p.used,open:p.open,baseDate:str(row?.bass_dt).trim()||null,readAt:at});}
+        if(!res?.more){if(got.size)complete=true;else reason='empty';break;}
+        if(emptyRun>=2){reason='empty pages';break;}
+        // Keys that repeat any earlier pair of this read (A, B, A): partial at once, never a loop.
+        const keys=`${str(res.fk)}|${str(res.nk)}`;if(!str(res.fk)&&!str(res.nk)){reason='more without keys';break;}if(seenKeys.has(keys)){reason='keys repeated';break;}
+        seenKeys.add(keys);fk=str(res.fk);nk=str(res.nk);}
+      const finishedAt=this.clock();this.beforeCount=this.db.prepare('SELECT COUNT(*) n FROM lend_list').get().n;this.db.exec('SAVEPOINT lend_list_store');
+      try{if(complete)this.db.exec('DELETE FROM lend_list');const put=this.db.prepare('INSERT INTO lend_list(symbol,payload) VALUES(?,?) ON CONFLICT(symbol) DO UPDATE SET payload=excluded.payload');
+        for(const r of got.values())put.run(r.symbol,JSON.stringify(r));
+        this.finishRow(id,{day,startedAt,finishedAt,state:complete?'complete':'partial',complete,pages,rows:got.size,repeats,skipped,...(reason?{reason}:{}),...(error?{error}:{}),...(keyNames?{keyNames}:{}),output2});
+        this.db.exec('RELEASE lend_list_store');}catch(e){this.db.exec('ROLLBACK TO lend_list_store');this.db.exec('RELEASE lend_list_store');
+        try{this.finishRow(id,{day,startedAt,finishedAt,state:'partial',complete:false,pages,rows:0,reason:'store failed'});}catch{}throw e;}
+      if(complete){const before=this.beforeCount??null;log('Lending list',`Read: ${got.size} stocks from ${pages} page${pages===1?'':'s'}${before!=null?`; ${before} were stored before`:''}.`);}
+      if(!complete)log('Lending list',`Read partly: ${reason}${error?` (${error})`:''}; ${got.size} stocks from ${pages} page${pages===1?'':'s'} kept.`);
+      if(skipped)log('Lending list',`${skipped} row${skipped===1?'':'s'} of KIS's list could not be read and were skipped.`);
+      return {started:true,id,complete,pages,rows:got.size,repeats,skipped,reason,error,keyNames};
+    }finally{this.running=false;}}
+}
+module.exports={LendList,PAGE_CAP,TIME_CAP_MS,PAGE_GAP_MS,RETRY_MS,TRIES_PER_DAY,kstDay};

@@ -1,0 +1,148 @@
+// Item 7c, stage L1: KIS's whole lending list read once each Korean trading day (electron/lend-list.cjs), each page its
+// own queued request; stored only, never read by the order path. A stand-in KIS; made-up 99xxxx stocks and figures.
+const test=require('node:test'),assert=require('node:assert/strict');const {DatabaseSync}=require('node:sqlite');const fs=require('node:fs'),path=require('node:path');
+const {LendList}=require('../electron/lend-list.cjs');const R=require('../electron/short-rules.cjs');
+const row=(code,tradable,extra={})=>({pdno:code,prdt_name:'Fixture '+code,psbl_yn:'Y',trad_psbl_qty2:String(tradable),lmt_qty1:String(tradable),use_qty1:'0',bass_dt:'20991231',...extra});
+// A stand-in for kisService.request('lend-list-page', …): pages[i] = {rows, more, fk, nk}; records what each call sent.
+function kis(pages,{failAt=null}={}){const sent=[];return {sent,page:async p=>{sent.push(p);const i=sent.length-1;if(i===failAt)throw new Error('BROKER_UNAVAILABLE');const pg=pages[Math.min(i,pages.length-1)];
+  return {rows:pg.rows,output2:[{tot_stup_lmt_qty:'90',brch_lmt_qty:'10',rqst_psbl_qty:'80'}],more:pg.more,keyNames:['ctx_area_fk200','ctx_area_nk100'],fk:pg.fk??null,nk:pg.nk??null};}};}
+const fast={wait:async()=>{},gapMs:0};
+const setup=(now=Date.parse('2099-03-02T03:00:00Z'))=>{const db=new DatabaseSync(':memory:');const c={now};const L=new LendList(db,{clock:()=>c.now});return {db,L,c};};
+
+test('three pages through KIS\'s continuation keys: stored whole, a repeated row counted (last wins), a row that does not parse skipped, the key names logged once',async()=>{
+  const {L}=setup();const logs=[];
+  const k=kis([{rows:[row('990001',100),row('990002',0)],more:true,fk:'F1',nk:'N1'},{rows:[row('990002',5),{pdno:'bad'},row('990003',7)],more:true,fk:'F2',nk:'N2'},{rows:[row('990004',9,{bass_dt:''})],more:false}]);
+  const r=await L.readWhole({page:k.page,log:(t,b)=>logs.push(b),...fast});
+  assert.deepEqual({complete:r.complete,pages:r.pages,rows:r.rows,repeats:r.repeats,skipped:r.skipped},{complete:true,pages:3,rows:4,repeats:1,skipped:1});
+  assert.deepEqual(k.sent,[{fk:'',nk:'',continuation:''},{fk:'F1',nk:'N1',continuation:'N'},{fk:'F2',nk:'N2',continuation:'N'}],'the keys sent back, continuation N after the first page');
+  assert.equal(logs.filter(b=>/continuation keys/.test(b)).length,1);assert.match(logs[0],/ctx_area_fk200, ctx_area_nk100/);assert.ok(!logs.some(b=>/F1|N1/.test(b)),'never the key values');
+  const rows=L.rows();assert.deepEqual(rows.map(x=>[x.symbol,x.tradable]),[['990001',100],['990002',5],['990003',7],['990004',9]],'the repeated 990002: the last page\'s figure');
+  assert.equal(rows[0].baseDate,'20991231');assert.equal(rows[3].baseDate,null,'a blank bass_dt kept blank');
+  const read=L.reads(1)[0];assert.equal(read.state,'complete');assert.deepEqual(read.output2,[{tot_stup_lmt_qty:'90',brch_lmt_qty:'10',rqst_psbl_qty:'80'}],'output2 as KIS gave it');
+});
+
+test('a complete read replaces the whole list; a partial one updates only its own rows',async()=>{
+  const {L}=setup();await L.readWhole({page:kis([{rows:[row('990001',1),row('990009',1)],more:false}]).page,...fast});
+  await L.readWhole({page:kis([{rows:[row('990001',2)],more:false}]).page,...fast});assert.deepEqual(L.rows().map(x=>x.symbol),['990001'],'990009 gone: not on the new whole list');
+  const r=await L.readWhole({page:kis([{rows:[row('990005',3)],more:true,fk:'F',nk:'N'},{rows:[row('990006',4)],more:true}],{failAt:1}).page,...fast});
+  assert.equal(r.complete,false);assert.equal(r.reason,'page failed');assert.equal(r.error,'BROKER_UNAVAILABLE');
+  assert.deepEqual(L.rows().map(x=>[x.symbol,x.tradable]),[['990001',2],['990005',3]],'partial: its own rows added, nothing removed');assert.equal(L.reads(1)[0].state,'partial');
+});
+
+test('it stops partial when KIS says more with no keys, when the keys do not change, or at the page cap; never loops',async()=>{
+  let {L}=setup();let r=await L.readWhole({page:kis([{rows:[row('990001',1)],more:true}]).page,...fast});assert.deepEqual([r.complete,r.reason,r.pages],[false,'more without keys',1]);
+  ({L}=setup());r=await L.readWhole({page:kis([{rows:[row('990001',1)],more:true,fk:'F',nk:'N'}]).page,...fast});assert.deepEqual([r.complete,r.reason,r.pages],[false,'keys repeated',2]);
+  ({L}=setup());let i=0;r=await L.readWhole({page:async()=>({rows:[row('9900'+String(10+(i%80)),1)],more:true,fk:'F'+(++i),nk:'N'+i}),pageCap:7,...fast});assert.deepEqual([r.complete,r.reason,r.pages],[false,'page cap',7]);
+  // The time cap.
+  const s=setup();let t=0;r=await s.L.readWhole({page:async()=>{s.c.now+=200000;return {rows:[row('99000'+(++t%9),1)],more:true,fk:'F'+t,nk:'N'+t};},...fast});assert.equal(r.reason,'time cap');
+});
+
+test('a read the app\'s close cut short is marked partial (interrupted) at the next start, with nothing of it stored',()=>{
+  const db=new DatabaseSync(':memory:');new LendList(db);db.prepare('INSERT INTO lend_list_reads(day,startedAt,payload) VALUES(?,?,?)').run('2099-03-02',1,JSON.stringify({day:'2099-03-02',startedAt:1,state:'running',complete:false}));
+  const L=new LendList(db);const r=L.reads(1)[0];assert.deepEqual([r.state,r.complete,r.reason],['partial',false,'interrupted']);assert.deepEqual(L.rows(),[]);
+});
+
+test('when it is due: short selling on, connected, a Korean trading day, from 08:40 KST, no complete read today, at most 3 tries 10 minutes apart',async()=>{
+  const at=(hm)=>Date.parse(`2099-03-02T${hm}:00+09:00`);const {L,c}=setup(at('08:41'));const on={shortsOn:true,connected:true,tradingDay:true};
+  assert.equal(L.due({...on,now:at('08:39')}),false,'before 08:40');assert.equal(L.due({...on,shortsOn:false,now:at('09:00')}),false,'short selling off: no lending call');
+  assert.equal(L.due({...on,tradingDay:false,now:at('09:00')}),false,'a closed day');assert.equal(L.due({...on,connected:false,now:at('09:00')}),false);assert.equal(L.due({...on,now:at('08:41')}),true);
+  for(const [hm,want] of [['08:41',true],['08:45',false],['08:52',true],['09:03',false],['09:12',true],['09:30',false]]){c.now=at(hm);const due=L.due({...on,now:c.now});assert.equal(due,want,hm);if(due)await L.readWhole({page:kis([{rows:[]}],{failAt:0}).page,...fast});}
+  assert.equal(L.readsOn('2099-03-02').length,3,'3 tries, then left until tomorrow');assert.equal(L.due({...on,now:at('09:20')+86400000}),true,'the next day');
+  const d=setup(at('09:20'));await d.L.readWhole({page:kis([{rows:[row('990001',1)],more:false}]).page,...fast});assert.equal(d.L.due({...on,now:at('10:00')}),false,'a complete read today: no more');
+});
+
+test('each page is its own queued request: a stop sent mid-read goes before the next page, and an order\'s check-to-placement is never split by a page',async()=>{
+  const {KisService}=require('../electron/kis-service.cjs');const sleep=ms=>new Promise(r=>setTimeout(r,ms));const s=new KisService();const starts=[];
+  s.send=async(op,p)=>{starts.push(op);await sleep(op==='lend-list-page'?15:5);return op==='lend-list-page'?{rows:[row('9900'+String(10+starts.length).slice(-2),1)],more:starts.filter(x=>x==='lend-list-page').length<4,fk:'F'+starts.length,nk:'N'+starts.length}:{};};
+  const {L}=setup();const read=L.readWhole({page:p=>s.request('lend-list-page',p),wait:sleep,gapMs:3});
+  await sleep(20);const stop=s.hold(async()=>{await s.request('prepare-order',{});return s.request('place-order',{});},{label:'Stop 990001'});
+  await Promise.all([read,stop]);const i=starts.indexOf('prepare-order');
+  assert.equal(starts[i+1],'place-order','nothing between the stop\'s check and its placement');assert.ok(i>0&&starts.slice(0,i).includes('lend-list-page')&&starts.slice(i+2).includes('lend-list-page'),`the stop between pages: ${starts.join(',')}`);
+  assert.equal(starts.filter(x=>x==='lend-list-page').length,4);
+});
+
+test('the order path never reads the stored list: zeros stored and a short the live read allows is allowed; large numbers stored and one it refuses is refused',async()=>{
+  const {L}=setup();await L.readWhole({page:kis([{rows:[row('990001',0)],more:false}]).page,...fast});
+  const now=Date.now();const live=R.parseBorrowable(row('990001',50),now,R.lendExchange('KOSPI'));assert.equal(R.borrowable(live,10,now,{symbol:'990001',market:'KOSPI'}).ok,true);
+  await L.readWhole({page:kis([{rows:[row('990002',999999)],more:false}]).page,...fast});const none=R.parseBorrowable(row('990002',0),now,R.lendExchange('KOSPI'));assert.equal(R.borrowable(none,10,now,{symbol:'990002',market:'KOSPI'}).ok,false);
+  // No order, stop, sizing or credit path refers to the stored list.
+  for(const f of ['short-rules.cjs','live-engine.cjs','kis-client.cjs','automation.cjs','funding-ledger.cjs','credit-paths.cjs','agent-desk.cjs'])assert.ok(!/lend_list|lendList\b|LendList/.test(fs.readFileSync(path.join(__dirname,'../electron',f),'utf8').replace(/automation\.lendList=lendList/,'')),f);
+  const main=fs.readFileSync(path.join(__dirname,'../electron/main.cjs'),'utf8');assert.ok(main.includes("lendList.due({now,shortsOn:automation.shortsEnabled?.()===true,connected:kisState.status==='connected'&&Boolean(kisState.snapshot?.accountKey)&&kisState.snapshot?.environment==='live',tradingDay})"),'gated by the short-selling switch, the live account only');
+  assert.ok(main.includes("const r=await kisService.request('lend-list-page',p);"),'each page through the queued KIS line');assert.ok(main.includes("throw new Error('ACCOUNT_CHANGED')"),'another account mid-read ends it');
+});
+
+test('the client\'s page read: no stock given, the keys sent back under the request\'s names, tr_cont N after the first page, the body\'s key names returned',async()=>{
+  const {KisReadOnlyClient}=require('../electron/kis-client.cjs');const calls=[];let n=0;
+  const c=new KisReadOnlyClient({environment:'mock',appKey:'fixture-key',appSecret:'fixture-secret',accountNumber:'12345678',accountProductCode:'01'},async(url,options)=>{calls.push({url,options});
+    if(url.endsWith('/oauth2/tokenP'))return new Response(JSON.stringify({access_token:'t',expires_in:3600}),{headers:{tr_cont:''}});n++;
+    return new Response(JSON.stringify({rt_cd:'0',output1:[row('99001'+n,n)],output2:[{x:'1'}],ctx_area_fk200:n===1?'K1':'',ctx_area_nk100:n===1?'K2':''}),{headers:{tr_cont:n===1?'M':'D'}});},async()=>{});
+  const p1=await c.lendListPage();assert.deepEqual([p1.more,p1.fk,p1.nk,p1.keyNames],[true,'K1','K2',['ctx_area_fk200','ctx_area_nk100']]);
+  const p2=await c.lendListPage({fk:p1.fk,nk:p1.nk,continuation:'N'});assert.equal(p2.more,false);
+  const reqs=calls.filter(x=>x.url.includes('lendable-by-company'));const q=i=>new URL(reqs[i].url).searchParams;
+  assert.deepEqual([q(0).get('PDNO'),q(0).get('EXCG_DVSN_CD'),q(0).get('CTX_AREA_FK200'),q(0).get('CTX_AREA_NK100'),reqs[0].options.headers.tr_cont,reqs[0].options.headers.tr_id],['','00','','','','CTSC2702R']);
+  assert.deepEqual([q(1).get('CTX_AREA_FK200'),q(1).get('CTX_AREA_NK100'),reqs[1].options.headers.tr_cont],['K1','K2','N']);
+});
+
+test('the review of L1: the opening rush is quiet, a request-limit refusal ends the day, a store failure and a start failure leave nothing stuck, skipped rows are said',async()=>{
+  const at=hm=>Date.parse(`2099-03-02T${hm}:00+09:00`);const on={shortsOn:true,connected:true,tradingDay:true};
+  let {L,c}=setup(at('08:56'));assert.equal(L.due({...on,now:at('08:56')}),false,'08:55-09:10 quiet');assert.equal(L.due({...on,now:at('09:10')}),true);
+  // A page refused for KIS's request limit: partial, and no more tries today.
+  c.now=at('09:10');const r=await L.readWhole({page:async()=>{throw new Error('RATE_LIMITED');},...fast});assert.deepEqual([r.complete,r.error],[false,'RATE_LIMITED']);
+  assert.equal(L.due({...on,now:at('11:00')}),false,'the rest of the day');assert.equal(L.due({...on,now:at('11:00')+86400000}),true,'tomorrow');
+  // A start that cannot be recorded leaves no running flag behind.
+  ({L}=setup());const orig=L.db.prepare.bind(L.db);L.db.prepare=q=>{if(/INSERT INTO lend_list_reads/.test(q))throw new Error('SQLITE_BUSY');return orig(q);};
+  await assert.rejects(L.readWhole({page:kis([{rows:[],more:false}]).page,...fast}),/SQLITE_BUSY/);assert.equal(L.running,false);L.db.prepare=orig;
+  // A store that fails: rolled back, and the read recorded partial ("store failed"), not left running.
+  ({L}=setup());const p=L.db.prepare.bind(L.db);L.db.prepare=q=>{if(/INSERT INTO lend_list\(symbol/.test(q))throw new Error('SQLITE_FULL');return p(q);};
+  await assert.rejects(L.readWhole({page:kis([{rows:[row('990001',1)],more:false}]).page,...fast}),/SQLITE_FULL/);L.db.prepare=p;
+  assert.deepEqual([L.reads(1)[0].state,L.reads(1)[0].reason],['partial','store failed']);assert.deepEqual(L.rows(),[]);assert.equal(L.running,false);
+  // Rows that do not parse are said once.
+  ({L}=setup());const logs=[];await L.readWhole({page:kis([{rows:[row('990001',1),{pdno:'Q500001'}],more:false}]).page,log:(t,b)=>logs.push(b),...fast});assert.ok(logs.some(b=>/1 row of KIS's list could not be read/.test(b)));
+});
+
+test('the planner\'s review of L1: an empty read never wipes the list; the quiet time and the switches are checked before each page; cycling keys and empty pages end it; odd quantities are skipped',async()=>{
+  // 1. A read with no rows is partial ("empty"), never a replacement, and counts as a try; a complete read says both counts.
+  let {L}=setup();const logs=[];await L.readWhole({page:kis([{rows:[row('990001',1),row('990002',2)],more:false}]).page,log:(t,b)=>logs.push(b),...fast});
+  let r=await L.readWhole({page:kis([{rows:[],more:false}]).page,log:(t,b)=>logs.push(b),...fast});assert.deepEqual([r.complete,r.reason],[false,'empty']);
+  r=await L.readWhole({page:async()=>null,...fast});assert.deepEqual([r.complete,r.reason],[false,'empty'],'a null page reply');
+  assert.deepEqual(L.rows().map(x=>x.symbol),['990001','990002'],'the stored list kept');
+  await L.readWhole({page:kis([{rows:[row('990003',1)],more:false}]).page,log:(t,b)=>logs.push(b),...fast});assert.ok(logs.some(b=>/^Read: 1 stocks from 1 page; 2 were stored before\./.test(b)),logs.join(' | '));
+  // 2. A read that reaches 08:55 stops; one whose switch turns off mid-read stops.
+  const at=hm=>Date.parse(`2099-03-02T${hm}+09:00`);const q=setup(at('08:54:58'));let n=0;
+  r=await q.L.readWhole({page:async()=>{q.c.now+=1500;n++;return {rows:[row('99001'+n,1)],more:true,fk:'F'+n,nk:'N'+n};},...fast});assert.deepEqual([r.complete,r.reason,r.pages],[false,'quiet time',2]);
+  ({L}=setup());let on=true;n=0;r=await L.readWhole({page:async()=>{n++;on=false;return {rows:[row('99002'+n,1)],more:true,fk:'F'+n,nk:'N'+n};},stillOk:()=>on?null:'short selling turned off',...fast});
+  assert.deepEqual([r.complete,r.reason,r.pages],[false,'short selling turned off',1]);
+  // 4. Keys cycling A, B, A; empty pages that keep saying more.
+  ({L}=setup());const ks=[['A','a'],['B','b'],['A','a']];n=0;r=await L.readWhole({page:async()=>{const k=ks[n++];return {rows:[row('99003'+n,1)],more:true,fk:k[0],nk:k[1]};},...fast});assert.deepEqual([r.reason,r.pages],['keys repeated',3]);
+  ({L}=setup());n=0;r=await L.readWhole({page:async()=>({rows:[],more:true,fk:'F'+(++n),nk:'N'+n}),...fast});assert.deepEqual([r.reason,r.pages],['empty pages',2]);
+  // 5. Odd quantities: a 30-digit one, a negative, a non-number: skipped and counted, never stored.
+  ({L}=setup());r=await L.readWhole({page:kis([{rows:[row('990004',5),row('990005','1'.repeat(30)),row('990006',-3),row('990007',1,{lmt_qty1:'abc'})],more:false}]).page,...fast});
+  assert.deepEqual([r.rows,r.skipped],[1,3]);assert.deepEqual(L.rows().map(x=>x.symbol),['990004']);
+});
+
+test('a list page has its own short bound: 5 s by default, no retry; through the real line a stop behind a hanging page starts as soon as it ends',async()=>{
+  const {KisReadOnlyClient}=require('../electron/kis-client.cjs');let calls=0;
+  const c=new KisReadOnlyClient({environment:'mock',appKey:'fixture-key',appSecret:'fixture-secret',accountNumber:'12345678',accountProductCode:'01'},async(url,options)=>{
+    if(url.endsWith('/oauth2/tokenP'))return new Response(JSON.stringify({access_token:'t',expires_in:3600}),{headers:{tr_cont:''}});calls++;
+    return new Promise((_,reject)=>options.signal.addEventListener('abort',()=>reject(options.signal.reason)));},async()=>{});
+  const t0=Date.now();await assert.rejects(c.lendListPage({timeoutMs:60}));assert.ok(Date.now()-t0<2000,'ended at its own bound');assert.equal(calls,1,'no retry');
+  assert.match(require('node:fs').readFileSync(require('node:path').join(__dirname,'../electron/kis-client.cjs'),'utf8'),/async lendListPage\(\{fk='',nk='',continuation='',timeoutMs=5000\}=\{\}\)/);
+  const {KisService}=require('../electron/kis-service.cjs');const sleep=ms=>new Promise(r=>setTimeout(r,ms));const s=new KisService();const starts=[];
+  s.send=async op=>{starts.push([op,Date.now()]);if(op==='lend-list-page'){await sleep(80);throw new Error('REQUEST_TIMEOUT');}await sleep(2);return {};};
+  const {L}=setup();const read=L.readWhole({page:p=>s.request('lend-list-page',p),...fast});await sleep(10);
+  const stop=s.hold(async()=>{await s.request('prepare-order',{});return s.request('place-order',{});},{label:'Stop 990001'});const [rr]=await Promise.all([read,stop]);
+  const pageAt=starts.find(x=>x[0]==='lend-list-page')[1],stopAt=starts.find(x=>x[0]==='prepare-order')[1];assert.ok(stopAt-pageAt<200,`the stop waited ${stopAt-pageAt} ms`);
+  assert.deepEqual([rr.complete,rr.reason,rr.error],[false,'page failed','REQUEST_TIMEOUT']);
+});
+
+test('an ended sign-in at a list page: one send, no token request inside the page, the read partial; a quotation\'s renewal is unchanged',async()=>{
+  const {KisReadOnlyClient}=require('../electron/kis-client.cjs');const mk=()=>{const log=[];let pageCalls=0;
+    const c=new KisReadOnlyClient({environment:'mock',appKey:'fixture-key',appSecret:'fixture-secret',accountNumber:'12345678',accountProductCode:'01'},async(url)=>{
+      if(url.endsWith('/oauth2/tokenP')){log.push('token');return new Response(JSON.stringify({access_token:'t'+log.length,expires_in:3600}),{headers:{tr_cont:''}});}
+      log.push('page');pageCalls++;if(pageCalls===1)return new Response(JSON.stringify({rt_cd:'1',msg_cd:'EGW00123',msg1:'expired'}),{status:200,headers:{tr_cont:''}});
+      return new Response(JSON.stringify({rt_cd:'0',output1:[row('990001',1)],output2:[]}),{headers:{tr_cont:''}});},async()=>{});return {c,log};};
+  let {c,log}=mk();await assert.rejects(c.lendListPage(),e=>e.brokerCode==='EGW00123');assert.deepEqual(log,['token','page'],'one page send; no token request inside the page');
+  const {L}=setup();({c,log}=mk());const r=await L.readWhole({page:p=>c.lendListPage(p),...fast});assert.equal(r.complete,false);assert.equal(r.reason,'page failed');
+  // Any other caller still renews and resends: a quotation (the per-stock lending read).
+  ({c,log}=mk());const read=await c.getLendable('990001','KOSPI');assert.equal(read.symbol,'990001');assert.deepEqual(log,['token','page','token','page'],'renewed and sent again');
+});
