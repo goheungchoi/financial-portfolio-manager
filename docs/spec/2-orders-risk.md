@@ -640,7 +640,7 @@ else is unchanged: account and environment, the U.S. reading's and the rate's fr
 losing shorts. A Korean reading that reaches the check on its own (an engine's prepared balance for a Korean buy) gets the same figure through the ledger's `krHold` (paired with the last consistent reading of the account), so Korean buys take the same rule. The U.S. buying power (`buyingPower.usd`, `fromKRWUSD`) also reads Korean cash this way. The reviews read the same figure: the U.S. `wonRule.roomUSD` is worked from it and carries `cashBasis`
 ("KIS is netting last night's settlement: the smallest of the deposit, the cash expected once KIS has netted it, and the
 last reading before"); the Korean context gets `buyingPower: {fundingCashKRW, cashBasis}` while it applies. The account
-value, the record and the graph keep the hold's rules (settlement-check.cjs D4).
+value, the record and the graph keep the hold's rules (settlement-check.cjs D4). Limits: with no earlier reading the figure is min(deposit, expected cash); whether KIS has already debited a settling buy from that night's deposit is not known (not seen in a live reading), so the expected cash, which subtracts the listed buys from the deposit, is the bound that matters then. A reading that is not netted but not in the narrow overnight state (only the relation off, a trade today, or a CORE field missing) is not covered: it funds buys from the reported figures as before (the user is asked separately). The Korean review context's cash stays the engine's figure (the account value; also used for sizing and planGap) beside buyingPower.fundingCashKRW while the state lasts.
 
 **Releases** — what frees a commitment:
 
