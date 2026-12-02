@@ -41,7 +41,8 @@ test('the block: both periods per holding, side by side, never one picked; group
   assert.equal(h['NASD:FXTA'].scoutNow.daysLeft,7,'counted from where it was carried');
   // Equity 900,000 + 200 × 1,300 = 1,160,000 won.
   assert.deepEqual(out.groups,[{name:'Core',plannedPct:40,actualPct:30.2},{name:'Swing',plannedPct:20,actualPct:22.4}]);
-  assert.deepEqual(out.cash,{plannedPct:30,actualPct:34.5});assert.deepEqual(out.notInAGroup,{actualPct:14.7});
+  // Cash is equity less the holdings (found in live use; KIS's deposit may still hold the day's purchases): 380,000 won of 1,160,000.
+  assert.deepEqual(out.cash,{plannedPct:30,actualPct:32.8});assert.ok(Math.abs(out.groups.reduce((n,g)=>n+g.actualPct,0)+out.notInAGroup.actualPct+out.cash.actualPct-100)<=0.2,'adds to 100');assert.deepEqual(out.notInAGroup,{actualPct:14.7});
   assert.match(out.basis,/whole account the plan covers, in won/);assert.match(out.basis,/not added together/);
   // No exchange rate: U.S. values not known, said, never guessed.
   const nofx=P.build({holdings:[{symbol:'NASD:FXTA',quantity:2,price:100,market:'US'}],markets:[{market:'US',equity:200,cash:0}],usdKRW:null,record,fills:[],now});assert.equal(nofx.cash.actualPct,'not known');

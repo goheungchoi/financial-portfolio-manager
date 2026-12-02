@@ -35,8 +35,14 @@ function build({holdings=[],markets=[],usdKRW=null,record=null,fills=[],now=Date
   const won=(v,market)=>!Number.isFinite(v)?null:market==='US'?(Number.isFinite(usdKRW)?v*usdKRW:null):v;
   const plan=record?.plan??null,planAt=Number.isFinite(record?.timestamp)?record.timestamp:null,targets=new Map((plan?.targets??[]).map(t=>[t.symbol,t]));
   const rows=held.map(h=>({symbol:h.symbol,atPurchase:atPurchase(fills.filter(o=>o.symbol===h.symbol&&/^(OPEN|CLOSE)_LONG$/.test(o.effect??'')),now),scoutNow:plan?scoutNow(targets.get(h.symbol),plan,planAt,now):{horizonDays:NOT,statedAt:NOT,daysLeft:NOT,group:NOT}}));
-  const equity=markets.reduce((n,m)=>{const v=won(Number(m.equity),m.market);return n==null||v==null?null:n+v;},0),cash=markets.reduce((n,m)=>{const v=won(Number(m.cash),m.market);return n==null||v==null?null:n+v;},0);
-  const pct=v=>equity>0&&v!=null?r1(v/equity*100):null;const valueOf=h=>won(h.quantity*Number(h.price),h.market??(h.symbol.includes(':')?'US':'KR'));
+  const marketOf=h=>h.market??(h.symbol.includes(':')?'US':'KR'),valueOf=h=>won(h.quantity*Number(h.price),marketOf(h));
+  // Cash is each market's equity less the value of its holdings (found in live use: KIS's deposit still holds the money of
+  // the day's purchases, already counted in the groups, so the shares added to well over 100%). So cash, the groups and
+  // "not in a group" add to 100% (rounding aside) on every day; a market's `cash` as given is not used here.
+  const all=holdings.filter(h=>h&&typeof h.symbol==='string'&&h.quantity>0);
+  const equity=markets.reduce((n,m)=>{const v=won(Number(m.equity),m.market);return n==null||v==null?null:n+v;},0);
+  const cash=markets.reduce((n,m)=>{const eq=won(Number(m.equity),m.market),inv=all.filter(h=>marketOf(h)===m.market).reduce((s,h)=>{const v=valueOf(h);return s==null||v==null?null:s+v;},0);return n==null||eq==null||inv==null?null:n+eq-inv;},0);
+  const pct=v=>equity>0&&v!=null?r1(v/equity*100):null;
   const out={asOf:new Date(now).toISOString(),...(planAt?{planFrom:new Date(planAt).toISOString()}:{}),
     basis:'Shares are of the whole account the plan covers, in won at the context\'s rate (a target\'s own targetWeightPct is of total equity in its native market; the two are not added together). Days are Seoul calendar days.',holdings:rows};
   if(!plan){out.groups='not stated';return out;}

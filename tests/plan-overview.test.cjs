@@ -72,3 +72,22 @@ test('held shares not known show null, never 0: no balance read, or a connected 
   // Known and not held: 0.
   const d=rig();d.scoutStore.save(d.watchScope(),plan([t('990009','candidate')],groups),{timestamp:H});assert.deepEqual(d.planOverview(d.watchScope()).byStock.map(s=>s.heldPct),[0]);
 });
+
+// Found in live use: on a day with purchases KIS's deposit still holds their money, which the groups already count; cash is
+// now each market's equity less its holdings, so cash, the groups and "not in a group" add to 100 (rounding aside).
+test('a purchase day: the overview\'s cash is equity less holdings, and the shares add to 100, not more',()=>{
+  const a=rig(),scope=a.watchScope();
+  // Bought 990002 today for 1,000,000: KIS's deposit (cash) still shows the 6,000,000 before it; equity 10,000,000.
+  a.live.riskBalance={...a.live.riskBalance,cash:6e6};
+  a.scoutStore.save(scope,plan([t('990001','hold',{horizonDays:180,horizonGroup:'Core'}),t('990002','add',{horizonDays:20,horizonGroup:'Swing'})],[{name:'Core',plannedPct:40},{name:'Swing',plannedPct:20}]),{timestamp:H-24*HOUR});
+  const b=a.planOverview(scope).block;assert.equal(b.cash.actualPct,50,'not the 60 of the deposit');
+  const total=b.groups.reduce((n,g)=>n+g.actualPct,0)+b.notInAGroup.actualPct+b.cash.actualPct;assert.ok(Math.abs(total-100)<=0.2,String(total));
+});
+test('the agents\' planByTime block adds to 100 too: from a review context and from the scout\'s accounts',()=>{
+  const P=require('../electron/plan-by-time.cjs');const rec={timestamp:H,plan:{cashTargetPct:30,horizonGroups:[{name:'Core',plannedPct:40}],targets:[{symbol:'990001',role:'hold',horizonDays:180,horizonGroup:'Core'}]}};
+  const sum=b=>b.groups.reduce((n,g)=>n+g.actualPct,0)+b.notInAGroup.actualPct+b.cash.actualPct;
+  const ctx={market:'KR',equity:1e7,cash:6e6,positions:{'990001':{quantity:40},'990002':{quantity:10}},quotes:[{symbol:'990001',price:1e5},{symbol:'990002',price:1e5}]};
+  const r=P.fromReviewContext(ctx,{record:rec,fills:[],now:H+HOUR});assert.equal(r.cash.actualPct,50);assert.ok(Math.abs(sum(r)-100)<=0.2);
+  const s=P.fromScoutAccounts([{market:'KR',equity:1e7,cash:6e6,positions:[{symbol:'990001',quantity:40,price:1e5},{symbol:'990002',quantity:10,price:1e5}]}],{usdKRW:null,record:rec,fills:[],now:H+HOUR});
+  assert.equal(s.cash.actualPct,50);assert.ok(Math.abs(sum(s)-100)<=0.2);
+});
