@@ -17,22 +17,22 @@
 // this. Each booking has a deterministic id (funding:<key>:...), so a repeat or a restart writes nothing twice.
 // explained(): cumulative amounts per market the flow detector leaves out (only changes this recorder has seen: M2).
 const {randomUUID}=require('node:crypto');const {seoulDate}=require('./kis-activity.cjs');const B=require('./business-days.cjs');
-const BAND=0.05,MAX_SET=8;
+const BAND=0.05,MAX_SET=8,EXCHANGE_BAND=0.015,PAIR_MAX_MS=30*60000;
 // P1: settled provisional KRW (a report no group explains) is matched to its Korean fall with the flow detector's own
 // tolerance for a settlement's payment, so both readers of one fall agree (planner C2).
 const PROV_MIN=1000,DETECT_FLOOR=10000,PROV_LIFE_MS=86400000,nearPay=(a,b)=>Math.abs(a-b)<=Math.max(DETECT_FLOOR,Math.abs(b)*0.03);
 // S3a-2: the states whose KRW has not been seen leaving Korean cash (current().krwUnpaidKRW); and the states KIS still
 // reports (the split's groups).
-const UNPAID=new Set(['krw','awaiting-kr','awaiting-reversal']),REPORTED=new Set(['us','krw','kr-paid']);
+const UNPAID=new Set(['krw','awaiting-kr','awaiting-reversal','exchanged']),REPORTED=new Set(['us','krw','kr-paid']);
 // M-1.6c2: groups KIS paid at least in part from KRW, as far as its figures have shown it.
-const KRW_ROUTE=new Set(['krw','kr-paid','awaiting-kr','awaiting-krw','awaiting-reversal']);
+const KRW_ROUTE=new Set(['krw','kr-paid','awaiting-kr','awaiting-krw','awaiting-reversal','exchanged']);
 // Of those, the ones KIS has settled (its reported total fell by them): awaiting the Korean fall, a KRW shortfall or a
 // reversal, or booked by KRW or an exchange within 10 days. Booked by age is no evidence of how KIS paid.
 // A K1 group KIS paid partly in USD ends booked by reversal with an exchange (exchangedKRW): a KRW-route settlement too;
 // a full reversal (KIS paid it all in USD) is not.
 // Not awaiting-krw: the Korean side does not deduct a shortfall before its exchange is seen (UNPAID), so until then the
 // U.S. side keeps the obligation (a report gone before KIS's debit would otherwise read as paid: a false gain).
-const krwSettled=(r,now)=>['awaiting-kr','awaiting-reversal'].includes(r.state)||r.state==='booked'&&(['krw','exchange'].includes(r.via)||r.via==='reversal'&&r.exchangedKRW>0)&&now-(r.settledAt??r.krPaidAt??r.exchangedAt??0)<=10*86400000;
+const krwSettled=(r,now)=>['awaiting-kr','awaiting-reversal','exchanged'].includes(r.state)||r.state==='booked'&&(['krw','exchange'].includes(r.via)||r.via==='reversal'&&r.exchangedKRW>0)&&now-(r.settledAt??r.krPaidAt??r.exchangedAt??0)<=10*86400000;
 // The first set (fewest members, then the earliest in the given order) whose amount(c) totals target within the band:
 // the payment of groups of equal amount is the same whichever of them it is (no booking follows from it).
 function firstSet(cands,target,amount){if(!(target>0)||!cands.length)return null;const c=cands.slice(0,MAX_SET),n=c.length,masks=[];
@@ -112,7 +112,7 @@ class FundingTransfers {
       // F-d3: the USD still owed by U.S. buys whose report KIS dropped before taking U.S. cash or exchanging KRW (awaiting-krw,
       // not deferred: a deferred group's pieces are still in flight and carry it). The U.S. value deducts it until then.
       usAwaitingUSD:usd(rows.filter(r=>r.state==='awaiting-krw'&&!r.deferred).reduce((n,r)=>n+(r.shortfallUSD??0),0)+(m?.provOwedUS??[]).reduce((n,e)=>n+(e.usd??0),0)),
-      krwSettledUnpaidKRW:won(rows.reduce((n,r)=>n+(r.state==='awaiting-kr'?r.reportedKRW:r.state==='awaiting-reversal'?Math.max(0,r.reportedKRW-(r.paidUSD??0)*(r.fx??0)):0),0)+(m?.provSettled??[]).reduce((n,e)=>n+(e.krw??0),0)),
+      krwSettledUnpaidKRW:won(rows.reduce((n,r)=>n+(r.state==='awaiting-kr'||r.state==='exchanged'?r.reportedKRW:r.state==='awaiting-reversal'?Math.max(0,r.reportedKRW-(r.paidUSD??0)*(r.fx??0)):0),0)+(m?.provSettled??[]).reduce((n,e)=>n+(e.krw??0),0)),
       // M-1.6c1: the groups KIS still reports, with their orders, for the valuation's coverage of in-flight pieces.
       reportedGroups:rows.filter(r=>REPORTED.has(r.state)).map(r=>({orders:[...(r.orders??[])],reportedKRW:won(r.reportedKRW??0),state:r.state})),
       // K1 step: a split group's KRW part carries the USD its U.S. part was paid (paidUSD), so the tracker's paired credit
@@ -345,7 +345,82 @@ class FundingTransfers {
         if(k>=PROV_MIN){const owedUS=cash>0.01?Math.min(k/fx,money):0,kr=won(k-owedUS*fx);
           if(owedUS>0.005)meta.provOwedUS=[...(meta.provOwedUS??[]),{usd:usd(owedUS),at:now}];
           if(kr>=PROV_MIN)meta.provSettled=[...(meta.provSettled??[]),{krw:kr,at:now,fx}];}}}
+    // Exchange evidence (found in live use; awaiting-kr-design.md): a K1 group KIS settled is marked exchanged from KIS's
+    // exchange in its stored U.S. readings (exchangeScan), and booked at the next Korean reading (readKR).
+    if(this.rows(account).some(r=>r.state==='awaiting-kr'))this.exchangeScan(account,meta,{readings:this.storedReadings(account),krReadAt:meta.kr?.readAt??null,catchUp:false});
     Object.assign(meta,{reportedKRW:R,cash,pending,effects,usAt:now,rule:'gross'});this.put(account,'#meta',meta);return this.current(account);}
+  // Exchange evidence (found in live use; artifacts/reviews/2026-12-02-agent-review/awaiting-kr-design.md). KIS settles a K1
+  // group (all KRW) from the USD deposit, which goes negative by the group's dollars, and then exchanges won to cover it:
+  // in one U.S. reading the USD deposit rises by exactly those dollars back from below zero, and the account's won deposit
+  // (the U.S. reading's summary tot_dncl_amt, the same figure as the Korean dnca_tot_amt) falls by F, a little more than the
+  // group's reported KRW R: KIS's FX spread over the first published rate, seen at 0.77%; EXCHANGE_BAND 1.5% leaves room
+  // for another rate, and F below R is never taken. S3a-2 waits for a Korean D+2 fall between two Korean readings instead,
+  // which a deposit or other rise in the same interval hides: the group then stayed awaiting-kr, deducted a second time from
+  // the Korean value, and expired into nothing booked. The readings mid-settlement (USD below zero) never reach readUS (a
+  // provisional reading), so the evidence is read from the stored KIS readings (broker_balances, changed readings only).
+  // Strict: the pair is two consecutive stored U.S. readings of this account at most PAIR_MAX_MS apart (in the case found,
+  // the USD stayed below zero six minutes), the later one after the group's report and before it ages three Korean
+  // business days by date (KIS reports a buy's won in the U.S. evening session, which opens at 23:30 KST, 22:30 in summer,
+  // so a report read before Korean midnight is dated a day early, and KIS may exchange on the second Korean morning after
+  // it: Mon 23:36 to Wed morning, Fri 23:36 to Tue; the pair, the amount and the band keep the match strict); no Korean
+  // reading inside the pair (it may hold the fall:
+  // the stored Korean readings show only those that changed, and the recorder's last Korean read time, meta.kr.readAt,
+  // shows the latest read whether or not it changed; an unchanged read inside the pair cannot hold the fall); one set of
+  // groups only (USD sum exact to $0.01, the USD before at or below minus that sum, F within [R, R x 1.015]). Every
+  // fitting pair in the readings is taken (several groups settled the same morning), each group once. Anything else marks
+  // nothing and the group goes on as before.
+  // Marked: state 'exchanged' with exchange {F, at}. It is still deducted from the Korean value (UNPAID, as awaiting-kr) and
+  // nothing is released to the detector: the Korean value rests on the last Korean cash reading, which does not show the
+  // fall yet. The first Korean reading after the exchange books it (readKR): booked/krw, the kr-adjust leg R - F for every
+  // group (the transfer then totals what KIS exchanged; KIS's spread is not a loss), R - F added to explainedKR, and the
+  // falls of all groups booked there taken off the fall S3a-2 may still match. So the value moves once, at that reading, by
+  // the Korean cash change alone, and the detector sees only what is not the payment (in the case found: the deposit).
+  // catchUp (at start) also takes unmatched groups with nothing booked; when a Korean reading after the exchange is already
+  // stored or known, the group is booked at once (the fall is behind): an awaiting-kr group's deduction ends now (its R to
+  // explainedKR, as the next compare sees it end), an unmatched one's already ended (explainedKR untouched).
+  exchangeScan(account,meta,{readings,krReadAt=null,catchUp}){
+    let groups=this.rows(account).filter(r=>(r.state==='awaiting-kr'||catchUp&&r.state==='unmatched'&&!r.krPaidAt)&&!(r.paidUSD>0)&&!Number.isFinite(r.usShare)&&r.usd>0&&r.reportedKRW>0);if(!groups.length||!readings?.length)return [];
+    const us=readings.filter(x=>x.market==='US'&&[x.cash,x.dncl].every(Number.isFinite)).sort((a,b)=>a.at-b.at),kr=readings.filter(x=>x.market==='KR').map(x=>x.at).concat(Number.isFinite(krReadAt)?[krReadAt]:[]);
+    const note=(key,text)=>{if((meta.exchangeNoted??[]).includes(key))return;meta.exchangeNoted=[...(meta.exchangeNoted??[]),key].slice(-20);try{this.log?.('U.S. buy funding not matched',text);}catch{}};
+    const done=[];
+    for(let i=1;i<us.length&&groups.length;i++){const a=us[i-1],b=us[i],dUSD=usd(b.cash-a.cash),F=won(a.dncl-b.dncl);if(!(dUSD>0.005)||!(F>0)||!(a.cash<0)||b.at-a.at>PAIR_MAX_MS)continue;
+      const open=groups.filter(r=>{const rep=r.reportedAt??r.filledAt;return Number.isFinite(rep)&&rep<=b.at&&!B.agedOut('KR',{fillAt:rep,now:b.at,n:3}).aged;}).slice(0,MAX_SET);if(!open.length)continue;
+      const sets=[];for(let mask=1;mask<1<<open.length;mask++){const s=open.filter((_,k)=>mask&1<<k);const u=usd(s.reduce((n,r)=>n+r.usd,0)),R=won(s.reduce((n,r)=>n+r.reportedKRW,0));
+        if(Math.abs(u-dUSD)<=0.01&&a.cash<=-u+0.01)sets.push({s,R,inBand:F>=R&&F<=R*(1+EXCHANGE_BAND)});}
+      if(!sets.length)continue;const fits=sets.filter(x=>x.inBand),tag=`${b.at}`;
+      if(fits.length>1){note('ambiguous:'+tag,`KIS exchanged ₩${F.toLocaleString('en-US')} for $${dUSD.toFixed(2)}, which fits more than one awaiting U.S. buy; none is booked from it.`);continue;}
+      if(!fits.length){note('band:'+tag,`KIS exchanged ₩${F.toLocaleString('en-US')} for $${dUSD.toFixed(2)}, outside 0 to 1.5% above the won the app expected; nothing is booked from it.`);continue;}
+      if(kr.some(t=>t>a.at&&t<=b.at)){note('inside:'+tag,`KIS exchanged ₩${F.toLocaleString('en-US')} for $${dUSD.toFixed(2)}, but a Korean reading came in between, so it is not taken from this pair.`);continue;}
+      const {s,R}=fits[0],krAfter=kr.some(t=>t>b.at);
+      // KIS's F split by each group's reported won; the last takes the rounding, so the parts total F exactly.
+      let given=0;for(const [k,r] of s.entries()){const f=k===s.length-1?F-given:won(F*r.reportedKRW/R);given+=f;const ex={F:f,at:b.at,evidence:catchUp?'us-exchange (catch-up)':'us-exchange'},prior=r.state==='unmatched'?{unmatchedThen:{expiredAt:r.expiredAt,reason:r.reason}}:{};
+        if(krAfter)this.bookExchanged(account,meta,{...r,...prior,exchange:ex},{released:r.state==='awaiting-kr'});
+        else this.put(account,r.key,{...r,...prior,state:'exchanged',exchange:ex});}
+      try{this.log?.('U.S. buy funding',`${s.flatMap(r=>r.orders??[]).join('+')}: KIS exchanged ₩${F.toLocaleString('en-US')} for $${dUSD.toFixed(2)} to pay ${s.length>1?'these U.S. buys':'this U.S. buy'} (seen in the U.S. balance${catchUp?', from the stored readings':''}); ${krAfter?'the Korean value no longer deducts it':'booked at the next Korean reading'}.`);}catch{}
+      done.push({keys:s.map(r=>r.key),F,R,at:b.at});const used=new Set(s.map(r=>r.key));groups=groups.filter(r=>!used.has(r.key));}
+    return done;}
+  // Books an exchanged group: booked/krw at its exchange, the kr-adjust leg R - F (KIS's won, not the reported won), and
+  // what the detector leaves out: R - F when the Korean reading shows the fall now (readKR), or R alone when the fall is
+  // behind and the deduction ends now (catch-up, awaiting-kr), or nothing when it already ended (catch-up, unmatched).
+  bookExchanged(account,m,r,{released=false,fallNow=false}={}){const R=won(krPartKRW(r)),F=r.exchange.F,d=won(R-F),day=seoulDate(r.exchange.at);
+    const {exchange,...rest}=r;this.put(account,r.key,{...rest,state:'booked',via:'krw',krPaidAt:exchange.at,exchangedKRW:F,evidence:exchange.evidence});
+    if(d)this.book(account,r.key,'kr-adjust',{market:'KR',amount:d,day,at:exchange.at,note:`Transfer between markets: KIS exchanged ₩${F.toLocaleString('en-US')} for the KRW of a U.S. buy, not the ₩${R.toLocaleString('en-US')} booked at its report.`});
+    m.explainedKR=(m.explainedKR??0)+(fallNow?d:released?R:0);return F;}
+  // The stored KIS readings for exchangeScan, since the oldest waiting group's report (none when the table is absent).
+  storedReadings(account){const g=this.rows(account).filter(r=>r.state==='awaiting-kr'||r.state==='unmatched'&&!r.krPaidAt);if(!g.length)return [];
+    try{return FundingTransfers.readingsFrom(this.db,account,Math.min(...g.map(r=>r.reportedAt??r.filledAt??r.settledAt??0))-60000);}catch{return [];}}
+  // Catch-up at start (awaiting-kr-design.md section 4): the scan over the stored readings for groups still awaiting-kr or
+  // unmatched with nothing booked. A group it books leaves those states, so it is never taken twice; an unmatched one it
+  // cannot book stays a candidate for a later start (the stored readings may have been incomplete). It writes the
+  // recorder's own rows and bookings only; a finished day's value is never rewritten here (that goes through a valuation
+  // correction with the user's preview). Nothing to do: nothing is written.
+  catchUp(account){return this.tx(()=>{const m=this.meta(account);if(!m)return [];
+    const done=this.exchangeScan(account,m,{readings:this.storedReadings(account),krReadAt:m.kr?.readAt??null,catchUp:true});
+    if(done.length)this.put(account,'#meta',m);return done;});}
+  // Stored readings for exchangeScan: broker_balances rows (only changed readings are stored) since a time, U.S. with its USD
+  // deposit and the won deposit, Korean with its time.
+  static readingsFrom(db,account,since){return db.prepare('SELECT market,at,payload FROM broker_balances WHERE account=? AND at>=? ORDER BY id').all(account,since).map(r=>{let p=null;try{p=JSON.parse(r.payload);}catch{return null;}
+    return r.market==='US'?{market:'US',at:r.at,cash:Number(p?.raw?.usd?.frcr_dncl_amt_2),dncl:Number(p?.raw?.summary?.tot_dncl_amt)}:{market:'KR',at:r.at};}).filter(Boolean);}
   // One Korean reading: the change in D+2 cash less the Korean fills seen meanwhile pays any shortfall awaiting it.
   observeKR(account,input){return this.tx(()=>this.readKR(account,input));}
   readKR(account,{korea,orders=[]}){
@@ -353,8 +428,13 @@ class FundingTransfers {
     const now=this.clock(),day=seoulDate(now),settled=Number.isFinite(korea.settledCash)?korea.settledCash:Number(korea.cash);if(!Number.isFinite(settled))return this.current(account);
     const m=this.meta(account)??{explainedKR:0,explainedUS:0,provisionalKRW:0,startedAt:now};const kr=orders.filter(o=>Number(o.filled)>0&&o.market!=='US'&&!String(o.accountKey??'').endsWith(':US'));
     const effects=Object.fromEntries(kr.map(o=>{const n=o?.resultCosts?.netCash;const e=Number.isFinite(n)?n:(o.side==='Buy'?-1:1)*(Number(o.filled)||0)*(Number(o.fillPrice)||0);return [String(o.id),e];}));
+    const krReadAt=Number.isFinite(Date.parse(korea?.timestamp))?Date.parse(korea.timestamp):now;
     const prev=m.kr,move=prev?settled-prev.settled-Object.entries(effects).reduce((n,[id,e])=>n+e-(prev.effects?.[id]??0),0):0;
     let left=move<0?-move:0;
+    // Exchange evidence: the first Korean reading after an exchange holds its fall (KIS's won deposit already showed it): the
+    // exchanged groups are booked here, and their falls are taken off what S3a-2 and P1 may still match, so no fall is used
+    // twice (two groups settled the same morning, one Korean reading).
+    {let fell=0;for(const r of this.rows(account).filter(x=>x.state==='exchanged'&&x.exchange&&krReadAt>x.exchange.at))fell+=this.bookExchanged(account,m,r,{fallNow:true});left=Math.max(0,left-fell);}
     // S3a (G1): the Korean fall lies between the previous Korean reading and this one; a U.S. leg booked here keeps the
     // window of the U.S. settlement reading that moved the U.S. figure (the row's window, from readUS).
     const prevKR=Number.isFinite(prev?.at)?prev.at:null;
@@ -411,7 +491,10 @@ class FundingTransfers {
       // pays it alone is KIS's own amount: the difference is booked here, so the Korean legs total what KIS exchanged.
       if(paid.length===1&&Number.isFinite(paid[0].krBookedKRW)){const d=won(paid[0].krBookedKRW-fall);
         if(d){this.book(account,paid[0].key,'kr-adjust',{market:'KR',amount:d,day,at:now,after:prevKR,note:`Transfer between markets: KIS exchanged ₩${fall.toLocaleString('en-US')} for the KRW part of a U.S. buy, not the ₩${Math.round(paid[0].krBookedKRW).toLocaleString('en-US')} booked at its report.`});m.explainedKR+=d;}}}
-    for(const r of this.rows(account).filter(x=>x.state==='awaiting-kr'))if(B.agedOut('KR',{fillAt:r.settledAt,now,n:1}).aged)this.unmatched(account,r,'no Korean cash fall paying it within one Korean business day of the U.S. settlement',now);
+    // Expiry (awaiting-kr-design.md section 3): the end of the deduction is the app ending an estimate, not money moving: its
+    // KRW is added to what the flow detector leaves out, so no deposit is detected from it; the line says what was not seen.
+    for(const r of this.rows(account).filter(x=>x.state==='awaiting-kr'))if(B.agedOut('KR',{fillAt:r.settledAt,now,n:1}).aged){m.explainedKR=(m.explainedKR??0)+won(krPartKRW(r));
+      this.unmatched(account,{...r,releasedExplained:true},'the app saw no Korean cash fall and no exchange in the U.S. readings paying it within one Korean business day of the U.S. settlement; the Korean value no longer deducts it, and that change is not counted as a deposit',now);}
     // P1: settled provisional KRW leaves with a Korean fall within the detector's tolerance (one entry, else the
     // oldest-first prefix), or expires after one Korean business day (a System line).
     {const entries=(m.provSettled??[]).slice().sort((a,b)=>a.at-b.at);let paidKeys=new Set();
@@ -427,6 +510,6 @@ class FundingTransfers {
       const keep=[];for(const e of entries){if(paidKeys.has(e.at+':'+e.krw))continue;
         if(now-e.at>PROV_LIFE_MS){try{this.log?.('U.S. buy funding not matched',`KRW ${Math.round(e.krw).toLocaleString('en-US')} KIS settled for U.S. buys the app could not attribute was not seen leaving Korean cash within 24 hours; it is no longer deducted.`);}catch{}continue;}keep.push(e);}
       m.provSettled=keep;}
-    m.kr={settled,effects,at:now};this.put(account,'#meta',m);return this.current(account);}
+    m.kr={settled,effects,at:now,readAt:krReadAt};this.put(account,'#meta',m);return this.current(account);}
 }
 module.exports={FundingTransfers,uniqueSet,BAND};

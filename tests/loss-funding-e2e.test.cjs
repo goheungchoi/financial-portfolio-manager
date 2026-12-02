@@ -143,7 +143,7 @@ else{
     w.to('2026-11-11T08:25:00');w.us(0,0,[o]);assert.equal(w.row('o1').state,'awaiting-kr');assert.equal(w.f.current('A').krwUnpaidKRW,134000,'still deducted');
     // Korean readings with no fall in the band, past one Korean business day.
     for(const s of ['2026-11-11T12:00:00','2026-11-12T09:00:00','2026-11-12T12:00:00','2026-11-20T09:00:00']){w.to(s);w.kr(3000000-(s.endsWith('12:00:00')?1000:0));}
-    const r=w.row('o1');assert.equal(r.state,'unmatched');assert.match(r.reason,/no Korean cash fall paying it/);assert.equal(w.f.current('A').krwUnpaidKRW,0);
+    const r=w.row('o1');assert.equal(r.state,'unmatched');assert.match(r.reason,/saw no Korean cash fall and no exchange in the U\.S\. readings paying it/);assert.equal(r.releasedExplained,true,'awaiting-kr-design.md: the end of the deduction is left out of the detector');assert.equal(w.f.current('A').krwUnpaidKRW,0);
     assert.equal(w.notes.length,1,'one System line');assert.match(w.notes[0].body,/o1/);assert.match(w.notes[0].body,/134,000/);
     assert.deepEqual(w.flows(),['funding:o1:out','funding:o1:in'],'no reversal, no other booking');
     // The K2 case ($50 of U.S. cash) with its exchange never seen: under the K1 step its KRW part is booked at the report

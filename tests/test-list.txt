@@ -319,3 +319,4 @@ tests/funding-words.test.cjs
 tests/lend-list.test.cjs
 tests/sizing-cash.test.cjs
 tests/feed-chip.test.cjs
+tests/exchange-evidence.test.cjs

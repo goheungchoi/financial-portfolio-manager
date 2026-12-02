@@ -651,6 +651,9 @@ app.whenReady().then(async () => {
   // C1d-2: the KRW part of each U.S. buy, booked once as a transfer where KIS's figures show it (funding-transfers.cjs).
   const fundingTransfers=new (require('./funding-transfers.cjs').FundingTransfers)(store.db,{performance,log:(title,body)=>{try{automation.log(require('node:crypto').randomUUID(),'System',title,body);}catch{}}});let lastFundingKR=null;
   fundingOf=account=>{try{return fundingTransfers.current(account);}catch{return null;}};
+  // Exchange evidence catch-up (awaiting-kr-design.md section 4): the scan over the stored readings for groups still
+  // waiting or unmatched with nothing booked; a booked group leaves those states; nothing written when nothing fits.
+  try{for(const {account} of store.db.prepare("SELECT DISTINCT account FROM funding_transfers WHERE key='#meta'").all())fundingTransfers.catchUp(account);}catch(e){try{automation.log(require('node:crypto').randomUUID(),'System','U.S. buy funding','The check of stored readings for U.S. buy payments failed: '+String(e?.message??e).slice(0,120));}catch{}}
   // S1a: a U.S. order settled by evidence or by age releases its funding commitment's filled part (one transaction).
   // S1b: a failing reading leaves one System line with its error code, at most once a minute per kind.
   const readingFailed=require('./reading-failures.cjs').readingFailures((title,message)=>automation.log(require('node:crypto').randomUUID(),'System',title,message));
