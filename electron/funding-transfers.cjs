@@ -41,6 +41,7 @@ function firstSet(cands,target,amount){if(!(target>0)||!cands.length)return null
   for(const m of masks){const s=c.filter((_,i)=>m&1<<i),t=s.reduce((x,r)=>x+amount(r),0);if(Math.abs(t-target)<=BAND*target)return s;}
   return null;}
 const won=v=>Math.round(v),usd=v=>Math.round(v*100)/100;
+const splitWon=(total,weights)=>{const sum=weights.reduce((n,w)=>n+w,0);let given=0;return weights.map((w,k)=>{const v=k===weights.length-1?total-given:won(sum>0?total*w/sum:0);given+=v;return v;});};
 // K1 step (m1/k1-design.md, cleared with C1-C3): a group KIS reported with part of it payable from U.S. money, USD first,
 // keeps its U.S. part (usOwedUSD, the U.S. money it can use; its KRW at the reading's rate, as usShare of KIS's KRW) owed
 // in the U.S.; only the rest of KIS's KRW is KRW, booked as the transfer pair (krUSD at that rate). The share is of the
@@ -402,10 +403,31 @@ class FundingTransfers {
   // Books an exchanged group: booked/krw at its exchange, the kr-adjust leg R - F (KIS's won, not the reported won), and
   // what the detector leaves out: R - F when the Korean reading shows the fall now (readKR), or R alone when the fall is
   // behind and the deduction ends now (catch-up, awaiting-kr), or nothing when it already ended (catch-up, unmatched).
-  bookExchanged(account,m,r,{released=false,fallNow=false}={}){const R=won(krPartKRW(r)),F=r.exchange.F,d=won(R-F),day=seoulDate(r.exchange.at);
+  bookExchanged(account,m,r,{released=false,fallNow=false}={}){const R=won(krPartKRW(r)),F=r.exchange.F,day=seoulDate(r.exchange.at);
     const {exchange,...rest}=r;this.put(account,r.key,{...rest,state:'booked',via:'krw',krPaidAt:exchange.at,exchangedKRW:F,evidence:exchange.evidence});
-    if(d)this.book(account,r.key,'kr-adjust',{market:'KR',amount:d,day,at:exchange.at,note:`Transfer between markets: KIS exchanged ₩${F.toLocaleString('en-US')} for the KRW of a U.S. buy, not the ₩${R.toLocaleString('en-US')} booked at its report.`});
-    m.explainedKR=(m.explainedKR??0)+(fallNow?d:released?R:0);return F;}
+    this.settleLegs(account,r.key,F,{day,at:exchange.at});
+    m.explainedKR=(m.explainedKR??0)+(fallNow?won(R-F):released?R:0);return F;}
+  // The sum of a group's Korean transfer legs as booked (its own flows); null without the performance record or when the
+  // group has no Korean leg at all (stored by a version that booked none: there is nothing to bring to KIS's figure).
+  krLegs(account,key,{except=null}={}){if(!this.performance)return null;const p='funding:'+key+':';
+    const legs=this.performance.flows(account).filter(x=>typeof x.id==='string'&&x.id.startsWith(p)&&x.market==='KR'&&x.id!==except);return legs.length?won(legs.reduce((n,x)=>n+x.amount,0)):null;}
+  // kr-adjust (kr-adjust-note.md): the leg that brings a group's Korean legs to exactly -F, KIS's won for it; nothing when
+  // they are within ₩1. The sentence names the won booked before it.
+  settleLegs(account,key,F,{day,at,after=null}){const B=this.krLegs(account,key);if(B==null)return 0;const d=won(-F-B);if(Math.abs(d)<=1)return 0;
+    this.book(account,key,'kr-adjust',{market:'KR',amount:d,day,at,after,note:`Transfer between markets: KIS took ₩${won(F).toLocaleString('en-US')} for the KRW of a U.S. buy, not the ₩${(-B).toLocaleString('en-US')} booked for it before.`});return d;}
+  // One-time repair at start (kr-adjust-note.md; the planner's route (a)): a group booked paid with KIS's won known (an
+  // exchange, exchangedKRW; or the fall it was paid by, paidKRW) whose Korean legs do not total it is corrected: its
+  // kr-adjust leg is replaced (same id, same day) by the one that does. 1.6.4 computed that leg from the re-rated reportedKRW,
+  // with the wrong sign. Groups booked before KIS's won was kept on the row are left as they are (nothing to correct from).
+  // Flows only, in the recorder's transaction; idempotent; one System line per group; nothing written when all agree.
+  repairAdjusts(account){return this.tx(()=>{const out=[];if(!this.performance)return out;
+    for(const r of this.rows(account)){if(!['booked','kr-paid'].includes(r.state))continue;const F=Number.isFinite(r.exchangedKRW)&&String(r.evidence??'').startsWith('us-exchange')?r.exchangedKRW:Number.isFinite(r.paidKRW)?r.paidKRW:null;if(F==null)continue;
+      const id='funding:'+r.key+':kr-adjust',leg=this.performance.flows(account).find(x=>x.id===id),A=leg?leg.amount:0,others=this.krLegs(account,r.key,{except:id});if(others==null)continue;const want=won(-F-others);
+      if(Math.abs(want-A)<=1)continue;const day=leg?.day??seoulDate(r.krPaidAt??this.clock());if(leg)this.performance.removeFlow(account,id);
+      if(Math.abs(want)>1)this.book(account,r.key,'kr-adjust',{market:'KR',amount:want,day,at:leg?.occurredBy??r.krPaidAt??this.clock(),note:`Transfer between markets: KIS took ₩${won(F).toLocaleString('en-US')} for the KRW of a U.S. buy, not the ₩${(-others).toLocaleString('en-US')} booked for it before.`});
+      out.push({key:r.key,day,from:A,to:Math.abs(want)>1?want:0});
+      try{this.log?.('U.S. buy funding corrected',`${(r.orders??[]).join('+')}: the transfer adjustment for this U.S. buy on ${day} was ₩${A.toLocaleString('en-US')} and is now ₩${(Math.abs(want)>1?want:0).toLocaleString('en-US')}, so the Korean transfer totals the ₩${won(F).toLocaleString('en-US')} KIS took. Only this transfer record changed; the account value was never affected.`);}catch{}}
+    return out;});}
   // The stored KIS readings for exchangeScan, since the oldest waiting group's report (none when the table is absent).
   storedReadings(account){const g=this.rows(account).filter(r=>r.state==='awaiting-kr'||r.state==='unmatched'&&!r.krPaidAt);if(!g.length)return [];
     try{return FundingTransfers.readingsFrom(this.db,account,Math.min(...g.map(r=>r.reportedAt??r.filledAt??r.settledAt??0))-60000);}catch{return [];}}
@@ -486,11 +508,14 @@ class FundingTransfers {
     const due=r=>B.agedOut('US',{fillAt:Number.isFinite(r.filledAt)?r.filledAt:r.reportedAt,now,n:1}).aged;
     const unpaid=this.rows(account).filter(x=>(x.state==='awaiting-kr'||x.state==='krw')&&due(x)).sort((a,b)=>(a.state==='awaiting-kr'?0:1)-(b.state==='awaiting-kr'?0:1)||(a.settledAt??a.reportedAt)-(b.settledAt??b.reportedAt));
     const paid=left>0?firstSet(unpaid,left,r=>krPartKRW(r)):null;
-    if(paid){const fall=won(left);left=0;for(const r of paid)this.put(account,r.key,r.state==='awaiting-kr'?{...r,state:'booked',krPaidAt:now,via:'krw'}:{...r,state:'kr-paid',krPaidAt:now});
-      // K1 step: a split group's KRW part was booked at the report (KIS's KRW less the U.S. part at that rate); the fall that
-      // pays it alone is KIS's own amount: the difference is booked here, so the Korean legs total what KIS exchanged.
-      if(paid.length===1&&Number.isFinite(paid[0].krBookedKRW)){const d=won(paid[0].krBookedKRW-fall);
-        if(d){this.book(account,paid[0].key,'kr-adjust',{market:'KR',amount:d,day,at:now,after:prevKR,note:`Transfer between markets: KIS exchanged ₩${fall.toLocaleString('en-US')} for the KRW part of a U.S. buy, not the ₩${Math.round(paid[0].krBookedKRW).toLocaleString('en-US')} booked at its report.`});m.explainedKR+=d;}}}
+    if(paid){const fall=won(left);left=0;const shares=splitWon(fall,paid.map(r=>krPartKRW(r)));
+      paid.forEach((r,k)=>this.put(account,r.key,r.state==='awaiting-kr'?{...r,state:'booked',krPaidAt:now,via:'krw',paidKRW:shares[k]}:{...r,state:'kr-paid',krPaidAt:now,paidKRW:shares[k]}));
+      // kr-adjust (found in live use, kr-adjust-note.md): each paid group's Korean legs are brought to exactly what KIS took
+      // (its share of the fall), from the legs actually booked for it (the report's leg stays at the figure of that day when
+      // KIS later re-rates the reported total). What the detector leaves out is as before: a split group paid alone keeps
+      // its krBookedKRW - fall; a plain group adds nothing (its release and the fall differ only by the re-rating and spread).
+      paid.forEach((r,k)=>this.settleLegs(account,r.key,shares[k],{day,at:now,after:prevKR}));
+      if(paid.length===1&&Number.isFinite(paid[0].krBookedKRW)){const d=won(paid[0].krBookedKRW-fall);if(d)m.explainedKR+=d;}}
     // Expiry (awaiting-kr-design.md section 3): the end of the deduction is the app ending an estimate, not money moving: its
     // KRW is added to what the flow detector leaves out, so no deposit is detected from it; the line says what was not seen.
     for(const r of this.rows(account).filter(x=>x.state==='awaiting-kr'))if(B.agedOut('KR',{fillAt:r.settledAt,now,n:1}).aged){m.explainedKR=(m.explainedKR??0)+won(krPartKRW(r));

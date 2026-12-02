@@ -57,11 +57,15 @@ const K2=C(300,{exchange:{debitCash:300,krw:126471,afterCash:300}});
 
 test('M6 and P2 (a) dense: exactly one transfer pair on 10-17, booked by the recorder; series as today with the hold',()=>{
   const w=run(P2A(true)),o=run(P2A(true),{old:true});
-  assert.deepEqual(flowList(w),[['10-17','KR',-708218,'transfer',''],['10-17','US',537.18,'transfer','']],'one pair, not two');
+  // kr-adjust (kr-adjust-note.md, the planner's ruling): when the Korean fall pays the group on 10-20, its Korean legs are
+  // brought to what KIS took; before, the difference from the report's leg showed as a Korean loss that day.
+  assert.deepEqual(flowList(w),[['10-17','KR',-708218,'transfer',''],['10-17','US',537.18,'transfer',''],['10-20','KR',-3603,'transfer','']],'one pair, and the adjust at the payment');
   assert.ok(w.flows().every(x=>x.source==='funding'&&x.id.startsWith('funding:')),'booked by the recorder');
-  assert.deepEqual(flowList(o).map(x=>x.slice(0,4)),flowList(w).map(x=>x.slice(0,4)),'the same pair as the detector booked before this step');
-  for(const k of ['KRW','USD','COMBINED'])assert.deepEqual(pnl(w,k),pnl(o,k),k);
-  const kr=pnl(w,'KRW');assert.deepEqual(['10-17','10-18','10-19','10-20'].map(d=>kr[d]),[0,0,0,-3603]);assert.equal(pnl(w,'USD')['10-17'],-6.01);
+  assert.deepEqual(flowList(o).map(x=>x.slice(0,4)),flowList(w).slice(0,2).map(x=>x.slice(0,4)),'the same pair as the detector booked before this step');
+  // A transfer between the markets is not a flow of the combined account: USD and combined are as before; Korea alone moves.
+  for(const k of ['USD','COMBINED'])assert.deepEqual(pnl(w,k),pnl(o,k),k);
+  {const a=pnl(w,'KRW'),b=pnl(o,'KRW');for(const d of Object.keys(b))assert.equal(a[d],d==='10-20'?b[d]+3603:b[d],'KRW '+d);}
+  const kr=pnl(w,'KRW');assert.deepEqual(['10-17','10-18','10-19','10-20'].map(d=>kr[d]),[0,0,0,0]);assert.equal(pnl(w,'USD')['10-17'],-6.01);
 });
 test('P2 (a) with an app start between fill and report: the same as dense (K1 needs no fresh reading)',()=>{
   const dense=run(P2A(true)),w=world();const rs=P2A(false);for(const [i,r] of rs.entries()){if(i===3)w.restart();w.step(r);}for(const h of [3,8,30])w.step({...rs.at(-1),at:rs.at(-1).at+h*3600000});
