@@ -41,8 +41,11 @@ class LendList{
   finishRow(id,payload){this.db.prepare('UPDATE lend_list_reads SET payload=? WHERE id=?').run(JSON.stringify(payload),id);}
   // Whether today's whole read is due: short selling on, connected, a Korean trading day, at or after 08:40 KST, no complete
   // read today, fewer than 3 tries today, the last one at least 10 minutes ago, none running.
-  due({now=this.clock(),shortsOn=false,connected=false,tradingDay=false}={}){
-    const m=kstMinute(now);if(!shortsOn||!connected||!tradingDay||this.running||m<START_MIN||m>=QUIET_FROM&&m<QUIET_TO)return false;const today=this.readsOn(kstDay(now));
+  // limited: KIS refused a request of the other daily read (the rights records) for its limit today: one shared mark ends
+  // both reads for the day (KIS's limit is shared; the planner's ruling).
+  rateLimitedOn(day){return this.readsOn(day).some(r=>r.error==='RATE_LIMITED');}
+  due({now=this.clock(),shortsOn=false,connected=false,tradingDay=false,limited=false}={}){
+    const m=kstMinute(now);if(!shortsOn||!connected||!tradingDay||limited||this.running||m<START_MIN||m>=QUIET_FROM&&m<QUIET_TO)return false;const today=this.readsOn(kstDay(now));
     const daily=today.filter(r=>r.kind!=='refresh');if(today.some(r=>r.complete||r.error==='RATE_LIMITED')||daily.length>=TRIES_PER_DAY)return false;const last=daily.at(-1),any=this.reads(1)[0];
     return (!last||now-last.startedAt>=RETRY_MS)&&(!any||now-any.startedAt>=RETRY_MS);}
   // Stage L2: whether a refresh may start now that one is needed (a short candidate in a review's context, or the ticket
@@ -51,10 +54,10 @@ class LendList{
   // 10 minutes ago or more; at most REFRESHES_PER_DAY refreshes today; none after a request-limit refusal today.
   refreshDue({needed=false,...g}={}){return needed&&this.refreshWhy(g)===null;}
   // Why a refresh (or Read now) may not start now, in plain words, or null. anyTime: Read now with READ_NOW_ANY_TIME on.
-  refreshWhy({now=this.clock(),shortsOn=false,connected=false,tradingDay=false,anyTime=false}={}){const m=kstMinute(now);
+  refreshWhy({now=this.clock(),shortsOn=false,connected=false,tradingDay=false,anyTime=false,limited=false}={}){const m=kstMinute(now);
     if(!shortsOn)return 'short selling is off';if(!connected)return 'not connected';if(this.running)return 'a read is running';
     if(m>=QUIET_FROM&&m<QUIET_TO)return 'the market is opening (08:55 to 09:10)';if(!anyTime&&(!tradingDay||m<REFRESH_FROM||m>=REFRESH_TO))return 'outside 09:10 to 15:30 on a trading day';
-    const today=this.readsOn(kstDay(now));if(today.some(r=>r.error==='RATE_LIMITED'))return 'KIS\'s request limit was reached today';
+    const today=this.readsOn(kstDay(now));if(limited||today.some(r=>r.error==='RATE_LIMITED'))return 'KIS\'s request limit was reached today';
     if(today.filter(r=>r.kind==='refresh').length>=REFRESHES_PER_DAY)return 'the day\'s limit is reached';
     const last=this.reads(1)[0];if(last&&now-last.startedAt<RETRY_MS)return 'read less than 10 minutes ago';return null;}
   // Stage L4: what Short & leverage shows: the state of the list, KIS's industry groups with their stocks (most shares

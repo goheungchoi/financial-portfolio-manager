@@ -693,10 +693,12 @@ app.whenReady().then(async () => {
   // with short selling on and KIS connected, on a Korean trading day (the KIS calendar's closed days), from 08:40 KST, at
   // most 3 tries a day 10 minutes apart. Each page is its own queued request through kisService, behind orders and stops.
   const lendList=new (require('./lend-list.cjs').LendList)(store.db);automation.lendList=lendList;
+  // Dividends D1: made here, before the gates, so both daily reads share one request-limit mark.
+  const kisRights=new (require('./kis-rights.cjs').KisRights)(store.db);
   // The gates both reads share, and one start for either (stage L2: a refresh is the same whole read, kind 'refresh').
   const lendGates=()=>{const now=Date.now(),L=require('./lend-list.cjs'),B=require('./business-days.cjs');const closed=new Set([...(automation.closedDays??[]),...(automation.officialClosedDays?.()??[])]);
     const tradingDay=B.isBusinessDay('KR',L.kstDay(now),{krOpen:d=>closed.has(d)?false:null});
-    return {now,tradingDay,shortsOn:automation.shortsEnabled?.()===true,connected:kisState.status==='connected'&&Boolean(kisState.snapshot?.accountKey)&&kisState.snapshot?.environment==='live',
+    return {now,tradingDay,limited:kisRights.rateLimitedOn(L.kstDay(now))||lendList.rateLimitedOn(L.kstDay(now)),shortsOn:automation.shortsEnabled?.()===true,connected:kisState.status==='connected'&&Boolean(kisState.snapshot?.accountKey)&&kisState.snapshot?.environment==='live',
       // Read now at any time (READ_NOW_ANY_TIME): the same stops without the trading-day one; on a closed day it reads KIS's list as it stands.
       stillOkAnyDay:()=>automation.shortsEnabled?.()!==true?'short selling turned off':kisState.status!=='connected'||kisState.snapshot?.environment!=='live'?'KIS disconnected':null,
       stillOk:()=>automation.shortsEnabled?.()!==true?'short selling turned off':kisState.status!=='connected'||kisState.snapshot?.environment!=='live'?'KIS disconnected':!B.isBusinessDay('KR',L.kstDay(Date.now()),{krOpen:d=>closed.has(d)?false:null})?'not a trading day':null};};
@@ -710,6 +712,14 @@ app.whenReady().then(async () => {
   // (lending:refresh). From stage L3 that context reads the stored figures with their read time (key `lending`); the next one gets the fresh ones. A dry run builds the same context, so it can start a refresh too.
   const lendRefresh=()=>{try{const g=lendGates();if(!lendList.refreshDue({...g,needed:true}))return false;startLendRead('refresh',g.stillOk);return true;}catch{return false;}};
   automation.lendRefresh=()=>{lendRefresh();};
+  // Dividends D1 (kis-rights.cjs): KIS's account rights record, read once each Korean trading day from 16:00 KST on the live
+  // account, every page its own request in the KIS line (the lending list's discipline); stored as KIS returned it and shown
+  // in Fees & taxes. Nothing is converted into income here.
+  const startRightsRead=()=>{const account=kisState.snapshot.accountKey,startedFor=`${account}|${kisState.snapshot.environment}`,same=()=>`${kisState.snapshot?.accountKey}|${kisState.snapshot?.environment}`===startedFor;
+    void kisRights.readAll({account,page:async p=>{if(!same())throw new Error('ACCOUNT_CHANGED');const r=await kisService.request('rights-page',p);if(!same())throw new Error('ACCOUNT_CHANGED');return r;},
+      log:(title,body)=>{try{automation.log(require('node:crypto').randomUUID(),'System',title,body);}catch{}},stillOk:()=>kisState.status!=='connected'||kisState.snapshot?.environment!=='live'?'KIS disconnected':!same()?'another account':null}).catch(()=>{});};
+  setInterval(()=>{try{const g=lendGates();if(kisRights.due({now:g.now,connected:g.connected,tradingDay:g.tradingDay,limited:g.limited}))startRightsRead();}catch{}},60000).unref?.();
+  ipcMain.handle('rights:get',event=>{authorize(event);const account=kisState.snapshot?.environment==='live'?kisState.snapshot?.accountKey:null;return account?kisRights.view(account):{rows:[],lastRead:null};});
   // Stage L3: a stock's KIS index-industry name from the master the app downloads (securities.sector → index_codes), "ETF/ETN"
   // for those, else null. KIS's own groups, kept apart from the app's 11 sectors.
   automation.kisIndustry=symbol=>{const sec=master.get(symbol);if(!sec)return null;if(['etf','etn'].includes(sec.type))return 'ETF/ETN';return master.indexName(sec.sector)??null;};

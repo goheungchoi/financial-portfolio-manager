@@ -76,6 +76,9 @@ process.parentPort.on('message',async ({data})=>{
     if(['orders','profit'].includes(operation)) {
       process.parentPort.postMessage({id,ok:true,snapshot:await client.getActivity(operation,data.startDate,data.endDate)});return;
     }
+    if(operation==='rights-page') {
+      process.parentPort.postMessage({id,ok:true,snapshot:await client.rightsPage({kind:data.kind,start:data.start,end:data.end,fk:data.fk,nk:data.nk,continuation:data.continuation})});return;
+    }
     if(operation==='lend-list-page') {
       process.parentPort.postMessage({id,ok:true,snapshot:await client.lendListPage({fk:data.fk,nk:data.nk,continuation:data.continuation})});return;
     }

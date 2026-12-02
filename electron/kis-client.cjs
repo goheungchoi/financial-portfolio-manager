@@ -397,6 +397,15 @@ class KisReadOnlyClient {
   // Its own short bound (review of L1): a 5-second timeout and no retry, so a stop waits at most about that behind a page.
   // A list page never signs in (review of L1): with no valid token held it fails at once (the read ends partial) and the
   // app's next ordinary request signs in as today.
+  // Dividends D1 (kis-rights.cjs): one page of KIS's account rights record (CTRGA011R, live only), with the lending list's
+  // discipline: never signs in (no valid token: TOKEN_NOT_HELD), a 5 s bound, no retry. kind: INQR_DVSN 01, 02 or 03.
+  async rightsPage({kind='03',start,end,fk='',nk='',continuation='',timeoutMs=5000}={}){
+    if(this.#credentials.environment!=='live')throw new KisError('FEATURE_UNAVAILABLE');if(!['01','02','03'].includes(kind)||![start,end].every(d=>/^\d{8}$/.test(String(d??''))))throw new KisError('INVALID_REQUEST');
+    if(!(this.#token&&Date.now()<this.#expires))throw new KisError('TOKEN_NOT_HELD');await this.wait(550);
+    const params=new URLSearchParams({CANO:this.#credentials.accountNumber,ACNT_PRDT_CD:this.#credentials.accountProductCode,INQR_DVSN:kind,CUST_RNCNO25:'',HMID:'',INQR_STRT_DT:start,INQR_END_DT:end,RGHT_TYPE_CD:'',PDNO:'',PRDT_TYPE_CD:'',CTX_AREA_FK100:typeof fk==='string'?fk:'',CTX_AREA_NK100:typeof nk==='string'?nk:''});
+    const result=await this.request('/uapi/domestic-stock/v1/trading/period-rights?'+params,{method:'GET',headers:{'content-type':'application/json',authorization:'Bearer '+this.#token,appkey:this.#credentials.appKey,appsecret:this.#credentials.appSecret,tr_id:'CTRGA011R',custtype:'P',tr_cont:continuation==='N'?'N':''},timeoutMs,noRetry:true});
+    const body=result.body;if(body.rt_cd!=='0')throw rejected(body);
+    return {rows:Array.isArray(body.output)?body.output:[],more:['M','F'].includes(result.continuation),fk:typeof body.ctx_area_fk100==='string'?body.ctx_area_fk100:'',nk:typeof body.ctx_area_nk100==='string'?body.ctx_area_nk100:''};}
   async lendListPage({fk='',nk='',continuation='',timeoutMs=5000}={}){
     if(!(this.#token&&Date.now()<this.#expires))throw new KisError('TOKEN_NOT_HELD');await this.wait(550);
     const params=new URLSearchParams({EXCG_DVSN_CD:'00',PDNO:'',THCO_STLN_PSBL_YN:'Y',INQR_DVSN_1:'1',CTX_AREA_FK200:typeof fk==='string'?fk:'',CTX_AREA_NK100:typeof nk==='string'?nk:''});
