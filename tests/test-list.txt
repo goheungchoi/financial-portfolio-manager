@@ -322,3 +322,4 @@ tests/feed-chip.test.cjs
 tests/exchange-evidence.test.cjs
 tests/kr-adjust.test.cjs
 tests/kis-rights.test.cjs
+tests/dividend-suggest.test.cjs

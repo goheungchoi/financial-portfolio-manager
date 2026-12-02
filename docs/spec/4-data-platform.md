@@ -285,7 +285,7 @@ here; parts 2 and 3 describe them.
 | `trade_history_gaps` | trade-history.cjs:48 | account PK, payload JSON | date ranges of the U.S. history not read whole | trade-history.cjs | one row per account |
 | `trade_history_jobs` | trade-history.cjs:66 | account PK, payload JSON | an unfinished history import job | trade-history.cjs | one row per account |
 | `tax_profile` | tax-profile.cjs:45 | id=1, payload JSON | the taxpayer profile and linked accounts (no identifiers) | TaxProfile | one row |
-| `income_events` | income-events.cjs:31 | id PK, account, payload JSON | one dividend, distribution or interest payment | IncomeEvents | user removal |
+| `income_events` | income-events.cjs:31 | id PK, account, payload JSON | one dividend, distribution or interest payment; one confirmed from a KIS rights record keeps that record's key as `rightsKey` | IncomeEvents | user removal |
 | `income_declarations` | income-events.cjs:31 | year PK, payload JSON | the user's declaration for a tax year | IncomeEvents | kept |
 
 **Market data, research, news, discovery**

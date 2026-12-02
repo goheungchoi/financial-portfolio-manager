@@ -79,4 +79,31 @@ class KisRights{
       .sort((a,b)=>(b.payDate?'1'+b.payDate:'0'+str(b.recordDate)).localeCompare(a.payDate?'1'+a.payDate:'0'+str(a.recordDate))||a.key.localeCompare(b.key));// paid first, newest first; then those with no pay date yet
     const last=this.reads(1)[0]??null;return {rows,lastRead:last?{at:last.startedAt,complete:Boolean(last.complete),state:last.state,...(last.reason?{reason:last.reason}:{})}:null};}
 }
-module.exports={KisRights,KINDS,START_MIN,TRIES_PER_DAY,RETRY_MS,PAGE_GAP_MS,PAGE_CAP,MONTHS_BACK,keyOf,kstDay,periodStart};
+// Dividends D2: suggestions for the "Dividend" button on a detected Korean deposit. No real Korean row has been seen yet,
+// so whether KIS's amount (last_alct_amt) is before or after tax is not known: a row is offered when its pay date is within
+// SUGGEST_DAYS Korean business days of the flow's day and the flow's amount equals the row's amount less its tax (the
+// amount read as gross) or the row's amount itself (read as net), to the won (₩1, the income ledger's own reconciliation
+// tolerance); the reading that matched is said. A row already recorded as income (its key on an income record) is never
+// offered again. Only KIS's own figures, offered for the user to check and edit; nothing is filled in or submitted by
+// itself. At most 3, closest pay date first. A U.S. flow gets none (U.S. estimates are stage D3).
+const SUGGEST_DAYS=3,SUGGEST_WON=1;
+function suggestFor(flow,view,{closedDays=new Set(),usedKeys=new Set()}={}){if(!flow||flow.market!=='KR'||!(flow.amount>0)||!/^\d{4}-\d{2}-\d{2}$/.test(String(flow.day??'')))return [];const B=require('./business-days.cjs');
+  const iso=d=>/^\d{8}$/.test(String(d??''))?`${d.slice(0,4)}-${d.slice(4,6)}-${d.slice(6)}`:null;const opts={krOpen:d=>closedDays.has(d)?false:null};
+  const gap=(a,b)=>a<=b?B.businessDaysBetween('KR',a,b,opts):B.businessDaysBetween('KR',b,a,opts);const out=[];
+  for(const r of view?.rows??[]){const pay=iso(r.payDate);if(!pay||usedKeys.has(r.key)||!Number.isFinite(r.amount)||!/^[0-9A-Z]{6}$/.test(String(r.symbol??'')))continue;const days=gap(pay,flow.day);if(days>SUGGEST_DAYS)continue;const tax=Number.isFinite(r.tax)?r.tax:0;
+    const reading=Math.abs(flow.amount-(r.amount-tax))<=SUGGEST_WON?'gross':Math.abs(flow.amount-r.amount)<=SUGGEST_WON?'net':null;if(!reading)continue;
+    out.push({key:r.key,symbol:r.symbol,name:r.name,type:r.type,payDate:pay,amount:r.amount,tax,reading,gross:reading==='gross'?r.amount:r.amount+tax,days});}
+  return out.sort((a,b)=>a.days-b.days||a.key.localeCompare(b.key)).slice(0,3);}
+// KIS's one tax figure split into national and local as the statutory rule makes them (local = 10% of national, truncated
+// to 10 won): the national figure n with n + truncate10(n/10) = tax, nearest the plain 10:1 split; else that plain split.
+function splitTax(tax){const t=Math.round(tax),n0=Math.round(t/1.1);for(let d=0;d<=40;d++)for(const n of [n0-d,n0+d])if(n>=0&&n<=t&&n+Math.floor(n/100)*10===t)return {krNational:n,krLocal:t-n};return {krNational:n0,krLocal:t-n0};}
+// The income record from the user's confirmed figures for a detected Korean deposit and the KIS row they confirmed (row: a
+// current suggestion for this deposit, looked up again by the engine): the net is the deposit; gross and tax must add up to
+// it to the won, and the tax may not exceed half the gross; the record carries KIS's pay date (its tax year) and the row's
+// key (so the row is not used twice, and a later automatic stage can tell these records apart); no foreign withholding.
+function incomeFromDetails(flow,d,row){if(!d||typeof d!=='object')return null;if(!row)throw new Error('INCOME_RECORD_GONE');const sym=String(d.symbol??'').trim().toUpperCase();const gross=Number(d.gross),tax=Number(d.tax);
+  if(!/^[0-9A-Z]{6}$/.test(sym)||!Number.isFinite(gross)||!Number.isFinite(tax)||gross<0||tax<0||gross>1e12)throw new Error('INVALID_REQUEST');
+  if(sym!==String(row.symbol??'').trim().toUpperCase())throw new Error('INCOME_STOCK_NOT_RECORD');
+  if(tax>gross*0.5)throw new Error('INCOME_TAX_TOO_HIGH');if(Math.abs(gross-tax-flow.amount)>SUGGEST_WON)throw new Error('INCOME_FIGURES_DO_NOT_ADD_UP');
+  return {symbol:sym,gross:Math.round(gross),...splitTax(tax),foreignWithholding:0,payDate:row.payDate,rightsKey:row.key};}
+module.exports={suggestFor,incomeFromDetails,splitTax,SUGGEST_DAYS,SUGGEST_WON,KisRights,KINDS,START_MIN,TRIES_PER_DAY,RETRY_MS,PAGE_GAP_MS,PAGE_CAP,MONTHS_BACK,keyOf,kstDay,periodStart};

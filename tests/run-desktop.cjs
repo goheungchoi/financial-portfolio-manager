@@ -29,6 +29,7 @@ const cases=[
   ['Shorts on: Start on Claude with short selling on asks the dry run, then Start works; turning short selling on while running is refused on screen','shorts-desktop.cjs',['--mode=claude'],data('shorts-claude')],
   ["Stocks KIS lends: the lending list by KIS industry in Short & leverage, a short's own check apart, Read now with its reason, both themes",'lending-desktop.cjs',[],data('lending')],
   ["KIS's rights records: Fees & taxes lists KIS's record of dividends and other rights, newest pay date first, KIS's figures, not paid yet last, nothing recorded as income, both themes",'rights-desktop.cjs',[],data('rights')],
+  ["Dividend on a detected Korean deposit: a matching KIS rights record's figures offered in a form, edited and recorded by the user as income with stock, gross and tax, both themes",'dividend-desktop.cjs',[],data('dividend')],
   ["Sectors: Holdings rows and the allocation by sector, the editor's source lines, your label wins and clears, Assign again",'sectors-desktop.cjs',[],data('sectors')],
   ["Phone control: the switch and its confirmation, the PIN, each connection state from a stand-in worker, the lock and Unlock, Home's line, off",'phone-desktop.cjs',[],data('phone')],
   ['Claude trading with several orders: Start, Stop with a dry run that no longer counts, and the refusal sentence','claude-start-stop-desktop.cjs',[],data('claude-start-stop')],

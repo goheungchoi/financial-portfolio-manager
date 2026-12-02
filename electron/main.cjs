@@ -845,8 +845,21 @@ app.whenReady().then(async () => {
   ipcMain.handle('performance:confirm-flow',performanceAction(id=>{if(!kisState.snapshot||typeof id!=='string')throw new Error('INVALID_REQUEST');performance.confirmFlow(kisState.snapshot.accountKey,id);}));
   ipcMain.handle('performance:remove-flow',performanceAction(id=>{if(!kisState.snapshot||typeof id!=='string')throw new Error('INVALID_REQUEST');performance.removeFlow(kisState.snapshot.accountKey,id);try{flowDetector.noteRemoved(kisState.snapshot.accountKey,id);}catch{}}));
   // A detected inflow that was a dividend or interest becomes an income record, not a deposit: returns count it as income.
-  ipcMain.handle('performance:flow-is-income',performanceAction(id=>{const account=kisState.snapshot?.accountKey;if(!account||typeof id!=='string')throw new Error('INVALID_REQUEST');const flow=performance.flows(account).find(f=>f.id===id);if(!flow?.detected||flow.transfer||!(flow.amount>0))throw new Error('INVALID_FLOW');
-    costs.addIncome({symbol:'UNSPECIFIED',category:'dividend',payDate:flow.day,currency:flow.market==='US'?'USD':'KRW',country:flow.market==='US'?'US':'KR',net:flow.amount,gross:null,source:'detected-flow'});performance.removeFlow(account,id);try{flowDetector.noteRemoved(account,id);}catch{}}));
+  // Dividends D2: the KIS rights records that could be this detected Korean deposit (kis-rights.cjs suggestFor), for the user
+  // to check and edit; and the action takes the user's confirmed stock, gross and tax (validated: gross less tax is the
+  // flow's amount). Without details it records as before (UNSPECIFIED, net only).
+  // The KIS rows on offer for a detected deposit: live only; a key already on this account owner's income records is used.
+  const incomeRows=(account,flow)=>{if(kisState.snapshot?.environment!=='live')return [];const closedDays=new Set([...(automation.closedDays??[]),...(automation.officialClosedDays?.()??[])]);
+    const owner=require('./tax-profile.cjs').ownerAccount(account);const usedKeys=new Set(costs.income.list(new Set([owner])).map(e=>e.rightsKey).filter(Boolean));
+    return require('./kis-rights.cjs').suggestFor(flow,kisRights.view(account),{closedDays,usedKeys});};
+  ipcMain.handle('performance:income-suggestions',(event,id)=>{authorize(event);const account=kisState.snapshot?.accountKey;if(!account||typeof id!=='string')return {suggestions:[]};const flow=performance.flows(account).find(f=>f.id===id);
+    if(!flow?.detected||flow.transfer||!(flow.amount>0))return {suggestions:[]};
+    try{return {suggestions:incomeRows(account,flow)};}catch(error){console.warn('[income] suggestions failed:',error?.message??error);return {suggestions:[],error:'SUGGESTIONS_FAILED'};}});
+  ipcMain.handle('performance:flow-is-income',performanceAction((id,details)=>{const account=kisState.snapshot?.accountKey;if(!account||typeof id!=='string')throw new Error('INVALID_REQUEST');const flow=performance.flows(account).find(f=>f.id===id);if(!flow?.detected||flow.transfer||!(flow.amount>0))throw new Error('INVALID_FLOW');
+    // The KIS row the user confirmed, looked up again: it must still be a suggestion for this deposit (live, not used).
+    const KR=require('./kis-rights.cjs');const row=details!=null&&flow.market==='KR'?incomeRows(account,flow).find(s=>s.key===details?.key)??null:null;
+    const given=details!=null&&flow.market==='KR'?KR.incomeFromDetails(flow,details,row):null;
+    costs.addIncome({symbol:given?.symbol??'UNSPECIFIED',category:'dividend',payDate:given?.payDate??flow.day,currency:flow.market==='US'?'USD':'KRW',country:flow.market==='US'?'US':'KR',net:flow.amount,gross:given?.gross??null,...(given?{krNational:given.krNational,krLocal:given.krLocal,foreignWithholding:0,rightsKey:given.rightsKey}:{}),source:'detected-flow'});performance.removeFlow(account,id);try{flowDetector.noteRemoved(account,id);}catch{}}));
   ipcMain.handle('performance:refresh-benchmarks',performanceAction(()=>refreshBenchmarks()));
   // Macro inputs (ECOS / FRED) through the provider worker, refreshed every 6 hours while the app is open.
   // UI tests seed a snapshot and never reach the network.

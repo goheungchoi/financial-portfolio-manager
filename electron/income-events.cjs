@@ -11,7 +11,7 @@ function validate(v){
   if(!/^(\d{6}|(NASD|NYSE|AMEX):[A-Z][A-Z0-9.-]{0,14}|[A-Z0-9:.-]{1,24})$/.test(e.symbol??'')||!CATEGORIES.includes(e.category)||!/^\d{4}-\d{2}-\d{2}$/.test(e.payDate??'')||!['KRW','USD'].includes(e.currency)||!/^[A-Z]{2}$/.test(e.country??''))throw new Error('INVALID_INCOME_EVENT');
   const f={gross:num(e.gross),foreignWithholding:num(e.foreignWithholding),krNational:num(e.krNational),krLocal:num(e.krLocal),net:num(e.net),fxRate:num(e.fxRate)};
   if(!Object.values(f).every(ok)||f.net==null&&f.gross==null)throw new Error('INVALID_INCOME_EVENT');
-  return {symbol:e.symbol,category:e.category,payDate:e.payDate,fiscalYear:Number.isInteger(e.fiscalYear)?e.fiscalYear:null,currency:e.currency,country:e.country,...f,source:['broker','entered','detected-flow'].includes(e.source)?e.source:'entered',specialRegime:'not assessed'};
+  return {symbol:e.symbol,category:e.category,payDate:e.payDate,fiscalYear:Number.isInteger(e.fiscalYear)?e.fiscalYear:null,currency:e.currency,country:e.country,...f,source:['broker','entered','detected-flow'].includes(e.source)?e.source:'entered',...(typeof e.rightsKey==='string'&&e.rightsKey&&e.rightsKey.length<=120?{rightsKey:e.rightsKey}:{}),specialRegime:'not assessed'};
 }
 // Expected Korean withholding on a payment: 14% national (10% of it local) on domestic income; on foreign income the
 // foreign tax already withheld is credited against the 14%, so a U.S. dividend withheld at the 15% treaty rate owes no
