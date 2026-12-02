@@ -236,7 +236,7 @@ test('stage L3: shaping keeps the header and tradable and drops the KIS-industry
   assert.deepEqual(fn(full),{basis:'b',listReadAt:'t',complete:true,stocks:2,withShares:1,tradable:{'990001':3}});
   const RI=require('../electron/review-instructions.cjs');assert.equal(RI.fingerprint(),'1004c642ceabd60d');assert.equal(RI.fingerprint('proposed'),'4125be8df9bf2e10');assert.equal(RI.INSTRUCTIONS_VERSION,'review 2026-11-25.5');
   const scout=require('../electron/scout.cjs');assert.ok(scout.SCREEN_TOOL.description.includes('In a scout run lendable(S) is KIS\'s tradable shares'));assert.ok(!scout.REVIEW_SCREEN_TOOL.description.includes('lendable'),'the review\'s screen tool untouched');
-  assert.equal(RI.SCOUT_INSTRUCTIONS_VERSION,'scout 2026-12-01b');assert.ok(RC);
+  assert.equal(RI.SCOUT_INSTRUCTIONS_VERSION,'scout 2026-12-03');assert.ok(RC);
 });
 
 test('stage L3: lendable(S) in a scout screen script: the shares, unknown when not on the list or none stored (said once), never a failure; not available in a review\'s run',async()=>{

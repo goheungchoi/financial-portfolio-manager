@@ -43,7 +43,7 @@ test('the block: both periods per holding, side by side, never one picked; group
   assert.deepEqual(out.groups,[{name:'Core',plannedPct:40,actualPct:30.2},{name:'Swing',plannedPct:20,actualPct:22.4}]);
   // Cash is equity less the holdings (found in live use; KIS's deposit may still hold the day's purchases): 380,000 won of 1,160,000.
   assert.deepEqual(out.cash,{plannedPct:30,actualPct:32.8});assert.ok(Math.abs(out.groups.reduce((n,g)=>n+g.actualPct,0)+out.notInAGroup.actualPct+out.cash.actualPct-100)<=0.2,'adds to 100');assert.deepEqual(out.notInAGroup,{actualPct:14.7});
-  assert.match(out.basis,/whole account the plan covers, in won/);assert.match(out.basis,/not added together/);
+  assert.match(out.basis,/whole account the plan covers, in won/);assert.doesNotMatch(out.basis,/native market/,'item F: one basis, the whole account');
   // No exchange rate: U.S. values not known, said, never guessed.
   const nofx=P.build({holdings:[{symbol:'NASD:FXTA',quantity:2,price:100,market:'US'}],markets:[{market:'US',equity:200,cash:0}],usdKRW:null,record,fills:[],now});assert.equal(nofx.cash.actualPct,'not known');
   // An older plan without groups: not stated. No plan: the holdings' purchase periods only.
@@ -58,7 +58,7 @@ test('both contexts get the full block; the review\'s texts and fingerprints are
   assert.match(src,/fromReviewContext\(context,\{record:plan\?latestPlan:null,fills:this\.planFills\(\),now:Date\.now\(\)\}\);if\(f\)context\.planByTime=f;/,'the review');
   assert.match(src,/fromScoutAccounts\(accounts,\{usdKRW:this\.fx\?\.\(\)\?\.usdKRW\?\?null,record:previous,fills:this\.planFills\(\),now:Date\.now\(\)\}\);if\(f\)context\.planByTime=f;/,'the scout');
   const rc=require('node:fs').readFileSync(require.resolve('../electron/review-context.cjs'),'utf8');assert.match(rc,/planByTime:'object'/);
-  const RI=require('../electron/review-instructions.cjs');assert.equal(RI.INSTRUCTIONS_VERSION,'review 2026-11-25.5');assert.equal(RI.fingerprint(),'1004c642ceabd60d');assert.equal(RI.fingerprint('proposed'),'4125be8df9bf2e10');assert.equal(RI.SCOUT_INSTRUCTIONS_VERSION,'scout 2026-12-01b');
+  const RI=require('../electron/review-instructions.cjs');assert.equal(RI.INSTRUCTIONS_VERSION,'review 2026-11-25.5');assert.equal(RI.fingerprint(),'1004c642ceabd60d');assert.equal(RI.fingerprint('proposed'),'4125be8df9bf2e10');assert.equal(RI.SCOUT_INSTRUCTIONS_VERSION,'scout 2026-12-03');
   assert.doesNotMatch(require('node:fs').readFileSync(require.resolve('../electron/review-instructions.cjs'),'utf8'),/planByTime/);
   // The scout's input is checked against SCOUT_REQUEST_BYTES (180,000) before anything is sent; over it, the run fails as today.
   const A=require('../electron/anthropic-client.cjs'),S=require('../electron/scout.cjs');let sent=0;const transport=async()=>{sent++;throw new Error('not reached');};

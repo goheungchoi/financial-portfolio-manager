@@ -1,6 +1,8 @@
 // Where the portfolio stands against the scout's plan, as plain figures: cash and invested share per market and,
-// for each target, its planned weight next to the weight held now. Target weights are shares of equity in the
-// target's own market, as the scout defines them. Facts only; the review decides what, if anything, to do.
+// for each target, its planned weight next to the weight held now. Item F (2026-12-03): a weight the scout wrote from
+// 'scout 2026-12-03' on (weightBasis 'whole') is a share of the whole account in won, so it is held against the whole
+// account; an older plan's weight is of its own market and is held against that market, marked so. In a one-market
+// context the two are the same. Facts only; the review decides what, if anything, to do.
 const marketOf=symbol=>String(symbol).includes(':')?'US':'KR';
 const pct=(part,whole)=>whole>0?Math.round(part/whole*1000)/10:null;
 function planGap(context){
@@ -9,8 +11,16 @@ function planGap(context){
   const price=symbol=>(context.quotes??[]).find(q=>q.symbol===symbol)?.price??(context.universe??[]).find(u=>u.symbol===symbol)?.price??null;
   const held=symbol=>{const q=context.positions?.[symbol]?.quantity??0,p=price(symbol);return q>0&&p>0?q*p:0;};
   const byMarket=Object.fromEntries(markets.map(m=>[m.market,m]));
-  const targets=plan.targets.map(t=>{const m=byMarket[marketOf(t.symbol)];const heldPct=m?pct(held(t.symbol),m.equity)??0:null;
-    return {symbol:t.symbol,name:t.name,role:t.role,targetPct:t.targetWeightPct??null,heldPct,gapPct:t.targetWeightPct==null||heldPct==null?null:Math.round((t.targetWeightPct-heldPct)*10)/10};});
+  // The whole account in won (several markets): equity and a held value with U.S. figures at the context's rate.
+  // Null unless every market's equity converts (no rate: not known, never Korea alone; review of item F).
+  const C=require('./complexity.cjs');const several=markets.length>1,fx=several?C.usdKrw(context):null;
+  const won=(v,market)=>v==null||!Number.isFinite(Number(v))?null:market==='US'?(fx?Number(v)*fx:null):Number(v);
+  const wholeEquity=several?markets.reduce((n,m)=>{const v=won(m.equity,m.market);return n==null||v==null?null:n+v;},0):null;
+  // The plan's own basis (wholeBasis marks the plan); a target's for a plan stored before the plan-level mark.
+  const planWhole=plan.weightBasis==='whole';
+  const targets=plan.targets.map(t=>{const market=marketOf(t.symbol),m=byMarket[market],whole=planWhole||t.weightBasis==='whole';
+    const heldPct=!m?null:whole&&several?(wholeEquity>0&&won(held(t.symbol),market)!=null?pct(won(held(t.symbol),market),wholeEquity)??0:null):pct(held(t.symbol),m.equity)??0;
+    return {symbol:t.symbol,name:t.name,role:t.role,targetPct:t.targetWeightPct??null,heldPct,gapPct:t.targetWeightPct==null||heldPct==null?null:Math.round((t.targetWeightPct-heldPct)*10)/10,...(whole?{}:{basis:'own market (older plan)'}),...(t.weightDropped?{weightDropped:true}:{})};});
   const summary=markets.filter(m=>m.equity>0).map(m=>{const inMarket=targets.filter(t=>marketOf(t.symbol)===m.market&&t.targetPct!=null);
     // Item A3: cashPct is the cash the check lets buys use (null when it is missing); investedPct stays the wealth figure,
     // from the cash KIS reports (reportedCash, when the check's figure replaced it), so the two may not add to 100.
@@ -20,7 +30,13 @@ function planGap(context){
   // or never a target). A fact; the review decides what it means (the planner's ruling, 2026-12-01).
   const inPlan=new Set(plan.targets.map(t=>t.symbol)),covered=new Set(markets.map(m=>m.market));
   const notInPlan=Object.entries(context.positions??{}).filter(([s,p])=>p?.quantity>0&&!inPlan.has(s)&&covered.has(marketOf(s))).map(([s])=>s);
-  return {planAsOf:plan.asOf,planCashTargetPct:plan.cashTargetPct??null,markets:summary,targets,...(notInPlan.length?{notInPlan}:{})};
+  // The cash share of the whole account beside planCashTargetPct (several markets; one market: its cashPct is the same):
+  // the whole equity less every holding in won, as planByTime counts cash (c7452b5a), null when a holding has no price.
+  const allWhole=planWhole||plan.targets.every(t=>t.weightBasis==='whole');let cashPct;
+  if(several){let invested=0;for(const [s,p] of Object.entries(context.positions??{})){if(!(p?.quantity>0)||!covered.has(marketOf(s)))continue;const pr=price(s),v=pr>0?won(p.quantity*pr,marketOf(s)):null;if(v==null){invested=null;break;}invested+=v;}
+    cashPct=invested!=null&&wholeEquity>0?pct(wholeEquity-invested,wholeEquity):null;}
+  return {planAsOf:plan.asOf,basis:allWhole?'Target, held and planned invested shares are of the whole account, in won at the context\'s rate; cashPct is the whole account\'s equity less its holdings; each market\'s cashPct and investedPct are of that market.':'A target marked basis "own market (older plan)" is of its own market\'s equity; the others are of the whole account in won. Each market\'s cashPct and investedPct are of that market.',
+    planCashTargetPct:plan.cashTargetPct??null,...(several?{cashPct}:{}),markets:summary,targets,...(notInPlan.length?{notInPlan}:{})};
 }
 // The smallest feasible position for each target: one share, as a share of total equity, and whether cash, the sizing
 // rules and the caps allow it. Facts for the review's comparison with staying in cash; one share can be a large weight.

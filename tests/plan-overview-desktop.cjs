@@ -10,7 +10,7 @@ const olderAt=Date.now()-26*3600000,newerAt=Date.now()-2*3600000;
 const kst=ms=>{const k=new Date(ms+9*3600000).toISOString();return `${k.slice(5,10)} ${k.slice(11,16)}`;};
 {const {DatabaseSync}=require('node:sqlite');const S=require('../electron/scout.cjs');const db=new DatabaseSync(path.join(process.env.PORTFOLIO_SMOKE_DATA,'portfolio.sqlite'));const store=new S.ScoutStore(db);
   const t=(symbol,role,extra)=>({symbol,name:'Fixture '+symbol,role,targetWeightPct:10,thesis:'Fixture target.',risks:'',horizonDays:null,horizonGroup:null,...extra});
-  const put=(at,answer)=>{const plan=S.validatePlan({summary:'Fixture plan by time.',cashTargetPct:30,focus:'Fixture focus.',briefAnswers:[],retrospective:'',...answer});const saved=store.save('paper',plan,{runId:'fixture-'+at,trigger:'Scheduled',focus:['KR'],model:'claude-opus-5-5'});db.prepare('UPDATE scout_plans SET timestamp=?,payload=? WHERE id=?').run(at,JSON.stringify({...saved,timestamp:at}),saved.id);};
+  const put=(at,answer)=>{const plan=S.wholeBasis(S.validatePlan({summary:'Fixture plan by time.',cashTargetPct:30,focus:'Fixture focus.',briefAnswers:[],retrospective:'',...answer}));const saved=store.save('paper',plan,{runId:'fixture-'+at,trigger:'Scheduled',focus:['KR'],model:'claude-opus-5-5'});db.prepare('UPDATE scout_plans SET timestamp=?,payload=? WHERE id=?').run(at,JSON.stringify({...saved,timestamp:at}),saved.id);};
   put(olderAt,{horizonGroups:[{name:'Core',plannedPct:40}],targets:[t('990001','hold',{horizonDays:90,horizonGroup:'Core'}),t('990003','candidate',{horizonDays:30})]});
   put(newerAt,{horizonGroups:[{name:'Core',plannedPct:40},{name:'Swing',plannedPct:20}],targets:[t('990001','hold',{horizonDays:180,horizonGroup:'Core'}),t('990002','add',{horizonDays:20,horizonGroup:'Swing'})]});
   db.close();}
@@ -34,7 +34,8 @@ app.once('browser-window-created',(_event,win)=>{win.webContents.setBackgroundTh
   const rows=await run(`Array.from(${box}.querySelectorAll('[aria-label="Plan by stock"] tbody tr')).map(r=>r.innerText.replace(/\\s+/g,' ').trim())`);
   assert.equal(rows.length,2,'two targets: '+JSON.stringify(rows));
   assert.ok(rows[0].includes(`180 days · stated ${kst(newerAt)} · Core`),'990001 period: '+rows[0]);
-  const held=await run(`Array.from(${box}.querySelectorAll('[aria-label="Plan by stock"] tbody tr')).map(r=>r.cells[3].textContent)`);assert.deepEqual(held,['—','—'],'Held with no account: '+JSON.stringify(held));assert.ok(rows[1].includes('20 days')&&rows[1].includes('Swing'),'990002 period: '+rows[1]);
+  const held=await run(`Array.from(${box}.querySelectorAll('[aria-label="Plan by stock"] tbody tr')).map(r=>r.cells[3].textContent)`);assert.deepEqual(held,['—','—'],'Held with no account: '+JSON.stringify(held));
+  const planned=await run(`Array.from(${box}.querySelectorAll('[aria-label="Plan by stock"] tbody tr')).map(r=>r.cells[2].textContent)`);assert.deepEqual(planned,['10%','10%'],'item F: whole-account weights, no own-market mark: '+JSON.stringify(planned));assert.ok(rows[1].includes('20 days')&&rows[1].includes('Swing'),'990002 period: '+rows[1]);
   await run(`${box}.querySelector('details').open=true;true`);
   const changes=await run(`Array.from(${box}.querySelectorAll('[aria-label="How the plan changed"] li')).map(li=>li.textContent.replace(/\\s+/g,' ').trim())`);
   assert.equal(changes.length,2,'two runs: '+JSON.stringify(changes));

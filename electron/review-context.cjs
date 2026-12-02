@@ -158,7 +158,7 @@ const KEEP={
   sectorLeads:l=>Object.fromEntries(Object.entries(l).filter(([,v])=>v&&typeof v==='object'&&!Array.isArray(v)).map(([m,v])=>[m,{asOf:v.asOf,...(Array.isArray(v.sectors)?{strongest:v.sectors.slice(0,2),weakest:v.sectors.slice(-2)}:{})}])),
   discovery:d=>({enabled:d.enabled}),reviewInterval:r=>({auto:r.auto,minutes:r.minutes}),
   scoutBrief:b=>({runAllowed:b.runAllowed,remainingRunsToday:b.remainingRunsToday,openBriefs:(b.openBriefs??[]).map(x=>({id:x.id,asOf:x.asOf}))}),
-  scoutPlan:(s,focus,pick,n)=>({cashTargetPct:s.cashTargetPct,targets:(s.targets??[]).map(t=>({symbol:t.symbol,role:t.role,targetWeightPct:t.targetWeightPct,...(t.needsReassessment?{needsReassessment:t.needsReassessment}:{}),...(focus.has(t.symbol)&&t.thesis?{thesis:clipBytes(t.thesis,n)}:{})}))}),
+  scoutPlan:(s,focus,pick,n)=>({cashTargetPct:s.cashTargetPct,...(s.weightBasis?{weightBasis:s.weightBasis}:{}),targets:(s.targets??[]).map(t=>({symbol:t.symbol,role:t.role,targetWeightPct:t.targetWeightPct,...(t.weightBasis?{weightBasis:t.weightBasis}:{}),...(t.weightDropped?{weightDropped:true}:{}),...(t.needsReassessment?{needsReassessment:t.needsReassessment}:{}),...(focus.has(t.symbol)&&t.thesis?{thesis:clipBytes(t.thesis,n)}:{})}))}),
   performance:p=>Object.fromEntries(Object.entries(p).filter(([k])=>k!=='history')),
   previousReview:(r,focus,pick,n)=>({action:r.action,...(r.symbol?{symbol:r.symbol,quantity:r.quantity}:{}),verdicts:r.verdicts,explanation:clipBytes(r.explanation,n),...(Array.isArray(r.moreOrders)?{moreOrders:r.moreOrders}:{})}),
   news:(n,focus)=>({important:n.filter(x=>x?.importance==='high'&&!about(x,focus))}),

@@ -207,11 +207,11 @@ function scoutText(a,n,stock){const list=plansOf(a);if(list===null)return 'The s
     // The thesis at most about 1,000 characters, so the risks keep room; the risks then fill what is left, at whole
     // sentences (review of item 2).
     const thesis=typeof t.thesis==='string'?upTo(t.thesis,1000):'';const risks=sentences(typeof t.risks==='string'?t.risks:'');if(risks.length)risks[0]=[`Risks: ${risks[0][0]}`];
-    return fitReply([targetLine(t,prev)+(Number.isFinite(t.targetWeightPct)?` · weight ${t.targetWeightPct}%`:''),`From the run of ${kstAt(p.row.timestamp)}.`,`Holding period: ${periodOf(t)??'not stated'}.`,...(thesis?[thesis]:[])],risks,[],CONTINUED);}
+    return fitReply([targetLine(t,prev)+(Number.isFinite(t.targetWeightPct)?` · weight ${t.targetWeightPct}% ${t.weightBasis==='whole'||plan.weightBasis==='whole'?'of the whole account':'of its own market'}`:''),`From the run of ${kstAt(p.row.timestamp)}.`,`Holding period: ${periodOf(t)??'not stated'}.`,...(thesis?[thesis]:[])],risks,[],CONTINUED);}
   // The summary at most about 600 characters, then every target line that fits (the targets are the point of the
   // command; review of item 2), then "and N more; see the PC." for any left.
   const summary=typeof plan.summary==='string'?upTo(plan.summary,600):'';
-  const head=[planLine(p.row),...(Number.isFinite(plan.cashTargetPct)?[`Cash target: ${plan.cashTargetPct}%.`]:[]),...(summary?[summary]:[])];
+  const head=[planLine(p.row),...(Number.isFinite(plan.cashTargetPct)?[`Cash target: ${plan.cashTargetPct}%${plan.weightBasis==='whole'||targets.some(t=>t?.weightBasis==='whole')?' of the whole account':''}.`]:[]),...(summary?[summary]:[])];
   return fitReply(head,targets.map(t=>[targetLine(t,prev)]),['/scout n stock for one target in full.']);}
 // A carried target is marked with when it was set: one of a market the run deferred ("carried"), or a held stock the run
 // did not restate ("not restated, carried"; the planner's ruling, 2026-12-01).

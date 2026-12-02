@@ -952,7 +952,7 @@ class Automation {
   // inside its time, or an order at KIS with no cancel pending.
   // Item 8 stage (c): the Scout panel's Plan overview and Home's line, from the plan in force and the balances already read
   // (no KIS request): the planByTime block (groups planned beside held, cash, not in a group); by stock, each target's role,
-  // its planned share (of its own market) beside the share held now, its group and the scout's current period with when it
+  // its planned share (item F: of the whole account; an older plan's of its own market) beside the share held now, its group and the scout's current period with when it
   // was stated, and for a held stock the period planned at purchase; and how the plan changed over the last runs (targets
   // added and dropped, a period or group changed from → to). No setting; the app only adds up and compares.
   planOverview(scope){const rec=this.scoutStore.latest(scope);if(!rec?.plan)return null;const PBT=require('./plan-by-time.cjs');
@@ -967,8 +967,12 @@ class Automation {
     if(block&&!allKnown)block={...block,...(Array.isArray(block.groups)?{groups:block.groups.map(g=>({...g,actualPct:null}))}:{}),...(block.notInAGroup?{notInAGroup:{actualPct:null}}:{}),...(block.cash?{cash:{...block.cash,actualPct:null}}:{})};
     // By stock: of the stock's own market, only when that market's equity is known above 0 (0 when known and not held).
     const native=s=>{const m=/:/.test(s)?'US':'KR',eq=Number(markets.find(x=>x.market===m)?.equity),h=holdings.find(x=>x.symbol===s);return !(eq>0)?null:h?Math.round(h.quantity*h.price/eq*1000)/10:0;};
+    // Item F: a weight of the whole account (weightBasis 'whole') is shown beside the held share of the whole account, in won,
+    // known only when every connected market's equity is (allKnown) and, with U.S. figures, the rate; one market: the same as native.
+    const won=(v,m)=>m==='US'?(usdKRW>0?v*usdKRW:null):v;const wholeEq=allKnown?markets.reduce((n,x)=>{const v=won(Number(x.equity),x.market);return n==null||v==null?null:n+v;},0):null;
+    const whole=s=>{if(!allKnown)return null;if(markets.length<=1)return native(s);const m=/:/.test(s)?'US':'KR',h=holdings.find(x=>x.symbol===s);if(!(wholeEq>0))return null;if(!h)return 0;const v=won(h.quantity*h.price,m);return v==null?null:Math.round(v/wholeEq*1000)/10;};
     const per=new Map((block?.holdings??[]).map(h=>[h.symbol,h]));
-    const byStock=(rec.plan.targets??[]).map(t=>({symbol:t.symbol,name:t.name??null,role:t.role,plannedPct:t.targetWeightPct??null,heldPct:native(t.symbol),scoutNow:PBT.scoutNow(t,rec.plan,rec.timestamp,now),...(per.get(t.symbol)?{atPurchase:per.get(t.symbol).atPurchase}:{}),...(t.notRestated?{notRestated:true}:{})}));
+    const byStock=(rec.plan.targets??[]).map(t=>({symbol:t.symbol,name:t.name??null,role:t.role,plannedPct:t.targetWeightPct??null,heldPct:rec.plan.weightBasis==='whole'||t.weightBasis==='whole'?whole(t.symbol):native(t.symbol),basis:rec.plan.weightBasis==='whole'||t.weightBasis==='whole'?'whole':'market',...(t.weightDropped?{weightDropped:true}:{}),scoutNow:PBT.scoutNow(t,rec.plan,rec.timestamp,now),...(per.get(t.symbol)?{atPurchase:per.get(t.symbol).atPurchase}:{}),...(t.notRestated?{notRestated:true}:{})}));
     let runs=[];try{runs=this.scoutStore.recent(scope,6)??[];}catch{runs=[];}
     const changes=runs.slice(0,5).map((r,i)=>{const prev=runs[i+1]?.plan,cur=r.plan??{},was=new Map((prev?.targets??[]).map(t=>[t.symbol,t]));
       const changed=prev?(cur.targets??[]).filter(t=>was.has(t.symbol)).flatMap(t=>{const o=was.get(t.symbol),out=[];if((o.horizonDays??null)!==(t.horizonDays??null))out.push({symbol:t.symbol,field:'period',from:o.horizonDays??null,to:t.horizonDays??null});
@@ -2985,7 +2989,7 @@ class Automation {
       const result=await scoutLib.runScout({request,tools,overheadBytes:require('./ai-client.cjs').scoutOverheadBytes(),watched:context.watchlist.map(e=>e.symbol),log:(kind,title,body)=>this.log(id,kind,title,body),
         check:plan=>scoutLib.planProblem(plan,{focus:focus.markets,heldMarkets})});
       if(this.disposed||scope!==this.watchScope())throw new Error('STALE_DECISION');
-      const answered=this.briefs.answer(scope,result.plan.briefAnswers);const plan=scoutLib.carryForward(this.priceTargets(result.plan),previous,focus.deferred,Date.now(),{reassessed:(context.carriedNeedingReassessment??[]).map(x=>x.symbol),held:accounts.filter(x=>x.status!=='unavailable').flatMap(x=>(x.positions??[]).map(p=>p?.symbol)).filter(Boolean)});
+      const answered=this.briefs.answer(scope,result.plan.briefAnswers);const plan=scoutLib.wholeBasis(scoutLib.carryForward(this.priceTargets(result.plan),previous,focus.deferred,Date.now(),{reassessed:(context.carriedNeedingReassessment??[]).map(x=>x.symbol),held:accounts.filter(x=>x.status!=='unavailable').flatMap(x=>(x.positions??[]).map(p=>p?.symbol)).filter(Boolean)}));
       const saved=this.scoutStore.save(scope,plan,{runId:id,trigger,focus:focus.markets,instructions:require('./review-instructions.cjs').scoutRecord(context),model:result.model??modelConfig.openaiModel,usage:result.usage,research:result.metrics??null,rounds:result.rounds,...(result.retried?{retried:true}:{}),answered});try{this.scoutStore.saveScreens(scope,{runId:id,failed:false,screens});}catch{}this.scoutScorecard.record(scope,result.plan,saved.timestamp);
       // The answer as the model wrote it, before the checks, the cuts and the carry, for diagnosis (the planner's ruling, 2026-12-01:
       // a run's answer could not be read). One event in that run's research log, as the review's Decision is kept; sent

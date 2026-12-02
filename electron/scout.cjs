@@ -119,7 +119,7 @@ class ScoutStore {
 function reviewContext(record,now=Date.now(),{stale=[],failed=null,facts=null}={}){
   if(!record||now-record.timestamp>36*3600000)return null;const p=record.plan;const flagged=new Map(stale.map(s=>[s.symbol,s.reasons]));
   const lastRunFailed=failed&&Number.isFinite(failed.at)&&failed.at>record.timestamp?{at:new Date(failed.at).toISOString(),reason:String(failed.reason??'SCOUT_FAILED').slice(0,60)}:null;
-  return {asOf:new Date(record.timestamp).toISOString(),...(lastRunFailed?{lastRunFailed}:{}),summary:p.summary,cashTargetPct:p.cashTargetPct,focus:p.focus,targets:p.targets.map(t=>({symbol:t.symbol,name:t.name,role:t.role,targetWeightPct:t.targetWeightPct,thesis:t.thesis})).map((x,i)=>{const t=p.targets[i],carriedFrom=t.carriedFrom;return {...x,...(carriedFrom?{setAt:carriedFrom}:{}),...(t.notRestated?{notRestated:true}:{}),...(carriedFrom&&typeof facts==='function'?(()=>{try{const{setAt,...f}=facts(t)??{};return f;}catch{return {};}})():{}),...(carriedFrom&&flagged.has(x.symbol)?{needsReassessment:flagged.get(x.symbol)}:{})};}),...(record.answered?.length?{briefAnswers:record.answered}:{}),...(p.substitutions?.length?{substitutions:p.substitutions}:{})};
+  return {asOf:new Date(record.timestamp).toISOString(),...(lastRunFailed?{lastRunFailed}:{}),summary:p.summary,cashTargetPct:p.cashTargetPct,...(p.weightBasis?{weightBasis:p.weightBasis}:{}),...(p.targetsOver100?{targetsOver100:true}:{}),focus:p.focus,targets:p.targets.map(t=>({symbol:t.symbol,name:t.name,role:t.role,targetWeightPct:t.targetWeightPct,...(t.weightBasis?{weightBasis:t.weightBasis}:{}),thesis:t.thesis})).map((x,i)=>{const t=p.targets[i],carriedFrom=t.carriedFrom;return {...x,...(carriedFrom?{setAt:carriedFrom}:{}),...(t.notRestated?{notRestated:true}:{}),...(carriedFrom&&typeof facts==='function'?(()=>{try{const{setAt,...f}=facts(t)??{};return f;}catch{return {};}})():{}),...(carriedFrom&&flagged.has(x.symbol)?{needsReassessment:flagged.get(x.symbol)}:{})};}),...(record.answered?.length?{briefAnswers:record.answered}:{}),...(p.substitutions?.length?{substitutions:p.substitutions}:{})};
 }
 // Research rounds: the AI calls tools until it writes a plan; the last round must answer.
 // Three rounds of at most six requests: two research rounds (up to 12 tool calls), then the plan. maxBytes is the whole
@@ -313,6 +313,12 @@ function focusTools(discovery,focus,{reads=NEXT_SESSION_READS,guard=()=>{},reass
 // before. The scout drops a holding from the plan by giving it the role exit (then it is in the answer, not carried).
 // Item 8 stage (a): a carried target keeps its horizonGroup only if the plan in force lists a group of that exact name, else
 // it reads "not stated" (null); its horizonDays travels with it, stated when it was set (carriedFrom).
+// Item F (2026-12-03): weightBasis 'whole' marks a weight written as a share of the whole account (scout 2026-12-03 on); a
+// weight without it is of the target's own market (an older plan). wholeBasis(plan) marks the run's own targets, and a
+// target carried from an older plan loses its weight (null, weightDropped) so one plan never mixes the two bases.
+function wholeBasis(plan){const targets=plan.targets.map(t=>t.carriedFrom?(t.weightBasis==='whole'||t.targetWeightPct==null?t:{...t,targetWeightPct:null,weightDropped:true}):{...t,weightBasis:'whole'});
+  const {targetsOver100:_,...rest}=plan;const over=(plan.cashTargetPct??0)+targets.reduce((n,t)=>n+(t.targetWeightPct??0),0)>100.5;
+  return {...rest,weightBasis:'whole',targets,...(over?{targetsOver100:true}:{})};}
 function carryForward(plan,previous,deferred,now=Date.now(),opts={}){const out=carryHeld(plan,previous,deferred,now,opts);
   const names=new Set((out.horizonGroups??[]).map(g=>g.name));
   return out.targets.some(t=>t.carriedFrom&&t.horizonGroup&&!names.has(t.horizonGroup))?{...out,targets:out.targets.map(t=>t.carriedFrom&&t.horizonGroup&&!names.has(t.horizonGroup)?{...t,horizonGroup:null}:t)}:out;}
@@ -358,4 +364,4 @@ function staleCarried(targets,{reviews=[],price=()=>null,movePct=6}={}){
     if(then>0&&last>0){const m=(last/then-1)*100;if(Math.abs(m)>=movePct)reasons.push(`The price moved ${m>0?'+':''}${m.toFixed(1)}% since the target was written (${then} at ${day(t.priceWhenSetAt)}).`);}
     return reasons.length?[{symbol:t.symbol,role:t.role,setAt:t.carriedFrom,reasons}]:[];});
 }
-module.exports={acceptPlan,carriedFacts,sessionsStarted,staleCarried,researchFocus,carryForward,marketOf,focusTools,NEXT_SESSION_LABEL,SCOUT_REQUEST_BYTES,MARKET_TOOL,RESEARCH_SECTIONS,BRIEF_SCHEMA,REQUEST_LIMITS,SCHEMA,RESEARCH_TOOL,INSTRUCTIONS,SCHEDULES,ROLES,validatePlan,planProblem,skippedLine,RETRY_NOTE,dueSlot,ScoutStore,reviewContext,runScout,SCREEN_TOOL,REVIEW_SCREEN_TOOL,REVIEW_HELP,screenTool,screenFacts,SCREENS_KEPT,screenArgs,keptScript,screenStandIn,shrinkCalls,SCREEN_REQUEST_BYTES};
+module.exports={wholeBasis,acceptPlan,carriedFacts,sessionsStarted,staleCarried,researchFocus,carryForward,marketOf,focusTools,NEXT_SESSION_LABEL,SCOUT_REQUEST_BYTES,MARKET_TOOL,RESEARCH_SECTIONS,BRIEF_SCHEMA,REQUEST_LIMITS,SCHEMA,RESEARCH_TOOL,INSTRUCTIONS,SCHEDULES,ROLES,validatePlan,planProblem,skippedLine,RETRY_NOTE,dueSlot,ScoutStore,reviewContext,runScout,SCREEN_TOOL,REVIEW_SCREEN_TOOL,REVIEW_HELP,screenTool,screenFacts,SCREENS_KEPT,screenArgs,keptScript,screenStandIn,shrinkCalls,SCREEN_REQUEST_BYTES};

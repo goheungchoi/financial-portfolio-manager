@@ -17,7 +17,7 @@ test('the live case: a U.S.-focused run restates a carried Korean trim target; i
   for(const s of ['990020','990030'])assert.equal(merged.targets.find(t=>t.symbol===s).carriedFrom,new Date(prevAt).toISOString());
   // The run's price is stamped on the restated target as on any new one (automation.priceTargets runs before carryForward).
   const src=require('node:fs').readFileSync(require('node:path').join(__dirname,'..','electron','automation.cjs'),'utf8');
-  assert.match(src,/const plan=scoutLib\.carryForward\(this\.priceTargets\(result\.plan\),previous,focus\.deferred/);
+  assert.match(src,/const plan=scoutLib\.wholeBasis\(scoutLib\.carryForward\(this\.priceTargets\(result\.plan\),previous,focus\.deferred/);
   assert.match(src,/priceTargets\(plan,now=Date\.now\(\)\)\{const data=this\.formulaData\(\);return \{\.\.\.plan,targets:plan\.targets\.map\(t=>\{if\(t\.carriedFrom\)return t;/);
 });
 test('a deferred-market symbol NOT in the previous plan is handled as before (the run covers that market); a run with nothing for the deferred market is unchanged byte for byte',()=>{
@@ -77,5 +77,5 @@ test('staleCarried: a passed verdict flags a carried target whatever its role; t
 test('carried targets add nothing to the review\'s text (its fingerprints are the risk-off step\'s, review 2026-11-25); the scout\'s text says what a run can do with carried targets',()=>{
   assert.equal(RI.fingerprint(),'1004c642ceabd60d');assert.equal(RI.fingerprint(undefined,{orders:true}),'ed412ea0edf116a2');
   for(const core of [RI.SCOUT_CORE,RI.PROPOSED_SCOUT_CORE])assert.match(core,/A carried target can be restated in this plan when its facts show the condition it rests on has passed; it then replaces that target only\. No new target can be added for those markets\./);
-  assert.equal(RI.SCOUT_INSTRUCTIONS_VERSION,'scout 2026-12-01b');
+  assert.equal(RI.SCOUT_INSTRUCTIONS_VERSION,'scout 2026-12-03');
 });

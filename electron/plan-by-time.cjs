@@ -10,8 +10,8 @@
 //   stated it, statedAt the run that stated it (carriedFrom for a carried or not-restated target), daysLeft from statedAt,
 //   group when the plan in force lists it, else "not stated".
 // Per group, the scout's planned share beside the share held now, cash and what no group claims apart. Shares are of the
-// whole account the plan covers, in won at the context's rate (a target's own targetWeightPct stays "of total equity in
-// its native market"; the two bases are never added together). Days are Seoul calendar days. The app adds up shares and
+// whole account the plan covers, in won at the context's rate, as the scout's target weights are from scout 2026-12-03 (item F).
+// Days are Seoul calendar days. The app adds up shares and
 // counts days; it never renames, merges or grades the scout's groups.
 const NOT='not set',DAY=86400000;
 const kstDay=t=>Math.floor((t+9*3600000)/DAY);const daysSince=(t,now)=>kstDay(now)-kstDay(t);
@@ -44,7 +44,7 @@ function build({holdings=[],markets=[],usdKRW=null,record=null,fills=[],now=Date
   const cash=markets.reduce((n,m)=>{const eq=won(Number(m.equity),m.market),inv=all.filter(h=>marketOf(h)===m.market).reduce((s,h)=>{const v=valueOf(h);return s==null||v==null?null:s+v;},0);return n==null||eq==null||inv==null?null:n+eq-inv;},0);
   const pct=v=>equity>0&&v!=null?r1(v/equity*100):null;
   const out={asOf:new Date(now).toISOString(),...(planAt?{planFrom:new Date(planAt).toISOString()}:{}),
-    basis:'Shares are of the whole account the plan covers, in won at the context\'s rate (a target\'s own targetWeightPct is of total equity in its native market; the two are not added together). Days are Seoul calendar days.',holdings:rows};
+    basis:'Shares are of the whole account the plan covers, in won at the context\'s rate. Days are Seoul calendar days.',holdings:rows};
   if(!plan){out.groups='not stated';return out;}
   const groups=Array.isArray(plan.horizonGroups)?plan.horizonGroups:null;
   if(!groups){out.groups='not stated';}else{const claimed=new Map();for(const h of held){const g=targets.get(h.symbol)?.horizonGroup;if(g&&groups.some(x=>x.name===g)){const v=valueOf(h);claimed.set(g,claimed.get(g)===null||v==null?null:(claimed.get(g)??0)+v);}}
