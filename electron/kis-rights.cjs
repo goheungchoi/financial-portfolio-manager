@@ -4,17 +4,19 @@
 // other rights, with the cash pay date, KIS's amount and the tax), read once each Korean trading day after the close and
 // stored as KIS returned it. Nothing here converts a row into income or touches a deposit, a flow or a return: the
 // conversion rule is built when the first real rows exist and the user has seen them (a preview). Live account only.
-// The read: inquiry kinds 01, 02 and 03 (KIS refuses 04), a rolling 13 months to today (so a right recorded at the year end
-// and paid months later is inside whichever date KIS filters on), every page (CTX_AREA_FK100/NK100 with tr_cont), at most
+// The read: inquiry kinds 01, 02 and 03 (KIS refuses 04), a rolling 365 days to today (KIS refuses a period over a year: "1회 최대
+// 조회기간은 1년입니다", found in live use; the first design asked 13 months; a year still holds a right recorded at the year end
+// and paid months later, and the Dividend form matches only recent payments), every page (CTX_AREA_FK100/NK100 with tr_cont), at most
 // 10 pages per kind within a 3-minute bound; a cut read stays partial and keeps what it read (the store upserts).
 // Each page is its own request in the KIS line behind orders and stops, with the lending list's discipline: a 5 s bound, no
 // retry, never signing in (no valid token: the try ends at once), at least 2 s between pages; a request-limit refusal ends
 // the day's tries. At most 3 tries a day, 10 minutes apart, from 16:00 KST on a Korean trading day, never in the quiet
 // minutes around the open (08:55 to 09:10). A try that ends early keeps the rows it read (each row is KIS's as returned).
-const KINDS=['01','02','03'],START_MIN=16*60,QUIET_FROM=8*60+55,QUIET_TO=9*60+10,TRIES_PER_DAY=3,RETRY_MS=10*60000,PAGE_GAP_MS=2000,PAGE_CAP=10,TIME_CAP_MS=3*60000,MONTHS_BACK=13;
-// The first day of the period: 13 months before the Seoul date (the same day of the month, or its month's last day).
-const periodStart=day=>{const [y,m,d]=day.split('-').map(Number);const back=new Date(Date.UTC(y,m-1-MONTHS_BACK,1));const last=new Date(Date.UTC(back.getUTCFullYear(),back.getUTCMonth()+1,0)).getUTCDate();
-  return back.getUTCFullYear()+String(back.getUTCMonth()+1).padStart(2,'0')+String(Math.min(d,last)).padStart(2,'0');};
+const KINDS=['01','02','03'],START_MIN=16*60,QUIET_FROM=8*60+55,QUIET_TO=9*60+10,TRIES_PER_DAY=3,RETRY_MS=10*60000,PAGE_GAP_MS=2000,PAGE_CAP=10,TIME_CAP_MS=3*60000;
+// The first day of the period: 364 days before the Seoul date, so the period with both ends counted is 365 days, within a
+// year however KIS counts one that holds 29 February.
+const periodStart=day=>{const [y,m,d]=day.split('-').map(Number);const from=new Date(Date.UTC(y,m-1,d-364));
+  return from.getUTCFullYear()+String(from.getUTCMonth()+1).padStart(2,'0')+String(from.getUTCDate()).padStart(2,'0');};
 const kstDay=t=>new Date(t+9*3600000).toISOString().slice(0,10),kstMinute=t=>{const d=new Date(t+9*3600000);return d.getUTCHours()*60+d.getUTCMinutes();};
 const str=v=>typeof v==='string'?v:v==null?'':String(v);
 // A row as KIS returned it: its scalar fields only (strings and numbers, at most 60, short), nothing else kept.
@@ -68,7 +70,10 @@ class KisRights{
         this.finish(id,{day,startedAt,finishedAt,state:complete?'complete':'partial',complete,pages,rows:got.size,added,kinds:kindsDone,skipped,...(reason?{reason}:{}),...(error?{error}:{})});
         this.db.exec('RELEASE kis_rights_store');
         if(added>0)log('KIS rights records',`KIS shows ${added} new rights record${added===1?'':'s'} (dividends or other rights); see Fees & taxes. Nothing is recorded as income yet.`);
-        if(!complete)log('KIS rights records',`Read partly: ${reason}${error?` (${error})`:''}; ${got.size} record${got.size===1?'':'s'} kept.`);
+        // A try that read no page says it failed when KIS refused or garbled the page, or that it stopped (disconnected,
+        // another account, the time bounds); "Read partly" only when a page was read (found in live use: "Read partly"
+        // with nothing read).
+        if(!complete)log('KIS rights records',`${pages?'Read partly':reason==='page failed'?'Read failed':'Read stopped'}: ${reason}${error?` (${error})`:''}; ${got.size} record${got.size===1?'':'s'} kept.`);
         return {started:true,id,complete,pages,rows:got.size,added,skipped,reason,error};}
       catch(e){this.db.exec('ROLLBACK TO kis_rights_store');this.db.exec('RELEASE kis_rights_store');try{this.finish(id,{day,startedAt,finishedAt,state:'partial',complete:false,pages,rows:0,reason:'store failed'});}catch{}throw e;}
     }finally{this.running=false;}}
@@ -106,4 +111,4 @@ function incomeFromDetails(flow,d,row){if(!d||typeof d!=='object')return null;if
   if(sym!==String(row.symbol??'').trim().toUpperCase())throw new Error('INCOME_STOCK_NOT_RECORD');
   if(tax>gross*0.5)throw new Error('INCOME_TAX_TOO_HIGH');if(Math.abs(gross-tax-flow.amount)>SUGGEST_WON)throw new Error('INCOME_FIGURES_DO_NOT_ADD_UP');
   return {symbol:sym,gross:Math.round(gross),...splitTax(tax),foreignWithholding:0,payDate:row.payDate,rightsKey:row.key};}
-module.exports={suggestFor,incomeFromDetails,splitTax,SUGGEST_DAYS,SUGGEST_WON,KisRights,KINDS,START_MIN,TRIES_PER_DAY,RETRY_MS,PAGE_GAP_MS,PAGE_CAP,MONTHS_BACK,keyOf,kstDay,periodStart};
+module.exports={suggestFor,incomeFromDetails,splitTax,SUGGEST_DAYS,SUGGEST_WON,KisRights,KINDS,START_MIN,TRIES_PER_DAY,RETRY_MS,PAGE_GAP_MS,PAGE_CAP,keyOf,kstDay,periodStart};

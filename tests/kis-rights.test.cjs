@@ -22,11 +22,11 @@ test('when due: the live account connected, a Korean trading day, from 16:00 KST
   const r=setup();await r.R.readAll({account:'A',page:kis({}).page,...fast});assert.equal(r.R.due({...on,now:K('2026-11-11T17:00:00')}),false,'complete today');
   const q=setup();await q.R.readAll({account:'A',page:kis({},{throwAt:{kind:'02',n:0,error:'RATE_LIMITED'}}).page,...fast});assert.equal(q.R.due({...on,now:K('2026-11-11T17:00:00')}),false,'request limit: none more today');
 });
-test('a read: kinds 01, 02 and 03 only (never 04), a rolling 13 months to today, every page with its keys and N after the first; a right seen under two kinds is one record; stored as KIS returned it',async()=>{
+test('a read: kinds 01, 02 and 03 only (never 04), a rolling year to today, every page with its keys and N after the first; a right seen under two kinds is one record; stored as KIS returned it',async()=>{
   const {R}=setup();const k=kis({'01':[{rows:[row('990001')],more:true,fk:'F1',nk:'N1'},{rows:[row('990002',{rght_type_cd:'01'})],more:false}],'03':[{rows:[row('990001'),row('990003',{cash_dfrm_dt:'',last_alct_amt:''})],more:false}]});
   const r=await R.readAll({account:'A',page:k.page,...fast});assert.deepEqual([r.complete,r.pages,r.rows,r.added],[true,4,3,3]);
   assert.deepEqual(KINDS,['01','02','03']);assert.deepEqual([...new Set(k.seen.map(p=>p.kind))],['01','02','03']);
-  assert.deepEqual(k.seen.map(p=>[p.kind,p.start,p.end,p.fk,p.nk,p.continuation]),[['01','20251011','20261111','','',''],['01','20251011','20261111','F1','N1','N'],['02','20251011','20261111','','',''],['03','20251011','20261111','','','']]);
+  assert.deepEqual(k.seen.map(p=>[p.kind,p.start,p.end,p.fk,p.nk,p.continuation]),[['01','20251112','20261111','','',''],['01','20251112','20261111','F1','N1','N'],['02','20251112','20261111','','',''],['03','20251112','20261111','','','']]);
   const rows=R.rows('A');assert.equal(rows.length,3);const one=rows.find(x=>x.pdno==='990001');assert.deepEqual(one.kinds,['01','03'],'one record, both kinds');assert.equal(one.last_alct_amt,'1500','KIS\'s field as returned');
   const again=await R.readAll({account:'A',page:kis({'01':[{rows:[row('990001')],more:false}]}).page,...fast});assert.equal(again.added,0,'read again: not duplicated');assert.equal(R.rows('A').length,3);
   assert.equal(R.rows('B').length,0,'another account sees nothing');
@@ -36,6 +36,12 @@ test('a try that ends early keeps what it read: a failed page, a request-limit r
     ['failed page',{throwAt:{kind:'02',n:0,error:'REQUEST_TIMEOUT'}},'page failed'],['request limit',{throwAt:{kind:'02',n:0,error:'RATE_LIMITED'}},'page failed'],
   ]){const {R}=setup();const logs=[];const r=await R.readAll({account:'A',page:kis({'01':[{rows:[row('990001')],more:false}]},go).page,log:(t,b)=>logs.push(b),...fast});
     assert.deepEqual([r.complete,r.reason,r.rows],[false,reason,1],label);assert.equal(R.rows('A').length,1,label+': kept');assert.ok(logs.some(b=>/Read partly/.test(b)),label);}
+  // The first page refused (found in live use: a period KIS would not take): nothing read, so the line says the read failed.
+  {const {R}=setup();const logs=[];const r=await R.readAll({account:'A',page:kis({},{throwAt:{kind:'01',n:0,error:'BROKER_REJECTED'}}).page,log:(t,b)=>logs.push(b),...fast});
+    assert.deepEqual([r.complete,r.pages,r.rows],[false,0,0]);assert.deepEqual(logs,['Read failed: page failed (BROKER_REJECTED); 0 records kept.']);}
+  // Stopped before any page (disconnected): the line says it stopped, not failed.
+  {const {R}=setup();const logs=[];const r=await R.readAll({account:'A',page:kis({}).page,stillOk:()=>'KIS disconnected',log:(t,b)=>logs.push(b),...fast});
+    assert.deepEqual([r.complete,r.pages],[false,0]);assert.deepEqual(logs,['Read stopped: KIS disconnected; 0 records kept.']);}
   {const {R}=setup();const r=await R.readAll({account:'A',page:kis({'01':[{rows:[row('990001')],more:true,fk:'F',nk:'N'},{rows:[row('990002')],more:true,fk:'F',nk:'N'}]}).page,...fast});assert.deepEqual([r.complete,r.reason],[false,'keys repeated']);}
   {const {R}=setup(K('2026-11-11T08:56:00'));const r=await R.readAll({account:'A',page:kis({}).page,...fast});assert.deepEqual([r.complete,r.reason,r.pages],[false,'quiet time',0]);}
   {const {R}=setup();let n=0;const r=await R.readAll({account:'A',page:kis({}).page,stillOk:()=>++n>1?'another account':null,...fast});assert.deepEqual([r.complete,r.reason],[false,'another account']);}
@@ -91,11 +97,13 @@ test('one right is one record when KIS fills in its pay date later (the key has 
   assert.equal(r.added,0,'not a new record');const rows=R.rows('A');assert.equal(rows.length,1,'one right, one record');
   assert.deepEqual([rows[0].cash_dfrm_dt,rows[0].last_alct_amt,rows[0].kinds],['20990415','1500',['01','02','03']],'the latest fields; the kinds seen before kept');
 });
-test('the period reaches back 13 months, so a year-end right paid in spring is inside it; the page cap is per kind within the time bound',async()=>{
-  const {periodStart,PAGE_CAP,MONTHS_BACK}=require('../electron/kis-rights.cjs');assert.equal(MONTHS_BACK,13);
-  assert.deepEqual([periodStart('2026-04-15'),periodStart('2027-03-31'),periodStart('2026-01-15')],['20250315','20260228','20241215']);
+test('the period is at most a year (KIS refuses a longer one, found in live use), so a year-end right paid in spring is inside it; the page cap is per kind within the time bound',async()=>{
+  const {periodStart,PAGE_CAP}=require('../electron/kis-rights.cjs');
+  assert.deepEqual([periodStart('2026-04-15'),periodStart('2027-03-31'),periodStart('2026-01-15'),periodStart('2026-12-03'),periodStart('2028-02-29'),periodStart('2027-01-01')],['20250416','20260401','20250116','20251204','20270302','20260102']);
+  // Both ends counted, always 365 days, a period that holds 29 February included.
+  for(const day of ['2026-04-15','2027-03-31','2028-02-29','2028-03-01','2026-12-31','2027-01-01']){const s=periodStart(day);const from=Date.UTC(+s.slice(0,4),+s.slice(4,6)-1,+s.slice(6,8)),to=Date.parse(day+'T00:00:00Z');const n=(to-from)/86400000+1;assert.equal(n,365,day);}
   const {R,c}=setup(K('2027-04-15T16:30:00'));const k=kis({'03':[{rows:[row('990001',{bass_dt:'20261231',cash_dfrm_dt:'20270410'})],more:false}]});await R.readAll({account:'A',page:k.page,...fast});
-  assert.equal(k.seen[0].start,'20260315');assert.equal(R.rows('A').length,1);
+  assert.equal(k.seen[0].start,'20260416');assert.equal(R.rows('A').length,1);
   // Ten pages of one kind end the read partial at that kind; what was read is kept.
   const many=Array.from({length:12},(_,i)=>({rows:[row('9901'+String(i).padStart(2,'0'))],more:true,fk:'F'+i,nk:'N'+i}));const big=setup();const r=await big.R.readAll({account:'A',page:kis({'01':many}).page,...fast});
   assert.deepEqual([r.complete,r.reason,r.pages,r.rows],[false,'page cap',PAGE_CAP,PAGE_CAP]);
@@ -109,7 +117,7 @@ test('the real client: an ended sign-in at a rights page is not renewed and rese
   const c=new KisReadOnlyClient({environment:'live',appKey:'fixture-key',appSecret:'fixture-secret',accountNumber:'12345678',accountProductCode:'01'},async(url)=>{
     if(url.endsWith('/oauth2/tokenP')){log.push('token');return new Response(JSON.stringify({access_token:'t'+log.length,expires_in:3600}),{headers:{tr_cont:''}});}
     log.push('page');return new Response(JSON.stringify({rt_cd:'1',msg_cd:'EGW00123',msg1:'expired'}),{status:200,headers:{tr_cont:''}});},async()=>{});
-  await c.authenticate();await assert.rejects(c.rightsPage({kind:'03',start:'20251011',end:'20261111'}),e=>e.brokerCode==='EGW00123');assert.deepEqual(log,['token','page'],'one page send; no token request inside it');
+  await c.authenticate();await assert.rejects(c.rightsPage({kind:'03',start:'20251112',end:'20261111'}),e=>e.brokerCode==='EGW00123');assert.deepEqual(log,['token','page'],'one page send; no token request inside it');
   const {R}=setup();const r=await R.readAll({account:'A',page:p=>c.rightsPage(p),...fast});assert.deepEqual([r.complete,r.reason],[false,'page failed']);assert.deepEqual(log.filter(x=>x==='token'),['token'],'still no sign-in');
 });
 test('one request-limit mark for both daily reads: a refusal in the lending list ends the rights read for the day, and the other way round',async()=>{
