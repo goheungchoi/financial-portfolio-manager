@@ -25,4 +25,17 @@ function buildKisMarket(state,quotes,now=Date.now(),{krSession=null}={}) {
     // Which request failed, when, and KIS's code (2026-11-19), so the Market feed can say so.
     ...(state.status==='error'?{failure:{code:state.error??null,request:state.errorRequest??null,at:state.errorAt??null,brokerCode:state.brokerCode??null,brokerMessage:state.brokerMessage??null}}:{}),accountTimestamp:state.snapshot.timestamp,quotes:normalized,snapshot:{cash:state.snapshot.cash,holdings,reportedTotal:state.snapshot.reportedTotal}};
 }
-module.exports={buildKisMarket,krSessionAt,FRESH_MS};
+// The chip's U.S. part (the user, 2026-12-03: the chip read "Closed" while the U.S. was open). U.S. prices come from
+// the U.S. refresh (about once a minute, electron/main.cjs refreshUS), not the stream, so the U.S. part reports that
+// refresh: session, whether the U.S. regular session is on (true), off (false) or unknown (null); refreshedAt, when the
+// last refresh succeeded; stale, in or unknown session with no success in the last 3 minutes; error, the refresh's
+// public code while it fails. Display only, like krSession.
+const US_FRESH_MS=180000;
+function usSessionAt(now=Date.now()){
+  try{return require('./market-sessions.cjs').marketStatus('US',now).open.includes('us-regular');}catch{return null;}
+}
+function usFeed({session=null,refreshedAt=null,error=null,errorSince=null}={},now=Date.now()){
+  const at=Number.isFinite(refreshedAt)?refreshedAt:null;
+  return {session,refreshedAt:at,stale:session!==false&&(at==null||now-at>US_FRESH_MS),error:error??null,errorSince:Number.isFinite(errorSince)?errorSince:null};
+}
+module.exports={buildKisMarket,krSessionAt,usSessionAt,usFeed,FRESH_MS,US_FRESH_MS};

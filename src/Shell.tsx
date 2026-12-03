@@ -2,7 +2,8 @@ import {useEffect,useRef,useState,type ReactNode} from 'react';
 import type {RuntimeState} from './RuntimeSettings';
 import {HOME,tabGuides,workspaceGroups} from './WorkspaceUX';
 import {subscribeRuntime} from './runtimeFeed';
-type Market={status:string;krSession?:boolean|null;lastQuoteAt?:number|null;error?:string|null;failure?:{code:string|null;request:string|null;at:number|null;brokerCode:string|null;brokerMessage?:string|null};accountTimestamp?:string;stream?:{status:string;subscribed:number};quotes:{timestamp?:number;timeBasis?:string;stale:boolean}[]};
+type Market={status:string;krSession?:boolean|null;lastQuoteAt?:number|null;error?:string|null;failure?:{code:string|null;request:string|null;at:number|null;brokerCode:string|null;brokerMessage?:string|null};accountTimestamp?:string;stream?:{status:string;subscribed:number};quotes:{timestamp?:number;timeBasis?:string;stale:boolean}[];us?:UsFeed};
+type UsFeed={session:boolean|null;refreshedAt:number|null;stale:boolean;error:string|null;errorSince:number|null};
 const kst=(ms:number)=>new Date(ms).toLocaleTimeString('en-GB',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit'});
 // 2026-11-19: "Reconnecting" only when the stream is reconnecting. Before, any status but "connected" read so: a stale
 // quote overnight (markets closed) or one failed request showed "Reconnecting" with nothing reconnecting.
@@ -13,11 +14,28 @@ const kst=(ms:number)=>new Date(ms).toLocaleTimeString('en-GB',{timeZone:'Asia/S
 export function feedLabel(market:Market|null|undefined,stale:boolean){if(!market)return 'Connecting';if(market.stream?.status==='reconnecting')return 'Reconnecting';
   if(market.stream?.status==='unavailable')return 'Unavailable';if(market.status==='error')return 'Request failed';
   if(market.krSession===false)return 'Closed';if(market.status==='stale'||stale)return 'Stale';return 'Live';}
-// The panel's line for Korea: closed with its last quote, or in session (the chip shows no U.S. quotes, so no U.S. line).
+// The panel's line for Korea: closed with its last quote, or in session.
 export function koreaLine(market:Market|null|undefined){if(!market||market.krSession==null)return null;const at=market.lastQuoteAt;
   return market.krSession?'Korea: in session.':`Korea: closed${Number.isFinite(at)?`, last quote ${kst(at as number)} KST`:''}.`;}
 // The chip's tone: a fault warns; closed markets and a live feed do not.
 export function feedTone(market:Market|null|undefined,stale:boolean){const l=feedLabel(market,stale);return l==='Live'?'success':l==='Closed'?'muted':'warning';}
+// The U.S. part (the user, 2026-12-03: the chip read "Closed" while the U.S. was open), once the account's U.S. side has
+// been read (market.us, electron/kis-market.cjs usFeed). U.S. prices come from the U.S. refresh, about once a minute:
+// "Failed" while it fails, "Closed" outside the U.S. regular session, "Stale" with no refresh in 3 minutes, else "Live".
+export function usState(market:Market|null|undefined){const u=market?.us;if(!u)return null;if(u.error)return 'Failed';if(u.session===false)return 'Closed';if(u.stale)return 'Stale';return 'Live';}
+// The chip's label: Korea's label alone without a U.S. part, or when the whole feed is down (connecting, reconnecting,
+// unavailable); else both markets, "Korea closed · U.S. live".
+const WHOLE_FEED=['Connecting','Reconnecting','Unavailable'];
+export function chipLabel(market:Market|null|undefined,stale:boolean){const kr=feedLabel(market,stale),us=usState(market);
+  if(!us||WHOLE_FEED.includes(kr))return kr;return `Korea ${kr==='Request failed'?'failed':kr.toLowerCase()} · U.S. ${us.toLowerCase()}`;}
+// Both markets' tone: a fault in either warns; else live in either is success; both closed is muted.
+export function chipTone(market:Market|null|undefined,stale:boolean){const kr=feedLabel(market,stale),us=usState(market);if(!us)return feedTone(market,stale);
+  const parts=[kr,us];if(WHOLE_FEED.includes(kr)||parts.some(p=>p==='Stale'||p==='Failed'||p==='Request failed'))return 'warning';return parts.includes('Live')?'success':'muted';}
+// The panel's line for the U.S.: the refresh failing, closed or in session, with the last refresh's time.
+export function usLine(market:Market|null|undefined){const u=market?.us;if(!u)return null;const at=Number.isFinite(u.refreshedAt)?kst(u.refreshedAt as number):null;
+  if(u.error)return `U.S.: the price refresh is failing (${u.error})${Number.isFinite(u.errorSince)?` since ${kst(u.errorSince as number)} KST`:''}.`;
+  const last=at?`last refresh ${at} KST`:'no refresh yet';
+  return u.session===false?`U.S.: closed, ${last}.`:u.session===true?`U.S.: in session, ${last}${u.stale&&at?' (over 3 minutes ago)':''}.`:`U.S.: ${last}${u.stale&&at?' (over 3 minutes ago)':''}.`;}
 const REQUEST:Record<string,string>={quotes:'quote poll',balance:'balance refresh'};
 // Which request failed, its code (and KIS's own code), and when.
 export function failureLine(market:Market){const f=market.failure;if(!f)return `The last request failed (${market.error??'unknown'}).`;
@@ -45,15 +63,15 @@ function EngineChip({onNavigate}:{onNavigate(tab:string):void}){
 }
 export function TopBar({tab,canBack,canForward,onBack,onForward,onNavigate,market,isKis,account,theme,onTheme}:{tab:string;canBack:boolean;canForward:boolean;onBack():void;onForward():void;onNavigate(tab:string):void;market:Market|null;isKis:boolean;account:string;theme:'dark'|'light';onTheme():void}){
   const group=workspaceGroups.find(g=>g.tabs.includes(tab))?.label;const quote=market?.quotes[0];const stale=market?.quotes.some(q=>q.stale);
-  const tone=feedTone(market,Boolean(stale));
+  const tone=chipTone(market,Boolean(stale));
   return <div className="topbar">
     <button className={`brand ${tab===HOME?'active':''}`} aria-label="Home" aria-current={tab===HOME?'page':undefined} title="Home" onClick={()=>onNavigate(HOME)}><span className="brand-mark" aria-hidden="true">◈</span><span className="brand-name">Portfolio</span></button>
     <div className="history-buttons"><button aria-label="Back" title="Back (Alt+←)" disabled={!canBack} onClick={onBack}>‹</button><button aria-label="Forward" title="Forward (Alt+→)" disabled={!canForward} onClick={onForward}>›</button></div>
     <nav className="breadcrumb" aria-label="Breadcrumb">{group&&<><span>{group}</span><span className="crumb-sep" aria-hidden="true">›</span></>}<h1 title={tabGuides[tab]?.description}>{tab}</h1></nav>
     <div className="top-status">
-      {isKis&&<Chip tone={tone} title="Market feed" label={<>{feedLabel(market,Boolean(stale))}{quote?.timestamp?<small>{kst(quote.timestamp)}</small>:null}</>}>
+      {isKis&&<Chip tone={tone} title="Market feed" label={<>{chipLabel(market,Boolean(stale))}{quote?.timestamp&&!market?.us?<small>{kst(quote.timestamp)}</small>:null}</>}>
         <b>Market feed</b><p>{`WebSocket ${market?.stream?.status??'connecting'} · ${market?.stream?.subscribed??0} symbols · REST fallback`}</p>
-        {koreaLine(market)&&<p aria-label="Korea feed">{koreaLine(market)}</p>}{quote?.timestamp&&market?.krSession!==false&&<p>{quote.timeBasis==='exchange'?'Last trade':'Last quote'} {kst(quote.timestamp)} KST</p>}{market?.accountTimestamp&&<p>Account synced {kst(Date.parse(market.accountTimestamp))} KST</p>}{market?.error&&<p className="negative">{failureLine(market)}</p>}
+        {koreaLine(market)&&<p aria-label="Korea feed">{koreaLine(market)}</p>}{usLine(market)&&<p aria-label="U.S. feed">{usLine(market)}</p>}{quote?.timestamp&&market?.krSession!==false&&<p>{quote.timeBasis==='exchange'?'Last trade':'Last quote'} {kst(quote.timestamp)} KST</p>}{market?.accountTimestamp&&<p>Account synced {kst(Date.parse(market.accountTimestamp))} KST</p>}{market?.error&&<p className="negative">{failureLine(market)}</p>}
       </Chip>}
       <Chip tone={account==='Not connected'?'muted':'accent'} label={account}>{account==='Not connected'?<><p>No broker account connected.</p><div className="chip-actions"><button className="primary" onClick={()=>onNavigate('Connections')}>Connect</button></div></>:<><b>{account}</b><div className="chip-actions"><button onClick={()=>onNavigate('Connections')}>Connections</button></div></>}</Chip>
       <EngineChip onNavigate={onNavigate}/>

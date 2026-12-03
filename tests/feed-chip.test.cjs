@@ -40,8 +40,37 @@ test('inside the session: the stream down and the poll skipped shows Stale truth
 test('unknown session (krSession null): judged by age as before',()=>{
   const m=buildKisMarket(state,new Map(),1e6,{});assert.equal(m.krSession,null);assert.equal(m.status,'stale');assert.equal(shell.feedLabel(m,true),'Stale');assert.equal(shell.koreaLine(m),null);
 });
-test('the panel says per market: "Korea: closed, last quote HH:MM KST." or "Korea: in session."; no U.S. line',()=>{
+test('the panel says per market: "Korea: closed, last quote HH:MM KST." or "Korea: in session."; no U.S. line without a U.S. reading',()=>{
   const evening=chip(at('2026-12-02','21:00'),{age:5.5*3600000});assert.equal(evening.line,'Korea: closed, last quote 15:30 KST.');
   assert.equal(chip(at('2026-12-02','10:00')).line,'Korea: in session.');
-  const src=fs.readFileSync(path.join(__dirname,'../src/Shell.tsx'),'utf8');assert.equal(/U\.S\.:/.test(src),false);
+  assert.equal(shell.usLine(evening.m),null);assert.equal(shell.chipLabel(evening.m,false),'Closed','no U.S. part: Korea alone, as before');
+});
+// The U.S. part (the user, 2026-12-03: the chip read "Closed" at 23:52 KST while the U.S. regular session was open).
+const {usFeed,usSessionAt,US_FRESH_MS}=require('../electron/kis-market.cjs');
+const both=(now,{refreshAge=30000,error=null,errorSince=null,stream='streaming',krError=false}={})=>{const m={...buildKisMarket(krError?{...state,status:'error'}:state,new Map([['990001',{price:1,retrievedAt:now-5000,source:'rest'}],['990002',{price:1,retrievedAt:now-5000,source:'rest'}]]),now,{krSession:krSessionAt(now)}),
+  us:usFeed({session:usSessionAt(now),refreshedAt:refreshAge==null?null:now-refreshAge,error,errorSince},now),stream:{status:stream,subscribed:2}};
+  const stale=m.quotes.some(x=>x.stale);return {label:shell.chipLabel(m,stale),tone:shell.chipTone(m,stale),line:shell.usLine(m),m};};
+test('U.S. part: the U.S. regular session by its own hours, winter and summer',()=>{
+  const w=both(at('2026-12-03','23:52'));assert.equal(w.label,'Korea closed · U.S. live');assert.equal(w.tone,'success');assert.equal(w.line,'U.S.: in session, last refresh 23:51 KST.');
+  assert.equal(both(at('2026-12-03','23:00')).label,'Korea closed · U.S. closed','U.S. winter pre-market is not the regular session');assert.equal(both(at('2026-12-03','23:00')).tone,'muted');
+  assert.equal(both(at('2026-07-15','22:45')).label,'Korea closed · U.S. live','summer: regular from 22:30 KST');
+  assert.equal(both(at('2026-12-03','10:00')).label,'Korea live · U.S. closed');assert.equal(both(at('2026-12-03','10:00')).line,'U.S.: closed, last refresh 09:59 KST.');
+  assert.equal(both(at('2026-12-05','12:00')).label,'Korea closed · U.S. closed','Saturday');
+});
+test('U.S. part: stale after 3 minutes without a refresh in session, never when closed; a failing refresh says Failed with its code',()=>{
+  const night=at('2026-12-03','23:52');
+  assert.equal(both(night,{refreshAge:US_FRESH_MS-1000}).label,'Korea closed · U.S. live');
+  const old=both(night,{refreshAge:US_FRESH_MS+1000});assert.equal(old.label,'Korea closed · U.S. stale');assert.equal(old.tone,'warning');assert.match(old.line,/^U\.S\.: in session, last refresh 23:48 KST \(over 3 minutes ago\)\.$/);
+  assert.equal(both(night,{refreshAge:null}).line,'U.S.: in session, no refresh yet.');
+  assert.equal(both(at('2026-12-03','12:00'),{refreshAge:6*3600000}).label,'Korea live · U.S. closed','closed: old is not stale');
+  const f=both(night,{error:'US_RATE_LIMITED',errorSince:night-120000});assert.equal(f.label,'Korea closed · U.S. failed');assert.equal(f.tone,'warning');assert.equal(f.line,'U.S.: the price refresh is failing (US_RATE_LIMITED) since 23:50 KST.');
+  assert.equal(both(night,{krError:true}).label,'Korea failed · U.S. live');assert.equal(both(night,{krError:true}).tone,'warning');
+});
+test('U.S. part: a whole-feed state stands alone; main adds the U.S. part only once the U.S. side is read, its time set on a successful refresh',()=>{
+  const r=both(at('2026-12-03','23:52'),{stream:'reconnecting'});assert.equal(r.label,'Reconnecting');assert.equal(r.tone,'warning');
+  const src=fs.readFileSync(path.join(__dirname,'../electron/main.cjs'),'utf8');
+  assert.ok(src.includes("usSnapshot?.accountKey===kisState.snapshot.accountKey+':US'?{us:m.usFeed({session:m.usSessionAt(Date.now()),refreshedAt:usRefreshedAt,error:usLive?.refreshError??null,errorSince:usLive?.refreshErrorSince??null})}:{}"));
+  assert.ok(src.includes('...usFeedNow(),connectionId:kisGeneration'));assert.ok(src.includes('automation.acceptUSQuotes(value);usRefreshedAt=Date.now();'));
+  const shellSrc=fs.readFileSync(path.join(__dirname,'../src/Shell.tsx'),'utf8');assert.ok(shellSrc.includes('{usLine(market)&&<p aria-label="U.S. feed">{usLine(market)}</p>}'));
+  assert.ok(shellSrc.includes('{quote?.timestamp&&!market?.us?<small>'),'no time after a two-market label');
 });
