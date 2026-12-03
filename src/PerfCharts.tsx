@@ -111,11 +111,11 @@ export function PnlChart({rows,fmt,currency='KRW'}:{rows:{day:string;pnl:number|
   </Frame>;
 }
 // Drawdown of the time-weighted index from its running peak, with the worst point labelled.
-export function DrawdownChart({rows}:{rows:{day:string;drawdownPct:number}[]}){
+export function DrawdownChart({rows,series='Drawdown'}:{rows:{day:string;drawdownPct:number}[];series?:string}){
   const [ref,w]=useWidth();const vals=rows.map(r=>Math.min(0,r.drawdownPct));const s=scale(w,rows.length,[...vals,Math.min(-0.5,...vals)*1.14],{includeZero:true});const {hover,move,leave}=useHover(rows.length,s,false);
   const step=s.ticks.length>1?s.ticks[1]-s.ticks[0]:1;const line=vals.map((v,i)=>(i?'L':'M')+s.x(i).toFixed(1)+','+s.y(v).toFixed(1)).join('');
   const worst=vals.indexOf(Math.min(...vals));const h=hover==null?null:rows[hover];const now=vals.at(-1)!;
-  return <Frame boxRef={ref} label={`Drawdown from peak, worst ${vals[worst].toFixed(2)}% on ${rows[worst].day}, now ${now.toFixed(2)}%`} days={rows.map(r=>r.day)} s={s} fmt={v=>pctLabel(v,step)} hover={hover} move={move} leave={leave}
+  return <Frame boxRef={ref} label={`${series} from peak, worst ${vals[worst].toFixed(2)}% on ${rows[worst].day}, now ${now.toFixed(2)}%`} days={rows.map(r=>r.day)} s={s} fmt={v=>pctLabel(v,step)} hover={hover} move={move} leave={leave}
     tip={h&&<><b>{shortDay(h.day,true)}</b><span>{h.drawdownPct<-0.005?`${h.drawdownPct.toFixed(2)}% below the peak`:'At a new peak'}</span></>}>
     <path className="perf-drawdown" d={`M${s.x(0)},${s.y(0)}${line.replace(/^M/,'L')}L${s.x(rows.length-1)},${s.y(0)}Z`}/><path className="perf-drawdown-line" d={line}/>
     <line className="perf-zero" x1={L} x2={s.w-R} y1={s.y(0)} y2={s.y(0)}/>

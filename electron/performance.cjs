@@ -298,6 +298,18 @@ function reviewSummary(s){return {since:s.start,currency:s.kind,benchmark:s.benc
         settlement:(()=>{const pts=s.points.filter(p=>p.day>a.from);const corr=pts.filter(p=>p.correction).map(p=>({day:p.day,amount:Math.round(p.correction*100)/100}));const un=pts.filter(p=>p.unavailable).map(p=>({day:p.day,why:String(p.unavailable[0]).slice(0,200)}));
           return corr.length||un.length?{accountingCorrections:corr.slice(-5),daysWithoutReturn:un.slice(-5),label:'accounting corrections (settlement changes with no cash or market move) are not investment return; days without a return could not be read and are unknown, not zero'}:undefined;})(),unrealizedPnl:a.unrealized==null?null:Math.round(a.unrealized),cashSharePct:a.cashSharePct,
         holdingContribution:top.length?{basis:'Change in unrealized P/L over the window',best:top.slice(0,3).map(c=>({symbol:c.symbol,change:Math.round(c.change),status:c.status})),worst:top.slice(-3).reverse().filter(c=>c.change<0).map(c=>({symbol:c.symbol,change:Math.round(c.change),status:c.status}))}:undefined};})()};}
+// The whole account's entry of a combined review's performance.history (ALL, 2026-12-03, the user: "I want the agents to see
+// the main drawdown as well"; artifacts/reviews/2026-12-03-whole-drawdown): the COMBINED summary (both markets in won,
+// transfers between them not flows), with no benchmark (the account holds both markets), reliability from both markets'
+// unconfirmed and being-checked money changes (not the Korean uncertain funding: the combined value does not move with it),
+// and drawdownSinceStart, the All analytics (since recording began; Home shows the period chosen there, 1M by default, so
+// its figure can be smaller; null when the chain is broken).
+const WHOLE_ACCOUNT_BASIS='The whole account in won: both markets, U.S. values at each day\'s exchange rate; money moved between the Korean and U.S. sides is not a deposit or withdrawal. drawdownSinceStart is the account\'s main drawdown (from the highest point of the time-weighted return since recording began; the app\'s screens show the same series for the period chosen there); risk covers the last 3 months, as for KR and US. KR and US are each side on its own, and a side\'s drawdown can be far from the account\'s. These figures leave out money changes not yet confirmed, so they can differ slightly from the screen. No benchmark: the account holds both markets. performance.drawdownFromObservedPeakPct is a different figure: today\'s fall from the highest value observed during the day.';
+function wholeAccountPerformance(s,{unconfirmed=[],checking=[]}={}){
+  const r=reviewPerformance(s,{unconfirmed,checking}),a=s.analytics?.All??null;
+  const drawdownSinceStart=!a?null:a.currentDrawdownPct==null?{from:a.from,currentDrawdownPct:null,maxDrawdownPct:null,unavailable:a.chainBrokenFrom?`a day without a return on ${a.chainBrokenFrom} breaks the time-weighted chain`:'not available'}:{from:a.from,currentDrawdownPct:a.currentDrawdownPct,maxDrawdownPct:a.maxDrawdownPct};
+  return {basis:WHOLE_ACCOUNT_BASIS,...r,currency:'KRW',benchmark:null,timeWeightedReturns:(r.timeWeightedReturns??[]).map(p=>({...p,benchmarkPct:null})),drawdownSinceStart};
+}
 // The review context's performance for one market (main's automation.performanceSummary, stage 3.5: one function for main
 // and the stage 3 gate harness): the summary, the money changes not yet settled, and whether the returns measure market
 // performance (cash movements not yet reconciled and settlement-affected days make them unreliable).
@@ -336,4 +348,4 @@ function returnReliability({unconfirmed=[],checking=[],uncertainKRW=0,settlement
     ...(settlement?.corrected?[`${settlement.corrected} day${settlement.corrected>1?'s include':' includes'} accounting corrections, kept out of returns`]:[])];
   return reasons.length?{reliable:false,reasons}:{reliable:true};
 }
-module.exports={PerformanceHistory,INDEXES,benchmarkFor,analyze,riskBreak,reviewSummary,reviewPerformance,todayFigures,finishedRows,closedSince,sessionEnd,returnReliability};
+module.exports={PerformanceHistory,INDEXES,benchmarkFor,analyze,riskBreak,reviewSummary,reviewPerformance,wholeAccountPerformance,WHOLE_ACCOUNT_BASIS,todayFigures,finishedRows,closedSince,sessionEnd,returnReliability};
