@@ -63,6 +63,24 @@ class OverseasClient{
   // venue 'daytime': the KIS daytime session prices (Blue Ocean exchange codes BAQ/BAY/BAA). The quote names its venue:
   // the two feeds can differ by several percent at the same moment (overnight the regular feed keeps an old price).
   async quote(symbol,venue='regular'){const {exchange,ticker}=instrument(symbol);const {body}=await this.client.overseasRequest('/uapi/overseas-price/v1/quotations/price','HHDFS00000300',{AUTH:'',EXCD:venue==='daytime'?DAYTIME[exchange]:EXCHANGES[exchange],SYMB:ticker});const price=numeric(body.output?.last);if(price<=0)throw new Error('INVALID_RESPONSE');return {symbol,price,retrievedAt:Date.now(),currency:'USD',venue:venue==='daytime'?'daytime':'regular',timeBasis:'broker snapshot; exchange timestamp unavailable'};}
+  // U.S. realized P/L for the Performance report (item 1): KIS's overseas period profit report (TTTS3039R, live only, as
+  // the Korean period profit), every U.S. exchange (NASD), in dollars. Pages by tr_cont M/F with the two ctx keys, at most
+  // 10 pages, as the Korean read; paging that repeats or runs past them is INCOMPLETE_BALANCE, as this client's other paged
+  // reads (a code the U.S. relay passes on). An empty period answers "no data to show" (KIOK0560) with no rows: an empty report.
+  async profit(startDate,endDate){
+    const {validateRange,normalizeUsProfit}=require('./kis-activity.cjs');let range;try{range=validateRange(startDate,endDate,this.clock().getTime());}catch{throw new Error('INVALID_DATE_RANGE');}
+    if(this.identity().environment!=='live')throw new Error('FEATURE_UNAVAILABLE');
+    const rows=[],seen=new Set();let summary,fk='',nk='',continuation='';
+    for(let page=0;page<10;page++){
+      const {body,continuation:more}=await this.query('inquire-period-profit','TTTS3039R',{OVRS_EXCG_CD:'NASD',NATN_CD:'',CRCY_CD:'USD',PDNO:'',INQR_STRT_DT:range.start,INQR_END_DT:range.end,WCRC_FRCR_DVSN_CD:'01',CTX_AREA_FK200:fk,CTX_AREA_NK200:nk},{continuation});
+      const list=body.output1;if(Array.isArray(list))rows.push(...list);else if(!(list==null||list===''))throw new Error('INVALID_RESPONSE');
+      summary??=Array.isArray(body.output2)?body.output2[0]:body.output2&&typeof body.output2==='object'?body.output2:undefined;
+      if(!['M','F'].includes(more)){try{return {source:'kis-us',environment:'live',startDate,endDate,retrievedAt:new Date(this.clock().getTime()).toISOString(),...normalizeUsProfit(rows,summary)};}catch{throw new Error('INVALID_RESPONSE');}}
+      fk=body.ctx_area_fk200;nk=body.ctx_area_nk200;const key=fk+'|'+nk;
+      if(typeof fk!=='string'||typeof nk!=='string'||!fk&&!nk||seen.has(key))throw new Error('INCOMPLETE_BALANCE');seen.add(key);continuation='N';
+    }
+    throw new Error('INCOMPLETE_BALANCE');
+  }
   async orders(day=localDate(this.clock())){
     if(!/^\d{4}-\d{2}-\d{2}$/.test(day))throw new Error('INVALID_DATE_RANGE');const mock=this.identity().environment==='mock';const rows=await this.pages('inquire-ccnl',this.tr('TTTS3035R','VTTS3035R'),{PDNO:mock?'':'%',ORD_STRT_DT:day.replaceAll('-',''),ORD_END_DT:day.replaceAll('-',''),SLL_BUY_DVSN:'00',CCLD_NCCS_DVSN:'00',OVRS_EXCG_CD:mock?'':'NASD',SORT_SQN:'DS',ORD_DT:'',ORD_GNO_BRNO:'',ODNO:''},'output');
     // F1: only a plain code is kept for the record; anything else from KIS is "?".

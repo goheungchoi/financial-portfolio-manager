@@ -56,4 +56,45 @@ function normalizeProfit(rows,summary,start,end) {
   });
   return {records,summary:{realized:number(summary.tot_rlzt_pfls),fee:optionalNumber(summary.tot_fee),tax:optionalNumber(summary.tot_tltx),returnPct:optionalNumber(summary.tot_pftrt)}};
 }
-module.exports={seoulDate,validateRange,normalizeOrders,normalizeProfit};
+// U.S. realized P/L (item 1, from KIS's overseas period profit report, TTTS3039R, asked in dollars). Found in live use:
+// trad_day is the U.S. trade date; the P/L is after sell costs (stck_sll_tlex); the per-row exrt and the summary's exrt
+// and bass_dt are empty; frst_bltn_exrt is the won rate KIS first posted on the row's day, and KIS's own won answer is
+// exactly the dollar figure times it. A row's won figure is therefore realized × rate, null without a rate. Rows are
+// KIS's (one per stock per U.S. trade day). A row with no readable date or P/L is dropped and counted (unreadable); the
+// dollar total is KIS's. The won total sums the rows' won figures, and is null with a reason when a row with a P/L has no
+// rate or any row was unreadable: never a partial sum.
+const US_DATE=/^(\d{4})(\d{2})(\d{2})$/;
+function finite(value){if(!['string','number'].includes(typeof value)||!/^-?\d+(\.\d+)?$/.test(String(value).trim()))return null;const n=Number(value);return Number.isFinite(n)?n:null;}
+function normalizeUsProfit(rows,summary) {
+  if(!Array.isArray(rows))throw new Error('INVALID_RESPONSE');
+  let unreadable=0;const records=[];
+  for(const row of rows){
+    const m=US_DATE.exec(String(row?.trad_day??''));const realized=finite(row?.ovrs_rlzt_pfls_amt);
+    const date=m?`${m[1]}-${m[2]}-${m[3]}`:null;
+    if(!date||!Number.isFinite(Date.parse(date+'T00:00:00Z'))||new Date(date+'T00:00:00Z').toISOString().slice(0,10)!==date||realized===null){unreadable++;continue;}
+    const symbol=typeof row.ovrs_pdno==='string'&&/^[A-Z0-9.\-]{1,16}$/.test(row.ovrs_pdno.trim())?row.ovrs_pdno.trim():null;
+    const rawRate=finite(row.frst_bltn_exrt);const rate=rawRate!==null&&rawRate>0?rawRate:null;
+    records.push({tradeDate:date,dateBasis:'us-trade-date',timestamp:Date.parse(date+'T00:00:00Z'),symbol,name:typeof row.ovrs_item_name==='string'?row.ovrs_item_name.slice(0,120):'',
+      exchange:typeof row.ovrs_excg_cd==='string'?row.ovrs_excg_cd.slice(0,8):null,quantity:finite(row.slcl_qty),buyAmount:finite(row.frcr_pchs_amt1),sellAmount:finite(row.frcr_sll_amt_smtl1),
+      sellCost:finite(row.stck_sll_tlex),realized,returnPct:finite(row.pftrt),rate,realizedKRW:rate===null?null:Math.round(realized*rate*100)/100});
+  }
+  records.sort((a,b)=>b.timestamp-a.timestamp||String(a.symbol).localeCompare(String(b.symbol)));
+  const sum=Array.isArray(summary)?summary[0]:summary;
+  let realized=sum&&typeof sum==='object'?finite(sum.ovrs_rlzt_pfls_tot_amt):null;
+  // An empty period (KIS: "no data to show") may come without a summary: its total is 0.
+  if(realized===null){if(records.length||unreadable)throw new Error('INVALID_RESPONSE');realized=0;}
+  const missingRate=records.some(r=>r.rate===null&&r.realized!==0);
+  const wonReason=unreadable?'UNREADABLE_ROWS':missingRate?'RATE_MISSING':null;
+  const realizedKRW=wonReason?null:Math.round(records.reduce((n,r)=>n+(r.realizedKRW??0),0));
+  return {currency:'USD',dateBasis:'us-trade-date',records,unreadable,
+    summary:{realized,sellCost:sum&&typeof sum==='object'?finite(sum.smtl_fee1):null,returnPct:sum&&typeof sum==='object'?finite(sum.tot_pftrt):null,realizedKRW,...(wonReason?{wonReason}:{})}};
+}
+// The combined won total of a profit report: Korea's total plus the U.S. rows in won (each at KIS's first posted rate of
+// its sale's day). Null with the reason when either side is unread or the U.S. won total is null.
+function combinedProfit(kr,us) {
+  if(!kr||!Number.isFinite(kr?.summary?.realized))return {realizedKRW:null,reason:'KR_UNREAD'};
+  if(!us||!us.summary)return {realizedKRW:null,reason:'US_UNREAD'};
+  if(!Number.isFinite(us.summary.realizedKRW))return {realizedKRW:null,reason:us.summary.wonReason??'RATE_MISSING'};
+  return {realizedKRW:Math.round(kr.summary.realized+us.summary.realizedKRW),reason:null,basis:"U.S. sales converted at KIS's first posted rate of each sale's day"};
+}
+module.exports={seoulDate,validateRange,normalizeOrders,normalizeProfit,normalizeUsProfit,combinedProfit};

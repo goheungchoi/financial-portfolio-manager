@@ -1149,7 +1149,10 @@ app.whenReady().then(async () => {
       const intents=[...(live?.orders?.()??[]),...(usLive?.orders?.()??[])].map(({accountKey,...o})=>o);const day=T.seoulDay(Date.now());
       const unmarked=intents.some(o=>T.seoulDay(o.createdAt)===day&&!o.madeBy);
       return {ok:true,data:T.today({intents,reviews:unmarked?O.reviewIdRows(store.db,Date.now()-2*86400000):[],conditionals:O.conditionalRows(store.db)})};}catch{return {ok:false};}});
-  ipcMain.handle('kis:activity-cached',(event,kind)=>{authorize(event);const row=activityCache.get(kind,kisState.snapshot?.accountKey??null);return row?{ok:true,data:row.data}:{ok:false};});
+  ipcMain.handle('kis:activity-cached',(event,kind)=>{authorize(event);const account=kisState.snapshot?.accountKey??null;
+    // The profit report opens with Korea's and the U.S. last reads, each kept on its own (item 1, step 2).
+    if(kind==='profit'){const data=require('./activity-cache.cjs').cachedProfit(activityCache.get('profit',account),activityCache.get('us-profit',account));return data?{ok:true,data}:{ok:false};}
+    const row=activityCache.get(kind,account);return row?{ok:true,data:row.data}:{ok:false};});
   ipcMain.handle('kis:activity',async(event,kind,startDate,endDate,options={})=>{
     authorize(event);
     if(!kisState.snapshot)return {ok:false,error:'NOT_CONNECTED'};
@@ -1161,6 +1164,13 @@ app.whenReady().then(async () => {
     const generation=kisGeneration,account=kisState.snapshot.accountKey??null;
     try {
       require('./kis-activity.cjs').validateRange(startDate,endDate);
+      // Realized P/L covers both markets (item 1, step 2): Korea and the U.S. are read in turn, each succeeding or failing
+      // alone; each is kept on its own. Display only: nothing else reads these reports.
+      if(kind==='profit'){const C=require('./activity-cache.cjs');
+        const report=await C.profitReport({readKr:()=>kisService.request('profit',{startDate,endDate}),readUs:()=>kisService.request('us-profit',{startDate,endDate}),errorCode:kisErrorCode,
+          cached:k=>activityCache.get(k,account),brokerText:error=>error?.message==='BROKER_REJECTED'&&typeof error.brokerMessage==='string'?error.brokerMessage.slice(0,120):null});
+        if(!report.ok)return {ok:false,error:report.error};if(generation!==kisGeneration)return {ok:false,error:'CONNECTION_CHANGED'};
+        for(const [k,v] of Object.entries(report.store))activityCache.put(k,account,v);return {ok:true,data:report.data};}
       let data=await kisService.request(kind,{startDate,endDate});
       // Orders cover both markets: U.S. orders join the Korean ones; if the U.S. part fails, the Korean report still shows.
       if(kind==='orders'){let us=[],usError=null;try{const rows=await kisService.request('us-order-history',{startDate,endDate});if(Array.isArray(rows))us=rows;else usError='INVALID_RESPONSE';}catch(error){usError=kisErrorCode(error);}

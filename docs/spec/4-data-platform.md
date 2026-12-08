@@ -241,7 +241,7 @@ here; parts 2 and 3 describe them.
 | `kis_failures` | main.cjs:261 | id PK auto, at, payload JSON | one failed KIS request (operation, codes, KIS's refusal message beside its code (`brokerMessage`: at most 120 characters, control characters removed, runs of 6 or more digits masked), wait and run time; no payload, no account data) | `kisService.onFailure` | newest 200 (main.cjs:262) |
 | `kr_calendar` | main.cjs:85 | day PK, open, fetchedAt | one Korean day, open or closed, from KIS | `refreshKrCalendar`; read `officialKrCalendar` | kept |
 | `daily_digests` | daily-digest.cjs:45 | day PK, payload JSON | the day's digest as sent | daily-digest.cjs | kept |
-| `activity_last` | activity-cache.cjs:9 | kind PK, payload JSON | the last KIS report per kind (`orders`, `profit`) with its account | ActivityCache | one row per kind |
+| `activity_last` | activity-cache.cjs:9 | kind PK, payload JSON | the last KIS report per kind (`orders`, `profit`, `us-profit`) with its account | ActivityCache | one row per kind |
 
 **Account values, performance, cash and settlement**
 
@@ -436,7 +436,7 @@ Each feature: what it does / where the data comes from / where it is shown. Scre
 | Origin | Each row says where it came from: a review, a conditional order (stop), the user's ticket, "Changed outside the app", "Outside the app"; orders decided but not sent are listed with the reason | `activity-origin.cjs labelRows`, `order-origin.cjs` (`madeBy` mark on `live_intents`; older orders matched to reviews in SQL) (main.cjs:817-820) | Activity "From" column |
 | Today strip | Today's app orders by outcome and the latest five, with no KIS request | `activity:today` from `live_intents`, reviews and conditional orders (main.cjs:795-798; activity-today.cjs:1-4) | Activity |
 | Cache | The page opens with the last report; a report of another account is never shown | `activity_last` (activity-cache.cjs:1-16). An automatic refresh is skipped while an order is being sent, a review runs or another account request runs (`skipReason`, main.cjs:805); at most every 5 minutes (`FRESH_MS`) | Activity, Performance |
-| Realized P&L | Realized profit per trade day with fees and taxes, "as KIS reports it, not total return" | KIS `profit` report (`rlzt_pfls`, `fee`, `tl_tax`; kis-activity.cjs:45-53). Korean account only (the handler adds U.S. rows to `orders` only, main.cjs:813). The app computes no realized P&L of its own for the Home tile (home-result.mjs:4) | `ActivityReport.tsx:92-102` |
+| Realized P&L | Realized profit per trade day with fees and taxes, "as KIS reports it, not total return" | KIS `profit` report (`rlzt_pfls`, `fee`, `tl_tax`; kis-activity.cjs `normalizeProfit`) for Korea, and KIS's overseas period profit report (TTTS3039R, `NASD`, dollars; kis-overseas.cjs `profit`, kis-activity.cjs `normalizeUsProfit`) for the U.S.: rows by U.S. trade date, P/L after sell costs, each row's won figure = its P/L × `frst_bltn_exrt` (KIS's first posted rate of the day; null without one). The two are read in turn and each succeeds or fails alone (activity-cache.cjs `profitReport`): Korean fields at the top level, the U.S. report as `us`; a failed side gives `krError`/`usError` (with KIS's own words for a U.S. refusal, `usBrokerMessage`) and its last stored read with its time (`krStale`/`usStale`); both failing is a failed report. `combined.realizedKRW` = Korea's total + the U.S. won total, labelled "U.S. sales converted at KIS's first posted rate of each sale's day"; null with the reason (`KR_UNREAD`, `US_UNREAD`, `RATE_MISSING`, `UNREADABLE_ROWS`) when a side is unread, a U.S. row with a P/L has no rate, or a U.S. row was unreadable (dropped and counted, `unreadable`); never a partial sum. Each market is kept in `activity_last` on its own (`profit`, `us-profit`); on opening, `kis:activity-cached` for `profit` returns both with their times (`cachedProfit`). Display only: no review, tax, loss check or performance series reads it. The app computes no realized P&L of its own for the Home tile (home-result.mjs:4) | `ActivityReport.tsx:92-102` |
 | Console log | Every AI and System entry | `events` table, newest 600 (storage.cjs:20-36) | AI console; export to JSON by the user (`events:export`, main.cjs:841) |
 
 ### 3.5 Fees, taxes and income
@@ -707,7 +707,6 @@ Optional package checks available but not seen in the reports read: `npm run pac
 - How a valuation correction is approved by the user (no IPC channel found).
 - Retention windows of `context_failures`, `review_gate_log`, `review_contexts`, `assessments` (pruning exists;
   the limits were not read). What `research_snapshots` and `settlement_k_groups` rows hold in detail.
-- Realized P&L for U.S. trades in the Activity report (only Korean `profit` was seen).
 - Installer code signing; whether the portable folder build carries the node modules the app requires
   (`@anthropic-ai/sdk`, `electron-updater`): `scripts/package.cjs` copies no `node_modules`.
 - Whether CI runs remotely; what the two tests that name EXTERNAL-FACTS.md assert.

@@ -326,3 +326,4 @@ tests/kis-rights.test.cjs
 tests/dividend-suggest.test.cjs
 tests/whole-drawdown.test.cjs
 tests/us-daytime-lifetime.test.cjs
+tests/us-profit.test.cjs

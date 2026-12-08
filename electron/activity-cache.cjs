@@ -2,7 +2,8 @@
 // successful KIS report per kind ('orders', 'profit') is kept in memory and in one row per kind (activity_last), with
 // the account it belongs to, so it survives tab changes and restarts. A report of another account is never returned:
 // a read for a different account clears the row.
-const KINDS=['orders','profit'];
+// 'us-profit': the U.S. realized P/L read beside the Korean one (item 1, step 2).
+const KINDS=['orders','profit','us-profit'];
 // An automatic refresh waits only five minutes since the last read.
 const FRESH_MS=5*60000;
 class ActivityCache {
@@ -19,4 +20,24 @@ class ActivityCache {
 // market's history read holds the KIS queue for all its pages, about 1.3 s each).
 function skipReason({kisBusy=false,reviewBusy=false,orderHeld=false}={}){return orderHeld?'order':reviewBusy?'review':kisBusy?'account':null;}
 const SKIP_TEXT={order:'an order is being sent',review:'an AI review is running',account:'another account request is running'};
-module.exports={ActivityCache,skipReason,SKIP_TEXT,FRESH_MS,KINDS};
+// The profit report reads Korea and the U.S. (item 1, step 2); each side succeeds or fails alone. The Korean fields stay
+// at the top level as before; the U.S. report is `us`. A failed side gives its code (krError / usError, with KIS's own
+// words for a U.S. refusal) and its last stored read with its time (krStale / usStale), which never enters the combined
+// total. Both failing is a failed report with the Korean code, as before. store: what to keep per kind.
+async function profitReport({readKr,readUs,errorCode,cached=()=>null,brokerText=()=>null}) {
+  const {combinedProfit}=require('./kis-activity.cjs');let kr=null,us=null,krError=null,usError=null,usBroker=null;
+  try{kr=await readKr();}catch(error){krError=errorCode(error);}
+  try{us=await readUs();if(!us||typeof us!=='object'||!us.summary){us=null;usError='INVALID_RESPONSE';}}catch(error){usError=errorCode(error);usBroker=brokerText(error);}
+  if(!kr&&!us)return {ok:false,error:krError};
+  const stale=kind=>{const row=cached(kind);return row?{data:row.data,savedAt:row.savedAt}:null;};
+  const krStale=kr?null:stale('profit'),usStale=us?null:stale('us-profit');
+  const data={...(kr??{}),...(krError?{krError}:{}),...(krStale?{krStale}:{}),...(us?{us}:{}),...(usError?{usError}:{}),...(usBroker?{usBrokerMessage:usBroker}:{}),...(usStale?{usStale}:{}),combined:combinedProfit(kr,us)};
+  return {ok:true,data,store:{...(kr?{profit:kr}:{}),...(us?{'us-profit':us}:{})}};
+}
+// The last stored profit report on opening: Korea's and the U.S. reads as kept, each with its own time; the combined total
+// only when both are kept.
+function cachedProfit(krRow,usRow) {
+  if(!krRow&&!usRow)return null;const {combinedProfit}=require('./kis-activity.cjs');
+  return {...(krRow?.data??{}),...(usRow?{us:usRow.data,usSavedAt:usRow.savedAt}:{}),...(krRow?{krSavedAt:krRow.savedAt}:{}),combined:combinedProfit(krRow?.data??null,usRow?.data??null)};
+}
+module.exports={ActivityCache,skipReason,SKIP_TEXT,FRESH_MS,KINDS,profitReport,cachedProfit};

@@ -11,7 +11,7 @@ test('the last report per kind and account: kept across a restart, never shown f
   const restarted=new ActivityCache(db);assert.equal(restarted.get('orders','acct').data.orders.length,3,'from the table after a restart');assert.ok(restarted.get('profit','acct'));
   assert.equal(restarted.get('orders','other'),null,'another account: not returned');assert.equal(new ActivityCache(db).get('orders','acct'),null,'and cleared');
   assert.ok(restarted.get('profit','acct'),'the other kind is kept until it is read for another account');
-  c.put('nonsense','acct',report());assert.equal(c.get('nonsense','acct'),null);c.put('orders',null,report());assert.equal(c.get('orders',null),null);assert.deepEqual(KINDS,['orders','profit']);});
+  c.put('nonsense','acct',report());assert.equal(c.get('nonsense','acct'),null);c.put('orders',null,report());assert.equal(c.get('orders',null),null);assert.deepEqual(KINDS,['orders','profit','us-profit']);});
 
 test('the skip rule: an order first, then a review, then another account request; none: refresh',()=>{
   assert.equal(skipReason({}),null);assert.equal(skipReason({kisBusy:true}),'account');assert.equal(skipReason({reviewBusy:true,kisBusy:true}),'review');
@@ -19,12 +19,16 @@ test('the skip rule: an order first, then a review, then another account request
 
 test('main: the cached report by account; an automatic read is skipped before anything is asked of KIS; a read is kept',()=>{
   const src=fs.readFileSync(path.join(__dirname,'../electron/main.cjs'),'utf8');
-  assert.match(src,/ipcMain\.handle\('kis:activity-cached',\(event,kind\)=>\{authorize\(event\);const row=activityCache\.get\(kind,kisState\.snapshot\?\.accountKey\?\?null\)/);
+  assert.match(src,/ipcMain\.handle\('kis:activity-cached',\(event,kind\)=>\{authorize\(event\);const account=kisState\.snapshot\?\.accountKey\?\?null;/);
+  assert.match(src,/cachedProfit\(activityCache\.get\('profit',account\),activityCache\.get\('us-profit',account\)\)/);assert.match(src,/const row=activityCache\.get\(kind,account\);return row\?\{ok:true,data:row\.data\}:\{ok:false\};/);
   const h=src.slice(src.indexOf("ipcMain.handle('kis:activity',"),src.indexOf("ipcMain.handle('kis:import'"));
   assert.ok(h.indexOf("options?.automatic===true")<h.indexOf("if(kisBusy)return {ok:false,error:'BUSY'}"),'skipped before the BUSY answer');
   assert.ok(h.indexOf("options?.automatic===true")<h.indexOf('kisService.request(kind'),'before any KIS request');
   assert.match(h,/reviewBusy:Boolean\(automation\?\.busy\),orderHeld:Boolean\(kisService\.holding\)/);
   assert.ok(h.indexOf('activityCache.put(kind,account,data)')>h.indexOf("if(generation!==kisGeneration)return"),'kept only for the account it was read for');
+  // The profit report (item 1, step 2): asked after the automatic check; each market kept only after the generation check.
+  assert.ok(h.indexOf("options?.automatic===true")<h.indexOf('C.profitReport('),'the profit read after the automatic check');
+  assert.ok(h.indexOf('activityCache.put(k,account,v)')>h.indexOf("if(!report.ok)return {ok:false,error:report.error};if(generation!==kisGeneration)return"),'each market kept only for the account it was read for');
   assert.match(fs.readFileSync(path.join(__dirname,'../electron/preload.cjs'),'utf8'),/getActivityCached: kind => ipcRenderer\.invoke\('kis:activity-cached',kind\)/);});
 
 test('screen: opens with the cache, refreshes by itself when stale, keeps rows, says why when not refreshed',()=>{
