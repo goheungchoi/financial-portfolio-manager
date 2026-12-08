@@ -23,6 +23,8 @@ KisService.prototype.request=async function(operation,payload) {
     {id:'sell',orderId:'2',originalOrderId:null,symbol:'005380',name:'Fixture sell',timestamp:Date.now(),side:'Sell',quantity:2,filled:2,remaining:0,rejected:0,executionAmount:400,averagePrice:200,orderPrice:200,status:'Filled'},
     {id:'rejected',orderId:'3',originalOrderId:null,symbol:'005380',name:'Fixture rejection',timestamp:Date.now(),side:'Buy',quantity:3,filled:0,remaining:0,rejected:3,executionAmount:0,averagePrice:0,orderPrice:150,status:'Rejected'}
   ]};
+  // Item 1: the U.S. realized report beside the Korean one (invented figures; a won figure at a made-up rate).
+  if(operation==='us-profit')return {source:'kis-us',environment:'mock',startDate:payload.startDate,endDate:payload.endDate,retrievedAt:new Date().toISOString(),currency:'USD',dateBasis:'us-trade-date',unreadable:0,records:[{tradeDate:payload.endDate,dateBasis:'us-trade-date',timestamp:Date.parse(payload.endDate+'T00:00:00Z'),symbol:'ABCD',name:'Fixture U.S. company',exchange:'NASD',quantity:1,buyAmount:10,sellAmount:14.5,sellCost:0.5,realized:4,returnPct:40,rate:1000,realizedKRW:4000}],summary:{realized:4,sellCost:0.5,returnPct:40,realizedKRW:4000}};
   if(operation==='profit')return {source:'kis',environment:'mock',startDate:payload.startDate,endDate:payload.endDate,retrievedAt:new Date().toISOString(),records:[{timestamp:Date.now(),symbol:'005380',name:'Fixture company',realized:125,fee:5,tax:2}],summary:{realized:125,fee:5,tax:2,returnPct:2.5}};
   return snapshot;
 };
@@ -106,6 +108,10 @@ app.once('browser-window-created',(_event,win)=>{
       for(let i=0;i<50&&await win.webContents.executeJavaScript('document.querySelector(".metrics strong")?.textContent??""')!=='₩125';i++)await new Promise(resolve=>setTimeout(resolve,100));
       assert.equal(await win.webContents.executeJavaScript('document.querySelector(".metrics strong").textContent'),'₩125');
       assert.equal(await win.webContents.executeJavaScript('document.querySelectorAll(".realized-chart rect").length'),1);
+      // Item 1, step 3: the U.S. tile in dollars, Combined in won (Korea plus the U.S. sale at its KIS rate), the U.S. row.
+      assert.deepEqual(JSON.parse(await win.webContents.executeJavaScript('JSON.stringify(Array.from(document.querySelectorAll(".metrics section")).map(s=>[s.querySelector("small").textContent,s.querySelector("strong").textContent]))')),[['Korea ₩','₩125'],['U.S. $','$4.00'],['Combined ₩','₩4,125']]);
+      assert.equal(await win.webContents.executeJavaScript('document.querySelectorAll("table.us-realized tbody tr").length'),1);
+      assert.ok((await win.webContents.executeJavaScript('document.querySelector("table.us-realized tbody tr").innerText')).includes('₩4,000'));
       fs.writeFileSync(path.join(__dirname,'../artifacts/performance-fixture.png'),(await win.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true})).toPNG());
       await win.webContents.executeJavaScript('window.portfolio.disconnectKis()');
       await new Promise(resolve=>setTimeout(resolve,100));

@@ -64,15 +64,15 @@ test('the combined won total: Korea plus the U.S. rows in won; null with the rea
 });
 test('the profit report: each market succeeds or fails alone; a failed side gives its code and its last stored read, never in the total',async()=>{
   const kr={source:'kis',records:[],summary:{realized:10000,fee:null,tax:null,returnPct:null}},us=normalizeUsProfit([row()],summary());
-  const errorCode=e=>e.message,stored={profit:{data:{summary:{realized:1}},savedAt:111},'us-profit':{data:{summary:{realized:2,realizedKRW:2000}},savedAt:222}};const cached=k=>stored[k]??null;
-  const both=await profitReport({readKr:async()=>kr,readUs:async()=>us,errorCode,cached});
+  const errorCode=e=>e.message,P={startDate:'2026-06-01',endDate:'2026-06-15'},stored={profit:{data:{...P,summary:{realized:1}},savedAt:111},'us-profit':{data:{...P,summary:{realized:2,realizedKRW:2000}},savedAt:222}};const cached=k=>stored[k]??null;
+  const both=await profitReport({readKr:async()=>kr,readUs:async()=>us,errorCode,cached,...P});
   assert.equal(both.ok,true);assert.equal(both.data.summary.realized,10000);assert.equal(both.data.us.summary.realized,4.5);assert.equal(both.data.combined.realizedKRW,14500);assert.deepEqual(Object.keys(both.store),['profit','us-profit']);
-  const usFails=await profitReport({readKr:async()=>kr,readUs:async()=>{throw rejected({rt_cd:'1',msg_cd:'FIXTURE2',msg1:'fixture period refused'});},errorCode,cached,brokerText:e=>e.brokerMessage});
+  const usFails=await profitReport({readKr:async()=>kr,readUs:async()=>{throw rejected({rt_cd:'1',msg_cd:'FIXTURE2',msg1:'fixture period refused'});},errorCode,cached,...P,brokerText:e=>e.brokerMessage});
   assert.equal(usFails.ok,true);assert.equal(usFails.data.usError,'BROKER_REJECTED');assert.equal(usFails.data.usBrokerMessage,'fixture period refused');assert.deepEqual(usFails.data.usStale,{data:stored['us-profit'].data,savedAt:222});
   assert.equal(usFails.data.us,undefined);assert.deepEqual(usFails.data.combined,{realizedKRW:null,reason:'US_UNREAD'});assert.deepEqual(Object.keys(usFails.store),['profit']);
-  const krFails=await profitReport({readKr:async()=>{throw new Error('INCOMPLETE_HISTORY');},readUs:async()=>us,errorCode,cached});
+  const krFails=await profitReport({readKr:async()=>{throw new Error('INCOMPLETE_HISTORY');},readUs:async()=>us,errorCode,cached,...P});
   assert.equal(krFails.ok,true);assert.equal(krFails.data.krError,'INCOMPLETE_HISTORY');assert.deepEqual(krFails.data.krStale,{data:stored.profit.data,savedAt:111});assert.equal(krFails.data.summary,undefined);assert.equal(krFails.data.combined.reason,'KR_UNREAD');assert.deepEqual(Object.keys(krFails.store),['us-profit']);
-  const none=await profitReport({readKr:async()=>{throw new Error('FEATURE_UNAVAILABLE');},readUs:async()=>{throw new Error('FEATURE_UNAVAILABLE');},errorCode,cached});assert.deepEqual(none,{ok:false,error:'FEATURE_UNAVAILABLE'});
+  const none=await profitReport({readKr:async()=>{throw new Error('FEATURE_UNAVAILABLE');},readUs:async()=>{throw new Error('FEATURE_UNAVAILABLE');},errorCode,cached,...P});assert.deepEqual(none,{ok:false,error:'FEATURE_UNAVAILABLE'});
   const garbled=await profitReport({readKr:async()=>kr,readUs:async()=>({}),errorCode});assert.equal(garbled.data.usError,'INVALID_RESPONSE');assert.equal(garbled.data.usStale,undefined);
 });
 test('on opening, the last stored reads are shown each with its time; the combined total only when both are kept',()=>{
@@ -84,4 +84,16 @@ test('the U.S. profit read\'s codes cross the worker as they are, with KIS\'s ow
   const {relayCode,errorReply}=require('../electron/worker-codes.cjs');
   for(const code of ['BROKER_REJECTED','FEATURE_UNAVAILABLE','INCOMPLETE_BALANCE','INVALID_RESPONSE'])assert.equal(relayCode('us-profit',new Error(code)),code);
   const reply=errorReply(1,'us-profit',rejected({rt_cd:'1',msg_cd:'FIXTURE3',msg1:'fixture words'}));assert.equal(reply.code,'BROKER_REJECTED');assert.equal(reply.brokerMessage,'fixture words');
+});
+test('a stored read of another period is never offered beside a fresh side; kept reads of two periods are never added up',async()=>{
+  const kr={startDate:'2026-06-01',endDate:'2026-06-15',summary:{realized:10000}},us={...normalizeUsProfit([row()],summary()),startDate:'2026-06-01',endDate:'2026-06-15'};
+  const old={profit:{data:{startDate:'2026-05-01',endDate:'2026-05-31',summary:{realized:1}},savedAt:111},'us-profit':{data:{startDate:'2026-05-01',endDate:'2026-05-31',summary:{realized:2,realizedKRW:2000}},savedAt:222}};
+  const P={startDate:'2026-06-01',endDate:'2026-06-15'},errorCode=e=>e.message,cached=k=>old[k]??null;
+  const usFails=await profitReport({readKr:async()=>kr,readUs:async()=>{throw new Error('REQUEST_FAILED');},errorCode,cached,...P});assert.equal(usFails.data.usError,'REQUEST_FAILED');assert.equal(usFails.data.usStale,undefined);
+  const krFails=await profitReport({readKr:async()=>{throw new Error('REQUEST_FAILED');},readUs:async()=>us,errorCode,cached,...P});assert.equal(krFails.data.krError,'REQUEST_FAILED');assert.equal(krFails.data.krStale,undefined);
+  // On opening: the newer read is shown, the other reads as not read, Combined null.
+  const krNew={data:kr,savedAt:500},usOld={data:{...us,startDate:'2026-05-01',endDate:'2026-05-31'},savedAt:400};
+  const a=cachedProfit(krNew,usOld);assert.equal(a.summary.realized,10000);assert.equal(a.us,undefined);assert.equal(a.usSavedAt,undefined);assert.deepEqual(a.combined,{realizedKRW:null,reason:'US_UNREAD'});
+  const b=cachedProfit({data:{...kr,startDate:'2026-05-01'},savedAt:300},{data:us,savedAt:400});assert.equal(b.summary,undefined);assert.equal(b.krSavedAt,undefined);assert.equal(b.us.summary.realized,4.5);assert.deepEqual(b.combined,{realizedKRW:null,reason:'KR_UNREAD'});
+  const same=cachedProfit({data:kr,savedAt:300},{data:us,savedAt:400});assert.equal(same.combined.realizedKRW,14500);
 });

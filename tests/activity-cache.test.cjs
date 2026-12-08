@@ -35,9 +35,11 @@ test('screen: opens with the cache, refreshes by itself when stale, keeps rows, 
   const src=fs.readFileSync(path.join(__dirname,'../src/ActivityReport.tsx'),'utf8');
   assert.doesNotMatch(src,/setData\(null\)/,'rows are never cleared by a refresh or a date change');
   assert.doesNotMatch(src,/Load history|Load performance/);assert.match(src,/\{busy\?'Refreshing…':'Refresh'\}/);
-  assert.match(src,/const stale=!cached\|\|Date\.now\(\)-Date\.parse\(cached\.retrievedAt\)>FRESH_MS\|\|cached\.startDate!==start\|\|cached\.endDate!==end;/);
+  // Item 1, step 3: the period and read time come from Korea's report, or the U.S. one's when Korea was not read
+  // (reportMeta); a cached report without a read time is read again.
+  assert.ok(src.includes('const meta=cached?reportMeta(cached):null;const stale=!cached||!meta?.retrievedAt||Date.now()-Date.parse(meta.retrievedAt)>FRESH_MS||meta.startDate!==start||meta.endDate!==end;'));
   assert.match(src,/if\(stale\)void load\(\{start,end\},true\)/);
-  assert.match(src,/Not refreshed: \$\{why\}\. Showing the list read at \$\{hhmm\(d\.retrievedAt\)\}\./);
+  assert.ok(src.includes('const at=reportMeta(d).retrievedAt;setNote(`Not refreshed: ${why}.${at?` Showing the list read at ${hhmm(at)}.`:\'\'}`);'));
   assert.match(src,/order:'an order is being sent',review:'an AI review is running',account:'another account request is running'/);
   assert.match(src,/another period than the dates above/);
   assert.ok(src.includes('if(value&&range.start<=range.end)void load(range,true);'),'a date change reads as automatic: the same skips');
@@ -48,15 +50,15 @@ test('screen: opens with the cache, refreshes by itself when stale, keeps rows, 
 // and blanked the page once Activity loaded by itself. The line now shows without it.
 test('the period line does not throw for a report without environment or read time',()=>{
   const src=fs.readFileSync(path.join(__dirname,'../src/ActivityReport.tsx'),'utf8');
-  assert.doesNotMatch(src,/data\.environment\.toUpperCase\(\)/);assert.ok(src.includes("KIS{data.environment?` ${String(data.environment).toUpperCase()}`:''}"));
-  assert.ok(src.includes("{data.retrievedAt?` · Updated ${time(data.retrievedAt)} KST`:''}"));});
+  assert.doesNotMatch(src,/\.environment\.toUpperCase\(\)/);assert.ok(src.includes("KIS{m.environment?` ${String(m.environment).toUpperCase()}`:''}"));
+  assert.ok(src.includes("{m.retrievedAt?` · Updated ${time(m.retrievedAt)} KST`:''}"));});
 // The same class, checked once more (planner, 2026-11-18): rows, records and the Today reply missing or not lists.
 test('the screen tolerates a report or Today reply with missing rows, records, counts or list',()=>{
   const src=fs.readFileSync(path.join(__dirname,'../src/ActivityReport.tsx'),'utf8');
   assert.ok(src.includes('const orders=Array.isArray(data?.orders)?data.orders:[];'));
-  assert.ok(src.includes('const records=Array.isArray(data?.records)?data.records:[];const days=dailyRealized(records);'));assert.doesNotMatch(src,/data\.records\?\.map/);
+  assert.ok(src.includes('const records=Array.isArray(kr.report?.records)?kr.report!.records!:[];const days=dailyRealized(records);'));assert.doesNotMatch(src,/\.records\?\.map/);
   assert.ok(src.includes('if(!today?.counts)return null;const c=today.counts;const latest=Array.isArray(today.latest)?today.latest:[];'));assert.doesNotMatch(src,/today\.latest\.(length|map)/);
-  assert.match(src,/\{data\.summary\?\.returnPct==null\?'Unavailable':/,'the one method call on a summary field is guarded');});
+  assert.doesNotMatch(src,/summary\.[a-zA-Z]+\.toFixed/,'no method call on an unguarded summary field');});
 // 1.5.69 suite screenshot: "Not refreshed: kIS rate limit reached" — only a capital followed by a lowercase letter is lowered.
 test('the not-refreshed line keeps KIS in capitals',()=>{
   const src=fs.readFileSync(path.join(__dirname,'../src/ActivityReport.tsx'),'utf8');assert.ok(src.includes(".replace(/^[A-Z](?=[a-z])/,c=>c.toLowerCase())"));

@@ -1168,7 +1168,7 @@ app.whenReady().then(async () => {
       // alone; each is kept on its own. Display only: nothing else reads these reports.
       if(kind==='profit'){const C=require('./activity-cache.cjs');
         const report=await C.profitReport({readKr:()=>kisService.request('profit',{startDate,endDate}),readUs:()=>kisService.request('us-profit',{startDate,endDate}),errorCode:kisErrorCode,
-          cached:k=>activityCache.get(k,account),brokerText:error=>error?.message==='BROKER_REJECTED'&&typeof error.brokerMessage==='string'?error.brokerMessage.slice(0,120):null});
+          cached:k=>activityCache.get(k,account),startDate,endDate,brokerText:error=>error?.message==='BROKER_REJECTED'&&typeof error.brokerMessage==='string'?error.brokerMessage.slice(0,120):null});
         if(!report.ok)return {ok:false,error:report.error};if(generation!==kisGeneration)return {ok:false,error:'CONNECTION_CHANGED'};
         for(const [k,v] of Object.entries(report.store))activityCache.put(k,account,v);return {ok:true,data:report.data};}
       let data=await kisService.request(kind,{startDate,endDate});
