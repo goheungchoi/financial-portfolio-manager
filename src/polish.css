@@ -349,6 +349,8 @@ main{margin-left:var(--side-w)!important;padding-top:calc(var(--topbar-h) + 22px
 .ai-activity .section-head small{display:block;margin-top:4px;font-size:12px}
 .ai-activity .section-head .actions button{font-size:12px;padding:6px 12px}
 .small-line{font-size:12px;margin:8px 0 0}
+/* The line under a realized chart (days with sales, best, worst): room before the table below it. */
+.realized-summary{margin:6px 0 14px}
 .home-allocation .chart-options{margin-top:0}
 .home-allocation .interactive-ring svg{max-width:200px}
 /* Emergency banner on every page */

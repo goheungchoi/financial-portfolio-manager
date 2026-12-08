@@ -107,7 +107,21 @@ app.once('browser-window-created',(_event,win)=>{
       await new Promise(resolve=>setTimeout(resolve,100));
       for(let i=0;i<50&&await win.webContents.executeJavaScript('document.querySelector(".metrics strong")?.textContent??""')!=='₩125';i++)await new Promise(resolve=>setTimeout(resolve,100));
       assert.equal(await win.webContents.executeJavaScript('document.querySelector(".metrics strong").textContent'),'₩125');
-      assert.equal(await win.webContents.executeJavaScript('document.querySelectorAll(".realized-chart rect").length'),1);
+      // The realized charts (2026-12-08): Korea's and the U.S. one, each one bar for the stand-in's one day; the width follows
+      // the window; a hover shows the day's readout.
+      const KR_CHART='svg[aria-label^="Realized profit and loss in Korea"]',US_CHART='svg[aria-label^="Realized profit and loss in the U.S."]';
+      for(let i=0;i<50&&!await win.webContents.executeJavaScript(`Boolean(document.querySelector('${US_CHART}'))`);i++)await new Promise(resolve=>setTimeout(resolve,100));
+      assert.equal(await win.webContents.executeJavaScript(`document.querySelectorAll('${KR_CHART} path.perf-bar').length`),1);
+      assert.equal(await win.webContents.executeJavaScript(`document.querySelectorAll('${US_CHART} path.perf-bar').length`),1);
+      const chartWidth=()=>win.webContents.executeJavaScript(`Number(document.querySelector('${KR_CHART}').getAttribute('width'))`);
+      const [w0,h0]=win.getSize();win.setSize(1000,h0);await new Promise(resolve=>setTimeout(resolve,400));const narrow=await chartWidth();
+      win.setSize(1500,h0);await new Promise(resolve=>setTimeout(resolve,400));const wide=await chartWidth();win.setSize(w0,h0);await new Promise(resolve=>setTimeout(resolve,400));
+      assert.ok(wide>narrow+300,`the chart follows the window: ${narrow} then ${wide}`);
+      const tip=await win.webContents.executeJavaScript(`(async()=>{const svg=document.querySelector('${KR_CHART}');const r=svg.getBoundingClientRect();svg.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,clientX:r.left+r.width/2,clientY:r.top+r.height/2}));await new Promise(q=>setTimeout(q,100));return svg.parentElement.querySelector('.perf-tooltip')?.innerText??'';})()`);
+      assert.ok(tip.includes('+₩125 realized')&&tip.includes('Cumulative +₩125')&&tip.includes('Fixture company')&&tip.includes('Fees ₩5 · taxes ₩2'),'the readout: '+tip);
+      const usTip=await win.webContents.executeJavaScript(`(async()=>{const svg=document.querySelector('${US_CHART}');svg.scrollIntoView();const r=svg.getBoundingClientRect();svg.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,clientX:r.left+r.width/2,clientY:r.top+r.height/2}));await new Promise(q=>setTimeout(q,100));return svg.parentElement.querySelector('.perf-tooltip')?.innerText??'';})()`);
+      assert.ok(usTip.includes('(U.S. date)')&&usTip.includes('+$4.00 realized')&&usTip.includes("+₩4,000 at KIS's rate of the day"),'the U.S. readout: '+usTip);
+      await win.webContents.executeJavaScript(`document.querySelector('${US_CHART}').dispatchEvent(new PointerEvent('pointerleave',{bubbles:true}));document.querySelector('${KR_CHART}').dispatchEvent(new PointerEvent('pointerleave',{bubbles:true}));window.scrollTo(0,0);`);
       // Item 1, step 3: the U.S. tile in dollars, Combined in won (Korea plus the U.S. sale at its KIS rate), the U.S. row.
       assert.deepEqual(JSON.parse(await win.webContents.executeJavaScript('JSON.stringify(Array.from(document.querySelectorAll(".metrics section")).map(s=>[s.querySelector("small").textContent,s.querySelector("strong").textContent]))')),[['Korea ₩','₩125'],['U.S. $','$4.00'],['Combined ₩','₩4,125']]);
       assert.equal(await win.webContents.executeJavaScript('document.querySelectorAll("table.us-realized tbody tr").length'),1);

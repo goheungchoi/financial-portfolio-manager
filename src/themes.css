@@ -44,9 +44,6 @@ td { border-color:var(--border); }
 .table-scroll table { min-width:800px; }
 .table-scroll td { padding-right:12px; }
 .metrics .small-metric { font-size:20px; letter-spacing:0; }
-.realized-chart { width:100%; margin-top:20px; }
-.realized-chart .grid-line { stroke:var(--border); }
-.realized-chart text { fill:var(--muted); font-size:12px; }
 aside { display:flex; flex-direction:column; overflow-y:auto; }
 aside > * { flex-shrink:0; }
 .sidebar-footer { position:static; margin-top:auto; padding-top:24px; }

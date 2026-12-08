@@ -1,4 +1,5 @@
 import {useEffect,useId,useRef,useState,type ReactNode} from 'react';
+import {bestWorst,cumulativeScale,topSales} from './realized-report.mjs';
 // Account history charts. They draw at the container's real width so text and marks keep their size,
 // share one frame (date ticks, round value ticks, crosshair readout) and label only the points that matter.
 const T=18,B=30,L=68,R=76;
@@ -44,6 +45,9 @@ function Frame({label,days,s,fmt,hover,move,leave,tip,children,legend,boxRef}:{l
 const End=({x,y,text,className=''}:{x:number;y:number;text:string;className?:string})=><text className={`perf-label ${className}`} x={x+8} y={y} dominantBaseline="middle">{text}</text>;
 // A labelled point (period high or low); the label sits above or below so it stays clear of the line.
 const Mark=({x,y,text,below,w,tone=''}:{x:number;y:number;text:string;below?:boolean;w:number;tone?:string})=><g className={`perf-mark ${tone}`}><circle cx={x} cy={y} r="3.5"/><text x={Math.min(Math.max(x,L+40),w-R-40)} y={below?y+16:y-10} textAnchor="middle">{text}</text></g>;
+// A bar from zero to v at slot i; only the end away from zero is rounded. Null when it would be under a pixel.
+function barPath(s:Scale,v:number,i:number,bw:number){const y0=s.y(0),y1=s.y(v),r=Math.min(3,bw/2),x0=s.x(i)-bw/2;if(Math.abs(y1-y0)<1)return null;
+  return v>0?`M${x0},${y0}V${y1+r}Q${x0},${y1} ${x0+r},${y1}H${x0+bw-r}Q${x0+bw},${y1} ${x0+bw},${y1+r}V${y0}Z`:`M${x0},${y0}V${y1-r}Q${x0},${y1} ${x0+r},${y1}H${x0+bw-r}Q${x0+bw},${y1} ${x0+bw},${y1-r}V${y0}Z`;}
 const signedMoney=(v:number,fmt:(v:number)=>string)=>(v>0?'+':v<0?'−':'')+fmt(Math.abs(v));
 // Account value: a line with a soft area, the day's high-low band, the start level, and the period high and low.
 // Account value, not investment return: the hover gives the change in value since the first day and, when money moved
@@ -98,9 +102,7 @@ export function PnlChart({rows,fmt,currency='KRW'}:{rows:{day:string;pnl:number|
   const step=s.ticks.length>1?s.ticks[1]-s.ticks[0]:1;const slot=(s.w-L-R)/Math.max(1,rows.length);const bw=Math.max(2,Math.min(16,slot*0.7));
   const best=vals.indexOf(Math.max(...vals)),worst=vals.indexOf(Math.min(...vals));const h=hover==null?null:rows[hover];
   const up=vals.filter(v=>v>0).length,down=vals.filter(v=>v<0).length,total=vals.reduce((a,b)=>a+b,0),missing=rows.filter(r=>r.pnl==null).length;
-  const bar=(v:number,i:number)=>{const y0=s.y(0),y1=s.y(v),r=Math.min(3,bw/2),x0=s.x(i)-bw/2,hgt=Math.abs(y1-y0);if(hgt<1)return null;
-    // Only the end away from zero is rounded.
-    const d=v>0?`M${x0},${y0}V${y1+r}Q${x0},${y1} ${x0+r},${y1}H${x0+bw-r}Q${x0+bw},${y1} ${x0+bw},${y1+r}V${y0}Z`:`M${x0},${y0}V${y1-r}Q${x0},${y1} ${x0+r},${y1}H${x0+bw-r}Q${x0+bw},${y1} ${x0+bw},${y1-r}V${y0}Z`;
+  const bar=(v:number,i:number)=>{const d=barPath(s,v,i,bw);if(!d)return null;
     return <path key={i} className={`perf-bar ${v>0?'up':'down'} ${hover!=null&&hover!==i?'dim':''}`} d={d}/>;};
   return <Frame boxRef={ref} label={`Daily profit and loss from ${rows[0].day} to ${rows.at(-1)!.day}: ${up} up days, ${down} down days`} days={rows.map(r=>r.day)} s={s} fmt={v=>axisMoney(v,step,currency)} hover={hover} move={move} leave={leave}
     legend={<div className="perf-legend"><span><i className="swatch up"/>{up} up days</span><span><i className="swatch down"/>{down} down days</span>{missing>0&&<span><i className="swatch unavailable"/>{missing} without a P/L</span>}<span className="muted">Net {signedMoney(total,fmt)}{missing?' (days with a P/L)':''}</span></div>}
@@ -122,5 +124,36 @@ export function DrawdownChart({rows,series='Drawdown'}:{rows:{day:string;drawdow
     {vals[worst]<0&&<Mark w={s.w} tone="down" below x={s.x(worst)} y={s.y(vals[worst])} text={`Worst ${vals[worst].toFixed(2)}% · ${shortDay(rows[worst].day)}`}/>}
     <End x={s.x(rows.length-1)} y={s.y(now)} text={now<-0.005?`${now.toFixed(2)}%`:'Peak'}/>
     {h&&<circle className="perf-dot drawdown" cx={s.x(hover!)} cy={s.y(Math.min(0,h.drawdownPct))} r="4.5"/>}
+  </Frame>;
+}
+// Realized P&L by trade day (2026-12-08, the user: "Can you make the realized graph more responsive and informative like
+// other graphs?"): bars per day in the market's currency, the running total as a line (on its own right-hand scale when
+// it would flatten the bars), the best and worst day marked, and a readout with the day's total, the running total, the
+// day's largest sales and its costs. Korea by Korean trade date, the U.S. by U.S. trade date; never both on one axis.
+type RealizedDay={day:string;realized:number;cumulative:number;sales:{name:string;symbol:string|null;realized:number}[];fee?:number|null;tax?:number|null;sellCost?:number|null;realizedKRW?:number|null};
+export function RealizedChart({days,currency,market,fmt,krw}:{days:RealizedDay[];currency:'KRW'|'USD';market:'KR'|'US';fmt:(v:number)=>string;krw:(v:number)=>string}){
+  const [ref,w]=useWidth();const vals=days.map(d=>d.realized),cums=days.map(d=>d.cumulative);const own=cumulativeScale(days)==='own';
+  const span=Math.max(...vals,0)-Math.min(...vals,0);
+  const s=scale(w,days.length,[...vals,...(own?[]:cums),Math.max(...vals,0)+span*0.1,Math.min(...vals,0)-span*0.1],{bars:true,includeZero:true});const {hover,move,leave}=useHover(days.length,s,true);
+  const step=s.ticks.length>1?s.ticks[1]-s.ticks[0]:1;const slot=(s.w-L-R)/Math.max(1,days.length);const bw=Math.max(2,Math.min(16,slot*0.7));
+  // The running total's own scale: round ticks on the right, over the same plot height, zero included.
+  const c=own?niceTicks(Math.min(...cums,0),Math.max(...cums,0),4):null;const clo=c?Math.min(c.ticks[0],...cums,0):0,chi=c?Math.max(c.ticks.at(-1)!,...cums,0):0;
+  const yc=own?(v:number)=>T+(chi-v)*(s.h-T-B)/((chi-clo)||1):s.y;
+  const {best,worst}=bestWorst(days);const h=hover==null?null:days[hover];const up=vals.filter(v=>v>0).length,down=vals.filter(v=>v<0).length,total=cums.at(-1)??0;
+  const where=market==='US'?'in the U.S. by U.S. trade date':'in Korea by Korean trade date';
+  const line=days.map((d,i)=>`${i?'L':'M'}${s.x(i)},${yc(d.cumulative)}`).join('');const top=h?topSales(h.sales):null;
+  return <Frame boxRef={ref} label={`Realized profit and loss ${where}, ${days[0].day} to ${days.at(-1)!.day}: ${up} ${up===1?'day':'days'} with a gain, ${down} with a loss, total ${signedMoney(total,fmt)}`} days={days.map(d=>d.day)} s={s} fmt={v=>axisMoney(v,step,currency)} hover={hover} move={move} leave={leave}
+    legend={<div className="perf-legend"><span><i className="swatch up"/>Daily realized</span><span><i className="swatch portfolio"/>Cumulative in this period{own?' (right scale)':''}</span><span className="muted">Total {signedMoney(total,fmt)}</span></div>}
+    tip={h&&top&&<><b>{shortDay(h.day,true)}{market==='US'?' (U.S. date)':''}</b><span className={h.realized>=0?'positive':'negative'}>{signedMoney(h.realized,fmt)} realized</span><span className="muted">Cumulative {signedMoney(h.cumulative,fmt)}</span>
+      {top.lines.map((sale,i)=><span key={i} className="muted">{sale.name} · {signedMoney(sale.realized,fmt)}</span>)}{top.more>0&&<span className="muted">+ {top.more} more</span>}
+      {market==='KR'?<span className="muted">Fees {h.fee==null?'unavailable':fmt(h.fee)} · taxes {h.tax==null?'unavailable':fmt(h.tax)}</span>
+        :<><span className="muted">Sell costs {h.sellCost==null?'unavailable':fmt(h.sellCost)}</span><span className="muted">{h.realizedKRW==null?'No KIS rate for a sale of this day':`${signedMoney(h.realizedKRW,krw)} at KIS's rate of the day`}</span></>}</>}>
+    {vals.map((v,i)=>{const d=barPath(s,v,i,bw);return d?<path key={i} className={`perf-bar ${v>0?'up':'down'} ${hover!=null&&hover!==i?'dim':''}`} d={d}/>:null;})}
+    <line className="perf-zero" x1={L} x2={s.w-R} y1={s.y(0)} y2={s.y(0)}/>
+    {own&&c&&c.ticks.map(t=><text key={'c'+t} className="perf-axis" x={s.w-R+10} y={yc(t)} dominantBaseline="middle">{axisMoney(t,c.step,currency)}</text>)}
+    {days.length>1?<path className="perf-line portfolio realized-cumulative" d={line} fill="none"/>:<circle className="perf-dot portfolio" cx={s.x(0)} cy={yc(cums[0])} r="3.5"/>}
+    {hover!=null&&<circle className="perf-dot portfolio" cx={s.x(hover)} cy={yc(cums[hover])} r="4"/>}
+    {best!=null&&<text className="perf-mark-text" x={Math.min(Math.max(s.x(best),L+30),s.w-R-30)} y={s.y(vals[best])-8} textAnchor="middle">{axisMoney(vals[best],step/10,currency)}</text>}
+    {worst!=null&&<text className="perf-mark-text" x={Math.min(Math.max(s.x(worst),L+30),s.w-R-30)} y={s.y(vals[worst])+16} textAnchor="middle">{axisMoney(vals[worst],step/10,currency)}</text>}
   </Frame>;
 }

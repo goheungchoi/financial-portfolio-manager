@@ -56,7 +56,7 @@ test('the period line does not throw for a report without environment or read ti
 test('the screen tolerates a report or Today reply with missing rows, records, counts or list',()=>{
   const src=fs.readFileSync(path.join(__dirname,'../src/ActivityReport.tsx'),'utf8');
   assert.ok(src.includes('const orders=Array.isArray(data?.orders)?data.orders:[];'));
-  assert.ok(src.includes('const records=Array.isArray(kr.report?.records)?kr.report!.records!:[];const days=dailyRealized(records);'));assert.doesNotMatch(src,/\.records\?\.map/);
+  assert.ok(src.includes("const records=Array.isArray(kr.report?.records)?kr.report!.records!:[];const days=realizedDays(records,'KR');"));assert.doesNotMatch(src,/\.records\?\.map/);
   assert.ok(src.includes('if(!today?.counts)return null;const c=today.counts;const latest=Array.isArray(today.latest)?today.latest:[];'));assert.doesNotMatch(src,/today\.latest\.(length|map)/);
   assert.doesNotMatch(src,/summary\.[a-zA-Z]+\.toFixed/,'no method call on an unguarded summary field');});
 // 1.5.69 suite screenshot: "Not refreshed: kIS rate limit reached" — only a capital followed by a lowercase letter is lowered.
