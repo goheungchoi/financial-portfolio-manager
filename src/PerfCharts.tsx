@@ -45,6 +45,9 @@ function Frame({label,days,s,fmt,hover,move,leave,tip,children,legend,boxRef}:{l
 const End=({x,y,text,className=''}:{x:number;y:number;text:string;className?:string})=><text className={`perf-label ${className}`} x={x+8} y={y} dominantBaseline="middle">{text}</text>;
 // A labelled point (period high or low); the label sits above or below so it stays clear of the line.
 const Mark=({x,y,text,below,w,tone=''}:{x:number;y:number;text:string;below?:boolean;w:number;tone?:string})=><g className={`perf-mark ${tone}`}><circle cx={x} cy={y} r="3.5"/><text x={Math.min(Math.max(x,L+40),w-R-40)} y={below?y+16:y-10} textAnchor="middle">{text}</text></g>;
+// A mark label's baseline y, moved off a line that passes within about 14 px of the label's middle: above the line, or
+// below it when there is no room above (as ReturnChart's end labels step apart).
+function markY(y:number,lineY:number,top:number){if(Math.abs(y-4-lineY)>=14)return y;return lineY-10-10>=top?lineY-10:lineY+20;}
 // A bar from zero to v at slot i; only the end away from zero is rounded. Null when it would be under a pixel.
 function barPath(s:Scale,v:number,i:number,bw:number){const y0=s.y(0),y1=s.y(v),r=Math.min(3,bw/2),x0=s.x(i)-bw/2;if(Math.abs(y1-y0)<1)return null;
   return v>0?`M${x0},${y0}V${y1+r}Q${x0},${y1} ${x0+r},${y1}H${x0+bw-r}Q${x0+bw},${y1} ${x0+bw},${y1+r}V${y0}Z`:`M${x0},${y0}V${y1-r}Q${x0},${y1} ${x0+r},${y1}H${x0+bw-r}Q${x0+bw},${y1} ${x0+bw},${y1-r}V${y0}Z`;}
@@ -153,7 +156,7 @@ export function RealizedChart({days,currency,market,fmt,krw}:{days:RealizedDay[]
     {own&&c&&c.ticks.map(t=><text key={'c'+t} className="perf-axis" x={s.w-R+10} y={yc(t)} dominantBaseline="middle">{axisMoney(t,c.step,currency)}</text>)}
     {days.length>1?<path className="perf-line portfolio realized-cumulative" d={line} fill="none"/>:<circle className="perf-dot portfolio" cx={s.x(0)} cy={yc(cums[0])} r="3.5"/>}
     {hover!=null&&<circle className="perf-dot portfolio" cx={s.x(hover)} cy={yc(cums[hover])} r="4"/>}
-    {best!=null&&<text className="perf-mark-text" x={Math.min(Math.max(s.x(best),L+30),s.w-R-30)} y={s.y(vals[best])-8} textAnchor="middle">{axisMoney(vals[best],step/10,currency)}</text>}
-    {worst!=null&&<text className="perf-mark-text" x={Math.min(Math.max(s.x(worst),L+30),s.w-R-30)} y={s.y(vals[worst])+16} textAnchor="middle">{axisMoney(vals[worst],step/10,currency)}</text>}
+    {best!=null&&<text className="perf-mark-text" x={Math.min(Math.max(s.x(best),L+30),s.w-R-30)} y={markY(s.y(vals[best])-8,yc(cums[best]),T)} textAnchor="middle">{axisMoney(vals[best],step/10,currency)}</text>}
+    {worst!=null&&<text className="perf-mark-text" x={Math.min(Math.max(s.x(worst),L+30),s.w-R-30)} y={markY(s.y(vals[worst])+16,yc(cums[worst]),T)} textAnchor="middle">{axisMoney(vals[worst],step/10,currency)}</text>}
   </Frame>;
 }
