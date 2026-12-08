@@ -256,6 +256,18 @@ Now:
   hold back orders whose days were already read (as before the change);
 - `activeUntil` ends a daytime order at its session's end plus the margin, and any other U.S. order at the after-market's
   end, 19:00 New York in standard time and 20:00 in summer time (it said 20:00 in both).
+Also (follow-up): while a day is unread, a revision known from it is kept (its order number and price), so the
+commitment for the remaining shares stays at the revised price; a reread that read both days takes KIS's own final
+status and reason (a rejection releases the funding as when read in time; a KIS cancellation ends the app's "expired at
+the session end"), never reopening the order and never lowering a fill; and the "Daytime order kept open" note is also
+written, once, when an unread session day holds open an order the rows read would have closed, before New York midnight
+too.
+Limits:
+- while KIS's order history for a daytime order's session day cannot be read, an order KIS has already cancelled or
+  rejected stays counted as open, with its money held, until the read works or the end of that day's after-market;
+- a correction by KIS that lowers a fill is not applied to a daytime order;
+- an open daytime order costs two history reads a pass;
+- when rereads keep failing they stop after about a hundred calls in a day.
 Every other order is as before (tests/us-daytime-lifetime.test.cjs).
 
 **Orders KIS refuses for a price.** KIS's notice says orders priced far outside the order book may be blocked without

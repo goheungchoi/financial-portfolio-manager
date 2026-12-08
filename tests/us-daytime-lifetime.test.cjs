@@ -227,3 +227,38 @@ test('a failed reread does not use up its slot: it is tried again on the next pa
     fail=false;filled=true;t.mock.timers.setTime(x+90000);const n=reads.length;await e.reconcile();assert.ok(reads.length>n,'retried on the next pass');assert.equal(e.orders()[0].status,'Filled');}
   finally{t.mock.timers.reset();}
 });
+// Follow-up (planner, after round 4).
+test('a revision known from the session day is kept while that day is unread: its number and price, so the commitment holds',async t=>{
+  const made=ny('2026-12-07','21:30'),own='2026-12-07',next='2026-12-08';let fail=false;
+  const {e}=engine({answer:d=>d===own?[row('B1',{remaining:0})]:(()=>{if(fail)throw new Error('KIS_DOWN');return [row('B2',{originalOrderId:'B1',orderPrice:105})];})()});ledger(e);add(e,{createdAt:made,day:own});
+  t.mock.timers.enable({apis:['Date'],now:ny('2026-12-08','01:00')});
+  try{await e.reconcile();let o=e.orders()[0];assert.equal(o.currentBrokerOrderId,'B2');assert.equal(o.currentPrice,105);const amount=e.funding.row(o.id).amount;
+    fail=true;t.mock.timers.setTime(ny('2026-12-08','01:30'));await e.reconcile();o=e.orders()[0];
+    assert.equal(o.currentBrokerOrderId,'B2','not back to the original number');assert.equal(o.currentPrice,105);assert.equal(e.funding.row(o.id).amount,amount,'the commitment does not drop');}
+  finally{t.mock.timers.reset();}
+});
+for(const [label,kisRow,want,funding] of [
+  ['KIS rejected it',row('B1',{status:'Rejected',remaining:0}),['Rejected',null],'released'],
+  ['KIS cancelled it',row('B1',{kind:'cancel',status:'Canceled',remaining:0}),['Canceled',null],'cancel-reported']]){
+  test(`after a fallback close, a reread that reads both days takes KIS's own final status: ${label}`,async t=>{
+    const made=ny('2026-12-07','21:30'),own='2026-12-07',next='2026-12-08';let fail=true;
+    const {e}=engine({answer:d=>{if(d===next&&fail)throw new Error('KIS_DOWN');return d===own?[kisRow]:[];}});ledger(e);add(e,{createdAt:made,day:own});
+    t.mock.timers.enable({apis:['Date'],now:ny('2026-12-08','19:00')});
+    try{await e.reconcile();assert.deepEqual(status(e),['Canceled','expired at the session end']);const x=e.orders()[0].expiredAt;
+      fail=false;t.mock.timers.setTime(x+60000);await e.reconcile();assert.deepEqual(status(e),want);assert.equal(e.funding.row(e.orders()[0].id).state,funding);
+      t.mock.timers.setTime(x+5*60000);await e.reconcile();assert.deepEqual(status(e),want,'never reopened');}
+    finally{t.mock.timers.reset();}
+  });
+}
+test('before New York midnight, a refused session day holding an order KIS cancelled is said once in the console',async t=>{
+  const made=ny('2026-12-07','21:30'),own='2026-12-07',next='2026-12-08';const notes=[];
+  const {e}=engine({answer:d=>{if(d===next)throw new Error('KIS_REFUSED');return [row('B1',{kind:'cancel',status:'Canceled',remaining:0})];}});e.onOrderNote=(o,title)=>notes.push(title);add(e,{createdAt:made,day:own});
+  t.mock.timers.enable({apis:['Date'],now:ny('2026-12-07','22:00')});
+  try{await e.reconcile();await e.reconcile();assert.deepEqual(status(e),['Accepted',null]);assert.deepEqual(notes,['Daytime order kept open']);}
+  finally{t.mock.timers.reset();}
+});
+test('before New York midnight, a refused session day with nothing to close writes no note',async t=>{
+  const made=ny('2026-12-07','21:30'),own='2026-12-07',next='2026-12-08';const notes=[];
+  const {e}=engine({answer:d=>{if(d===next)throw new Error('KIS_REFUSED');return [row('B1')];}});e.onOrderNote=(o,title)=>notes.push(title);add(e,{createdAt:made,day:own});
+  t.mock.timers.enable({apis:['Date'],now:ny('2026-12-07','22:00')});try{await e.reconcile();assert.deepEqual(notes,[]);}finally{t.mock.timers.reset();}
+});

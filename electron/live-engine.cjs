@@ -575,6 +575,9 @@ class LiveEngine {
       if(own||moot){const {unconfirmed,trackingStopped,...rest}=order;order={...rest,...(own?{brokerOrderIds:[...new Set([order.brokerOrderId,...(order.brokerOrderIds??[]),own.orderId])]}:{})};res=resolve(order,rows);}}
     if(floor&&(Number(order.filled)||0)>res.filled){const f=Number(order.filled);res={...res,filled:f,fillPrice:order.fillPrice??res.fillPrice,remaining:Math.max(0,order.quantity-f),status:f>=order.quantity?'Filled':res.status==='Accepted'?'Partially filled':res.status};}
     if(noClose&&['Canceled','Rejected'].includes(res.status)){const {closedReason,...rest}=res;res={...rest,status:res.filled>0?'Partially filled':'Accepted'};}
+    // With a day unread, a revision known from it is kept: its number and price, not the original's (the remaining shares
+    // still sit at KIS at the revised price).
+    if(noClose&&order.currentBrokerOrderId){const {norm}=require('./order-chain.cjs');if(!res.chain.some(id=>norm(id)===norm(order.currentBrokerOrderId)))res={...res,current:order.currentBrokerOrderId,currentPrice:order.currentPrice??res.currentPrice,chain:order.chain??res.chain};}
     // Korean order history reports the average execution price as averagePrice; U.S. history as fillPrice.
     const fillPrice=res.fillPrice;const resultCosts=res.filled>0&&fillPrice&&order.costSettings?require('./trading-costs.cjs').estimateCosts({market:this.market,side:order.side,quantity:res.filled,price:fillPrice,symbol:order.symbol,costPerShare:order.costPerShare,settings:order.costSettings,classification:this.costs?.classify?.(order.symbol)??null}):null;
     const closed=keepClosed||['Filled','Canceled','Rejected'].includes(res.status);
@@ -699,19 +702,25 @@ class LiveEngine {
       const apply=p=>{const o=p.order,bothRead=p.days.every(d=>reports.has(d));
         if(p.late){if(bothRead)this.lateReads.set(o.id,p.slot);else{const t=this.lateTries.get(o.id),n=t?.slot===p.slot?t.n+1:1;this.lateTries.set(o.id,{slot:p.slot,n});if(n>=10)this.lateReads.set(o.id,p.slot);}
           if(!reports.has(p.own))return;
-          const rows=rowsFor(p),res=resolve(o,rows);if(!res||!(res.filled>(o.filled??0)))return;const next=this.applyHistory(o,rows,{keepClosed:true,floor:true});
-          this.save({...next,closedReason:next.status==='Filled'?'filled; KIS reported it after the session ended':'expired at the session end; KIS reported fills after it ended'});
-          note(o,'Late fill booked',`${o.symbol}: KIS reported ${res.filled-(o.filled??0)} more shares filled after the daytime session ended; booked on the order.`);return;}
+          // A reread that read both days also takes KIS's own final status and reason (a rejection releases the funding as it
+          // does in time); it never reopens the order and never lowers a fill.
+          const rows=rowsFor(p),res=resolve(o,rows);if(!res)return;const more=res.filled>(o.filled??0),kisFinal=bothRead&&['Canceled','Rejected'].includes(res.status);
+          const reason=res.filled>=o.quantity?'filled; KIS reported it after the session ended':kisFinal?(res.closedReason??(more?'KIS reported fills after the session ended':null)):more?'expired at the session end; KIS reported fills after it ended':o.closedReason??null;
+          const status=res.filled>=o.quantity?'Filled':kisFinal?res.status:o.status;
+          if(!more&&status===o.status&&reason===(o.closedReason??null))return;
+          const {closedReason:_c,...next}=this.applyHistory(o,rows,{keepClosed:true,floor:true});this.save({...next,status,...(reason?{closedReason:reason}:{})});
+          if(more)note(o,'Late fill booked',`${o.symbol}: KIS reported ${res.filled-(o.filled??0)} more shares filled after the daytime session ended; booked on the order.`);return;}
         if(p.endsAt==null){const next=this.applyHistory(o,rowsFor(p));
           if(o.day<today&&['Accepted','Partially filled'].includes(next.status)&&next.brokerOrderId)this.save({...next,status:'Canceled',closedReason:'expired at the session end',reconciledAt:now});return;}
         // A daytime order. Its own day is always read here (a required read); the session's day may not be.
+        const held=!bothRead&&['Canceled','Rejected'].includes(resolve(o,rowsFor(p))?.status);
         let next=this.applyHistory(o,rowsFor(p),{floor:true,noClose:!bothRead});
         if(closedNow(o,next)){next={...next,expiredAt:now};this.save(next);}
         const live=['Accepted','Partially filled'].includes(next.status)&&next.brokerOrderId;
         if(live&&bothRead&&now>=p.endsAt+MS.DAYTIME_GRACE_MS){this.save({...next,status:'Canceled',closedReason:'expired at the session end',expiredAt:now,reconciledAt:now});return;}
         if(live&&!bothRead&&now>=p.afterEnd){this.save({...next,status:'Canceled',closedReason:'expired at the session end',expiredAt:now,reconciledAt:now});
           note(o,'Daytime order closed without KIS history',`${o.symbol}: KIS's order history for ${p.extra} could not be read; the order is closed as expired after that day's after-market and read again later.`);return;}
-        if(live&&!bothRead&&p.extra<=today&&!this.keptOpenNoted.has(o.id)){this.keptOpenNoted.add(o.id);note(o,'Daytime order kept open',`${o.symbol}: KIS's order history for ${p.extra} could not be read, so the order is not closed until it can be (fills are still booked).`);}};
+        if(live&&!bothRead&&(p.extra<=today||held)&&!this.keptOpenNoted.has(o.id)){this.keptOpenNoted.add(o.id);note(o,'Daytime order kept open',`${o.symbol}: KIS's order history for ${p.extra} could not be read, so the order is not closed until it can be (fills are still booked).`);}};
       // Days are read in order and each order is settled once all its days are read, so a failing later read does not
       // hold back orders whose days were already read.
       const pending=new Set(plan);
