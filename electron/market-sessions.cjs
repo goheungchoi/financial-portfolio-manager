@@ -1,6 +1,6 @@
 // Every session of each market on a given day, for display and for the agents: what is open now, what comes next,
-// and whether this app can trade it. Times are the exchanges' published hours in their own time zone. The app trades
-// regular sessions only; extended sessions are shown for awareness (the mock account accepts none of them).
+// and whether this app can trade it. Times are the published hours in their own time zone (the U.S. extended sessions
+// as KIS offers them). The app trades regular sessions, and the extended sessions you switch on (live accounts only).
 const {usSession}=require('./kis-overseas.cjs');
 const parts=(t,tz)=>Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:tz,year:'numeric',month:'2-digit',day:'2-digit',weekday:'short',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).formatToParts(new Date(t)).map(r=>[r.type,r.value]));
 const localDay=(t,tz)=>{const p=parts(t,tz);return `${p.year}-${p.month}-${p.day}`;};
@@ -28,11 +28,20 @@ const KR_SESSIONS=[
 // Sessions that no longer exist: never listed, never tradable; kept so screens can say when they ended.
 const ENDED_SESSIONS=[
   {id:'krx-single',label:'KRX after-hours single price',venue:'KRX',market:'KR',start:'16:00',end:'18:00',from:null,to:'2026-09-14',source:'F-KRX-SINGLE-ENDED'}];
-const US_SESSIONS=day=>{const early=usEarlyClose(day);return [
-  {id:'us-daytime',label:'KIS daytime session',venue:'KIS (Blue Ocean)',startDay:addDays(day,-1),start:'20:00',end:'04:00',from:null,to:null,source:'F-KIS-US-DAYTIME'},
+// Whether New York keeps summer time (EDT) on a day: noon there is 16:00 UTC.
+const usSummer=day=>zoned(day,'12:00','America/New_York')===Date.parse(day+'T16:00:00Z');
+// KIS's U.S. hours through the Open API (KIS Developers notice of 2026-12-02, "12.07(월) 미국주식 세션 확대 관련 API 이용
+// 안내", F-KIS-US-HOURS-2026-12): the daytime session 10:00–18:00 KST (20:00–04:00 New York) in U.S. standard time and
+// 10:00–17:00 KST (21:00–04:00) in summer time, its orders routed by KIS's order routing to Nasdaq's overnight session
+// (from 2026-12-07) or Blue Ocean; the after-market to 09:00 KST, so 19:00 New York in standard time and 20:00 in
+// summer time. The daytime row that ends on 2026-12-07 keeps the earlier 20:00 start in both seasons (its source row);
+// the evening a daytime session starts decides its season.
+const US_SESSIONS=day=>{const early=usEarlyClose(day),before=addDays(day,-1);return [
+  {id:'us-daytime',label:'KIS daytime session',venue:'KIS (Blue Ocean)',startDay:before,start:'20:00',end:'04:00',from:null,to:'2026-12-07',source:'F-KIS-US-DAYTIME'},
+  {id:'us-daytime',label:'KIS daytime session',venue:'KIS daytime (Nasdaq or Blue Ocean, routed by KIS)',note:'KIS routes daytime orders to Nasdaq’s overnight session or Blue Ocean.',startDay:before,start:usSummer(before)?'21:00':'20:00',end:'04:00',from:'2026-12-07',to:null,source:'F-KIS-US-HOURS-2026-12'},
   {id:'us-pre',label:'Pre-market',venue:'U.S. exchanges',start:'04:00',end:'09:30',from:null,to:null,source:'F-US-EXTENDED'},
   {id:'us-regular',label:'Regular session',venue:'NYSE / Nasdaq',start:'09:30',end:early?'13:00':'16:00',regular:true,appEndMinutesBefore:10,early,from:null,to:null,source:'F-US-REGULAR'},
-  {id:'us-after',label:'After-market',venue:'U.S. exchanges',start:early?'13:00':'16:00',end:early?'17:00':'20:00',from:null,to:null,source:'F-US-EXTENDED'}];};
+  {id:'us-after',label:'After-market',venue:'U.S. exchanges',start:early?'13:00':'16:00',end:early?'17:00':usSummer(day)?'20:00':'19:00',from:null,to:null,source:'F-KIS-US-HOURS-2026-12'}];};
 // Extended sessions the app can trade when you switch them on (live accounts only), and how each order is routed.
 // KRX closing-price windows (pre-open and after close) are shown but not traded. The KRX after-hours single-price
 // auction ended on 2026-09-14 (ENDED_SESSIONS); a saved switch for it is ignored.
@@ -47,7 +56,7 @@ function sessionsOn(market,day,{closedDays=new Set(),environment='mock',enabled=
   const rows=market==='KR'?KR_SESSIONS.map(s=>require('./kr-hours.cjs').sessionOn(day,s)).filter(Boolean):US_SESSIONS(day);
   return rows.filter(s=>active(s,day)).map(s=>{const startAt=zoned(s.startDay??day,s.start,tz),endAt=zoned(day,s.end,tz);
     const appEndAt=s.appEnd?zoned(day,s.appEnd,tz):s.appEndMinutesBefore?endAt-s.appEndMinutesBefore*60000:endAt;
-    return {id:s.id,label:s.label,venue:s.venue,day,startAt,endAt,regular:Boolean(s.regular),...(s.early?{earlyClose:true}:{}),
+    return {id:s.id,label:s.label,venue:s.venue,...(s.note?{note:s.note}:{}),day,startAt,endAt,regular:Boolean(s.regular),...(s.early?{earlyClose:true}:{}),
       tradable:tradability(s.id,s.regular,environment,enabled),...(s.regular?{appEndAt}:{})};});
 }
 // Status per market: the sessions of the current trading day (the first day with a session not yet over), what is open
@@ -72,6 +81,15 @@ function tradableNow(market,now=Date.now(),opts={}){
   // before the U.S. close), the value the order tracker uses.
   const s=live[0];return s?{id:s.id,label:s.label,regular:s.regular,startAt:s.startAt,endAt:s.endAt,...(s.regular?{appEndAt:s.appEndAt}:{}),route:ROUTES[s.id],approval:Boolean(ROUTES[s.id]?.approval)}:null;
 }
+// The KIS daytime session a moment falls in (or, between sessions, the next one to start within a day), as
+// {day, startAt, endAt}: day is the U.S. trading day it belongs to (the evening before that day to its 04:00). KIS cancels
+// a daytime order not filled by the session's end, before pre-market starts (F-KIS-US-HOURS-2026-12), so an order sent
+// in it can fill until endAt and no later. Null when no daytime session is near.
+function usDaytimeSession(t){const today=localDay(t,'America/New_York');const rows=[];for(let i=-1;i<=2;i++)rows.push(...sessionsOn('US',addDays(today,i)).filter(x=>x.id==='us-daytime'));
+  const s=rows.sort((a,b)=>a.startAt-b.startAt).find(x=>t<x.endAt&&x.startAt-86400000<=t);return s?{day:s.day,startAt:s.startAt,endAt:s.endAt}:null;}
+// How long after a daytime session's end its orders are still treated as open: KIS's history may show a fill made just
+// before the end a little later, and a PC clock may run a little fast (planner review M2).
+const DAYTIME_GRACE_MS=10*60000;
 // The dated session table, for the facts list and the settings screen.
 const sessionTable=()=>({KR:KR_SESSIONS.map(({regular,appEnd,...s})=>s),US:US_SESSIONS('2026-01-05').map(({regular,appEndMinutesBefore,early,startDay,...s})=>s),ended:ENDED_SESSIONS});
-module.exports={tradableNow,TOGGLES,ROUTES,ENDED_SESSIONS,sessionTable,marketStatus,sessionsOn,zoned,localDay,krTradingDay,usTradingDay,usEarlyClose};
+module.exports={tradableNow,TOGGLES,ROUTES,ENDED_SESSIONS,sessionTable,marketStatus,sessionsOn,zoned,localDay,krTradingDay,usTradingDay,usEarlyClose,usSummer,usDaytimeSession,DAYTIME_GRACE_MS};

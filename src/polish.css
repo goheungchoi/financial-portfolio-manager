@@ -500,7 +500,7 @@ main>.engine-settings{margin-bottom:18px}
 .market-sub{display:block;margin:4px 0 0 16px}
 .market-sessions{margin-top:10px}.market-sessions summary{font-size:12px}.market-sessions ul{list-style:none;margin:8px 0;padding:0;display:grid;gap:4px}
 .market-sessions li{display:grid;grid-template-columns:92px minmax(0,1fr) auto;align-items:center;gap:10px;font-size:12px;padding:4px 8px;border-radius:6px}.market-sessions li.live{background:color-mix(in srgb,var(--accent) 12%,transparent)}.market-sessions li.done{opacity:.5}
-.market-time{font-variant-numeric:tabular-nums;color:var(--muted)}.market-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.market-time{font-variant-numeric:tabular-nums;color:var(--muted)}.market-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.market-note{display:block;white-space:normal;font-size:.85em}
 .market-tag{font-size:10px;padding:2px 6px;border-radius:4px;border:1px solid var(--border);color:var(--muted);white-space:nowrap}.market-tag.tradable{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 50%,transparent)}
 
 /* Dry run: the assembled review inputs, scrollable. */

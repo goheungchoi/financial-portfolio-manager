@@ -27,15 +27,23 @@ function buildKisMarket(state,quotes,now=Date.now(),{krSession=null}={}) {
 }
 // The chip's U.S. part (the user, 2026-12-03: the chip read "Closed" while the U.S. was open). U.S. prices come from
 // the U.S. refresh (about once a minute, electron/main.cjs refreshUS), not the stream, so the U.S. part reports that
-// refresh: session, whether the U.S. regular session is on (true), off (false) or unknown (null); refreshedAt, when the
-// last refresh succeeded; stale, in or unknown session with no success in the last 3 minutes; error, the refresh's
-// public code while it fails. Display only, like krSession.
+// refresh. session: which U.S. session the app may trade is open, by the user's switches (environment and enabled as
+// market-sessions takes them): 'regular', 'extended' (a switched-on pre-market, after-market or KIS daytime session,
+// named by sessionLabel), 'closed' (none the app may trade; an extended session the app does not trade counts as closed),
+// or null (unknown). refreshedAt: when the last refresh succeeded. stale: no success in the last 3 minutes, judged only
+// in the regular session (or an unknown one), where the app is known to receive moving quotes; which prices KIS's quote
+// calls return in the extended sessions is not confirmed (planner, 2026-12-08), so there the part says "open", never
+// "live" or "stale". error: the refresh's public code while it fails; it is a warning only while a session the app
+// trades is open. Display only, like krSession.
 const US_FRESH_MS=180000;
-function usSessionAt(now=Date.now()){
-  try{return require('./market-sessions.cjs').marketStatus('US',now).open.includes('us-regular');}catch{return null;}
+function usSessionAt(now=Date.now(),{environment='mock',enabled={}}={}){
+  try{const M=require('./market-sessions.cjs');const today=M.localDay(now,'America/New_York');const rows=[];
+    for(let i=-1;i<=1;i++)rows.push(...M.sessionsOn('US',new Date(Date.parse(today+'T00:00:00Z')+i*86400000).toISOString().slice(0,10),{environment,enabled}));
+    const open=rows.filter(x=>x.startAt<=now&&now<x.endAt);if(open.some(x=>x.regular))return {kind:'regular',label:'Regular session'};
+    const ext=open.find(x=>x.tradable==='app')??null;return ext?{kind:'extended',label:ext.label}:{kind:'closed',label:null};}catch{return null;}
 }
 function usFeed({session=null,refreshedAt=null,error=null,errorSince=null}={},now=Date.now()){
-  const at=Number.isFinite(refreshedAt)?refreshedAt:null;
-  return {session,refreshedAt:at,stale:session!==false&&(at==null||now-at>US_FRESH_MS),error:error??null,errorSince:Number.isFinite(errorSince)?errorSince:null};
+  const at=Number.isFinite(refreshedAt)?refreshedAt:null,kind=session?.kind??null;
+  return {session:kind,sessionLabel:session?.label??null,refreshedAt:at,stale:(kind==='regular'||kind==null)&&(at==null||now-at>US_FRESH_MS),error:error??null,errorSince:Number.isFinite(errorSince)?errorSince:null};
 }
 module.exports={buildKisMarket,krSessionAt,usSessionAt,usFeed,FRESH_MS,US_FRESH_MS};

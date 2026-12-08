@@ -8,7 +8,7 @@ const root=path.resolve(__dirname,'..');
 const list=require('./test-list.cjs').testFiles();// the npm test list (tests/test-list.txt)
 const files=list.filter(f=>/\.scout\(|runScout\(|scoutTick\(/.test(fs.readFileSync(path.join(root,f),'utf8')));
 const HOURS=[['Korean regular hours (Wed 10:30 KST)','2026-11-18T01:30:00Z'],['both markets, evening extended sessions (Wed 18:30 KST)','2026-11-18T09:30:00Z'],
-  ['U.S. regular hours (Thu 00:00 KST)','2026-11-18T15:00:00Z'],['no market open (Thu 07:30 KST)','2026-11-18T22:30:00Z'],['weekend (Sun 12:00 KST)','2026-11-22T03:00:00Z'],
+  ['U.S. regular hours (Thu 00:00 KST)','2026-11-18T15:00:00Z'],['no market open (Thu 07:30 KST; the KIS U.S. after-market, to 09:00 KST, is traded only when switched on)','2026-11-18T22:30:00Z'],['weekend (Sun 12:00 KST)','2026-11-22T03:00:00Z'],
   // A Korean day with other hours (kr-hours.cjs): 09:30 on 2026-11-19, before the shifted 10:00 open.
   ['Korean late open, before the open (Thu 2026-11-19 09:30 KST)','2026-11-19T00:30:00Z']];
 let failed=0;console.log(`${files.length} test files start a scout.`);

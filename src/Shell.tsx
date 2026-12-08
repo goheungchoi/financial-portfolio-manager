@@ -3,7 +3,7 @@ import type {RuntimeState} from './RuntimeSettings';
 import {HOME,tabGuides,workspaceGroups} from './WorkspaceUX';
 import {subscribeRuntime} from './runtimeFeed';
 type Market={status:string;krSession?:boolean|null;lastQuoteAt?:number|null;error?:string|null;failure?:{code:string|null;request:string|null;at:number|null;brokerCode:string|null;brokerMessage?:string|null};accountTimestamp?:string;stream?:{status:string;subscribed:number};quotes:{timestamp?:number;timeBasis?:string;stale:boolean}[];us?:UsFeed};
-type UsFeed={session:boolean|null;refreshedAt:number|null;stale:boolean;error:string|null;errorSince:number|null};
+type UsFeed={session:'regular'|'extended'|'closed'|null;sessionLabel?:string|null;refreshedAt:number|null;stale:boolean;error:string|null;errorSince:number|null};
 const kst=(ms:number)=>new Date(ms).toLocaleTimeString('en-GB',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit'});
 // 2026-11-19: "Reconnecting" only when the stream is reconnecting. Before, any status but "connected" read so: a stale
 // quote overnight (markets closed) or one failed request showed "Reconnecting" with nothing reconnecting.
@@ -20,22 +20,25 @@ export function koreaLine(market:Market|null|undefined){if(!market||market.krSes
 // The chip's tone: a fault warns; closed markets and a live feed do not.
 export function feedTone(market:Market|null|undefined,stale:boolean){const l=feedLabel(market,stale);return l==='Live'?'success':l==='Closed'?'muted':'warning';}
 // The U.S. part (the user, 2026-12-03: the chip read "Closed" while the U.S. was open), once the account's U.S. side has
-// been read (market.us, electron/kis-market.cjs usFeed). U.S. prices come from the U.S. refresh, about once a minute:
-// "Failed" while it fails, "Closed" outside the U.S. regular session, "Stale" with no refresh in 3 minutes, else "Live".
-export function usState(market:Market|null|undefined){const u=market?.us;if(!u)return null;if(u.error)return 'Failed';if(u.session===false)return 'Closed';if(u.stale)return 'Stale';return 'Live';}
+// been read (market.us, electron/kis-market.cjs usFeed). U.S. prices come from the U.S. refresh, about once a minute.
+// "Closed" when no U.S. session the app may trade (by your switches) is open, even if the refresh fails then; else
+// "Failed" while it fails; "Open" in a switched-on extended session (which prices KIS returns there is not confirmed, so
+// freshness is not judged); in the regular session "Stale" with no refresh in 3 minutes, else "Live".
+export function usState(market:Market|null|undefined){const u=market?.us;if(!u)return null;if(u.session==='closed')return 'Closed';if(u.error)return 'Failed';if(u.session==='extended')return 'Open';if(u.stale)return 'Stale';return 'Live';}
 // The chip's label: Korea's label alone without a U.S. part, or when the whole feed is down (connecting, reconnecting,
 // unavailable); else both markets, "Korea closed · U.S. live".
 const WHOLE_FEED=['Connecting','Reconnecting','Unavailable'];
 export function chipLabel(market:Market|null|undefined,stale:boolean){const kr=feedLabel(market,stale),us=usState(market);
   if(!us||WHOLE_FEED.includes(kr))return kr;return `Korea ${kr==='Request failed'?'failed':kr.toLowerCase()} · U.S. ${us.toLowerCase()}`;}
-// Both markets' tone: a fault in either warns; else live in either is success; both closed is muted.
+// Both markets' tone: a fault in either warns; else live or open in either is success; both closed is muted.
 export function chipTone(market:Market|null|undefined,stale:boolean){const kr=feedLabel(market,stale),us=usState(market);if(!us)return feedTone(market,stale);
-  const parts=[kr,us];if(WHOLE_FEED.includes(kr)||parts.some(p=>p==='Stale'||p==='Failed'||p==='Request failed'))return 'warning';return parts.includes('Live')?'success':'muted';}
-// The panel's line for the U.S.: the refresh failing, closed or in session, with the last refresh's time.
+  const parts=[kr,us];if(WHOLE_FEED.includes(kr)||parts.some(p=>p==='Stale'||p==='Failed'||p==='Request failed'))return 'warning';return parts.includes('Live')||parts.includes('Open')?'success':'muted';}
+// The panel's line for the U.S.: closed, the session the app may trade, or the refresh failing, with the last refresh's time.
 export function usLine(market:Market|null|undefined){const u=market?.us;if(!u)return null;const at=Number.isFinite(u.refreshedAt)?kst(u.refreshedAt as number):null;
-  if(u.error)return `U.S.: the price refresh is failing (${u.error})${Number.isFinite(u.errorSince)?` since ${kst(u.errorSince as number)} KST`:''}.`;
-  const last=at?`last refresh ${at} KST`:'no refresh yet';
-  return u.session===false?`U.S.: closed, ${last}.`:u.session===true?`U.S.: in session, ${last}${u.stale&&at?' (over 3 minutes ago)':''}.`:`U.S.: ${last}${u.stale&&at?' (over 3 minutes ago)':''}.`;}
+  const failing=u.error?`the price refresh is failing (${u.error})${Number.isFinite(u.errorSince)?` since ${kst(u.errorSince as number)} KST`:''}`:null;
+  const last=at?`last refresh ${at} KST`:'no refresh yet',old=u.stale&&at?' (over 3 minutes ago)':'';
+  if(u.session==='closed')return `U.S.: closed, ${failing??last}.`;if(failing)return `U.S.: ${failing}.`;
+  return u.session==='extended'?`U.S.: ${u.sessionLabel??'extended session'} (the app may trade it), ${last}.`:u.session==='regular'?`U.S.: in session, ${last}${old}.`:`U.S.: ${last}${old}.`;}
 const REQUEST:Record<string,string>={quotes:'quote poll',balance:'balance refresh'};
 // Which request failed, its code (and KIS's own code), and when.
 export function failureLine(market:Market){const f=market.failure;if(!f)return `The last request failed (${market.error??'unknown'}).`;

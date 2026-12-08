@@ -561,7 +561,10 @@ class LiveEngine {
     if(Number.isFinite(v?.low))return Math.min(balance.reportedTotal,v.low);if(buy)throw new Error('RISK_DATA_UNAVAILABLE');return balance.reportedTotal;}
   // An app order brought up to date from KIS history, following revisions and cancellations (electron/order-chain.cjs).
   // A revision or cancellation the app did not make means you took the order over: tracking stops (handsOff).
-  applyHistory(order,rows){const {resolve}=require('./order-chain.cjs');let res=resolve(order,rows);if(!res)return order;
+  // keepClosed: an order the app already closed (expired at a session's end) takes a late fill but stays closed.
+  // floor: the filled figure never goes down (a row that showed more filled may be missing from a later read).
+  // noClose: KIS's rows close nothing (a daytime order in a pass that did not read both its days); fills are still booked.
+  applyHistory(order,rows,{keepClosed=false,floor=false,noClose=false}={}){const {resolve}=require('./order-chain.cjs');let res=resolve(order,rows);if(!res)return order;
     // After an unclear revise or cancel reply: a link from that number matching what was asked is the app's own (adopt
     // it, and tracking resumes); any other link is still a takeover. A listing without such a link is not evidence that
     // the request failed (1.5.48 audit, A2): the listing may be delayed or incomplete (U8), so the unconfirmed terms and
@@ -570,16 +573,18 @@ class LiveEngine {
     if(order.unconfirmed){const u=order.unconfirmed,own=res.outside.find(x=>x.from===u.from&&(u.cancel?x.kind==='cancel':x.kind==='revision'&&Math.abs((x.price??0)-u.price)<1e-6));
       const moot=!own&&!res.outside.length&&res.status==='Filled'&&res.filled>=order.quantity;
       if(own||moot){const {unconfirmed,trackingStopped,...rest}=order;order={...rest,...(own?{brokerOrderIds:[...new Set([order.brokerOrderId,...(order.brokerOrderIds??[]),own.orderId])]}:{})};res=resolve(order,rows);}}
+    if(floor&&(Number(order.filled)||0)>res.filled){const f=Number(order.filled);res={...res,filled:f,fillPrice:order.fillPrice??res.fillPrice,remaining:Math.max(0,order.quantity-f),status:f>=order.quantity?'Filled':res.status==='Accepted'?'Partially filled':res.status};}
+    if(noClose&&['Canceled','Rejected'].includes(res.status)){const {closedReason,...rest}=res;res={...rest,status:res.filled>0?'Partially filled':'Accepted'};}
     // Korean order history reports the average execution price as averagePrice; U.S. history as fillPrice.
     const fillPrice=res.fillPrice;const resultCosts=res.filled>0&&fillPrice&&order.costSettings?require('./trading-costs.cjs').estimateCosts({market:this.market,side:order.side,quantity:res.filled,price:fillPrice,symbol:order.symbol,costPerShare:order.costPerShare,settings:order.costSettings,classification:this.costs?.classify?.(order.symbol)??null}):null;
-    const closed=['Filled','Canceled','Rejected'].includes(res.status);
+    const closed=keepClosed||['Filled','Canceled','Rejected'].includes(res.status);
     // lotLoanDate: KIS's loan date for the app's credit order, from its history rows (a short's lot; a cover names it).
     // B3c: KIS's own names and loan date for the app's short or cover, checked against the app's record, in words.
     // Stage 1b: the other short lots of the stock in the balance, so a KIS date naming one of them is said so.
     const otherLots=order.credit?.kind==='cover'?(()=>{try{const b=this.riskBalance??this.getConnection().snapshot;return (b?.shorts??[]).filter(s=>s.symbol===order.symbol&&s.loanDate!==order.credit.loanDate).map(s=>s.loanDate);}catch{return [];}})():[];
     const creditCheck=order.credit?require('./short-rules.cjs').creditRowCheck(order,res.chain,otherLots):null;
-    const next={...order,resultCosts,fillPrice,...(res.loanDate?{lotLoanDate:res.loanDate}:{}),...(creditCheck?{creditCheck}:{}),reconciledAt:Date.now(),...((res.status==='Filled'||res.filled>0&&closed)&&!order.filledObservedAt?{filledObservedAt:Date.now()}:{}),...(Number(res.filled)>(Number(order.filled)||0)?{lastFillSeenAt:Date.now()}:{}),filled:res.filled,status:res.status,reason:null,
-      ...(res.closedReason?{closedReason:res.closedReason}:{}),currentBrokerOrderId:res.current,...(res.currentPrice?{currentPrice:res.currentPrice}:{}),chain:res.chain,...(res.outside.length&&!order.handsOff?{handsOff:{at:Date.now(),changes:res.outside}}:{})};
+    const next={...order,resultCosts,fillPrice,...(res.loanDate?{lotLoanDate:res.loanDate}:{}),...(creditCheck?{creditCheck}:{}),reconciledAt:Date.now(),...((res.status==='Filled'||res.filled>0&&closed)&&!order.filledObservedAt?{filledObservedAt:Date.now()}:{}),...(Number(res.filled)>(Number(order.filled)||0)?{lastFillSeenAt:Date.now()}:{}),filled:res.filled,status:keepClosed&&!['Filled','Canceled','Rejected'].includes(res.status)?order.status:res.status,reason:null,
+      ...(res.closedReason&&!keepClosed?{closedReason:res.closedReason}:{}),currentBrokerOrderId:res.current,...(res.currentPrice?{currentPrice:res.currentPrice}:{}),chain:res.chain,...(res.outside.length&&!order.handsOff?{handsOff:{at:Date.now(),changes:res.outside}}:{})};
     this.save(next);if(creditCheck&&!order.creditCheck){try{this.onCreditCheck?.(next);}catch{}}return next;}
   orderReconciliation(){
     if(!this.orders().some(row=>['Accepted','Uncertain','Submitting','Partially filled'].includes(row.status)))return null;const h=this.reconcileHealth??{failures:0};
@@ -646,12 +651,76 @@ class LiveEngine {
   async reconcile() {
     if(this.busy)throw new Error('KIS_ORDER_BUSY');this.busy=true;
     try {
-      const open=this.orders().filter(row=>['Submitting','Uncertain','Accepted','Partially filled'].includes(row.status));
-      for(const day of new Set(open.map(row=>row.day))) {
-        const report=await this.broker.request('orders',{startDate:day,endDate:day});this.recordHistory(report,day);
-        for(const order of open.filter(row=>row.day===day)){const next=this.applyHistory(order,report.orders??[]);
-          if(day<this.day()&&['Accepted','Partially filled'].includes(next.status)&&next.brokerOrderId)this.save({...next,status:'Canceled',closedReason:'expired at the session end',reconciledAt:Date.now()});}
+      const now=Date.now(),today=this.day(),orders=this.orders(),MS=require('./market-sessions.cjs'),{norm,resolve}=require('./order-chain.cjs');
+      const open=orders.filter(row=>['Submitting','Uncertain','Accepted','Partially filled'].includes(row.status));
+      // A U.S. order sent in the KIS daytime session belongs to the session that runs from the evening before a U.S.
+      // trading day to its 04:00 New York, but it is dated the New York day it was made: one made after 20:00 New York
+      // carries the earlier date while it can still fill until 04:00 the next day, and KIS cancels it then if unfilled
+      // (F-KIS-US-HOURS-2026-12). Which day KIS files it (and a revision of it) under is not confirmed, so its history is
+      // read on its own day and on its session's day, both from the start. The rule (planner review B2):
+      // - closing it (cancelled, rejected, nothing left, expired) happens only in a pass that read both days, or at the
+      //   fallback time, the end of the session day's after-market: a day that could not be read, for whatever reason and
+      //   at whatever hour, means it is not closed in that pass (a revision filed under the other day could still fill).
+      //   If KIS refuses a date not yet begun on every pass, the order stays open until the first pass after New York
+      //   midnight that reads it, or the fallback: the accepted cost;
+      // - fills are booked from any day that was read, and a filled figure never goes down;
+      // - it expires only past its session's end plus a margin (DAYTIME_GRACE_MS: a fill KIS lists late, a PC clock running
+      //   fast); every close sets expiredAt, from which its history is read again a few times (below).
+      // A failed read of a day other than an open order's own day never counts as a failed check, so other orders are not
+      // blocked. Every other order is as before: read on its day, expired once that day is past.
+      const daytime=o=>this.market==='US'&&o.session==='us-daytime'?MS.usDaytimeSession(Number.isFinite(o.createdAt)?o.createdAt:Date.parse(o.day+'T12:00:00Z')):null;
+      // After a daytime order was closed, its history is read again 1, 5, 15, 60 and 180 minutes after and at the next
+      // daytime session's start (when later than those), so a fill KIS lists late is still booked (M4); never for other
+      // orders. A slot is used up only by a pass that read every day of the order; a failed one is tried again next pass, at
+      // most 10 times.
+      this.lateReads??=new Map();this.lateTries??=new Map();
+      const lateDue=o=>{if(!['Canceled','Rejected'].includes(o.status)||!Number.isFinite(o.expiredAt)||!o.brokerOrderId||(o.filled??0)>=o.quantity)return 0;const s=daytime(o);if(!s)return 0;
+        const next=MS.usDaytimeSession(s.endAt+60000);const due=[1,5,15,60,180].map(m=>o.expiredAt+m*60000).concat(next&&next.startAt>o.expiredAt+180*60000?[next.startAt]:[]);
+        const done=this.lateReads.get(o.id)??0,passed=due.filter(t=>now>=t).length;return passed>done?passed:0;};
+      const late=orders.map(o=>[o,lateDue(o)]).filter(([,n])=>n>0);
+      const planOf=(o,slot=0)=>{const s=daytime(o);const extra=s&&s.day!==o.day?s.day:null;
+        return {order:o,late:slot>0,slot,own:o.day,extra,days:extra?[o.day,extra]:[o.day],endsAt:s?s.endAt:null,afterEnd:s?MS.zoned(s.day,MS.usSummer(s.day)?'20:00':'19:00','America/New_York'):null};};
+      const plan=[...open.map(o=>planOf(o)),...late.map(([o,n])=>planOf(o,n))];
+      // Required: the own days of open orders (a failure there is a failed check, as before). Every other read is optional.
+      const required=new Set(open.map(o=>o.day));
+      const reports=new Map(),unread=new Set();let failure=null;
+      // M3: a row from the session's day is taken only when it names the same stock and side, and, for the order's own
+      // number, its original quantity (KIS may give a number again the next day). When both days hold a matching row
+      // with one number, the one showing more filled is taken.
+      const ticker=s=>String(s??'').split(':').pop().toUpperCase();
+      const rowsFor=p=>{const own=reports.get(p.own)??[];if(!p.extra)return own;const root=norm(p.order.brokerOrderId);
+        const match=r=>ticker(r.symbol)===ticker(p.order.symbol)&&r.side===p.order.side&&(norm(r.orderId)!==root||Number(r.quantity)===Number(p.order.quantity));
+        const out=[...own],at=new Map(own.map((r,i)=>[norm(r.orderId),i]));
+        for(const r of reports.get(p.extra)??[]){if(!match(r))continue;const i=at.get(norm(r.orderId));if(i==null)out.push(r);else if(match(out[i])&&(Number(r.filled)||0)>(Number(out[i].filled)||0))out[i]=r;}
+        return out;};
+      this.keptOpenNoted??=new Set();
+      const note=(o,title,body)=>{try{this.onOrderNote?.(o,title,body);}catch{}};
+      const closedNow=(prev,next)=>['Canceled','Rejected'].includes(next.status)&&!['Canceled','Rejected'].includes(prev.status);
+      const apply=p=>{const o=p.order,bothRead=p.days.every(d=>reports.has(d));
+        if(p.late){if(bothRead)this.lateReads.set(o.id,p.slot);else{const t=this.lateTries.get(o.id),n=t?.slot===p.slot?t.n+1:1;this.lateTries.set(o.id,{slot:p.slot,n});if(n>=10)this.lateReads.set(o.id,p.slot);}
+          if(!reports.has(p.own))return;
+          const rows=rowsFor(p),res=resolve(o,rows);if(!res||!(res.filled>(o.filled??0)))return;const next=this.applyHistory(o,rows,{keepClosed:true,floor:true});
+          this.save({...next,closedReason:next.status==='Filled'?'filled; KIS reported it after the session ended':'expired at the session end; KIS reported fills after it ended'});
+          note(o,'Late fill booked',`${o.symbol}: KIS reported ${res.filled-(o.filled??0)} more shares filled after the daytime session ended; booked on the order.`);return;}
+        if(p.endsAt==null){const next=this.applyHistory(o,rowsFor(p));
+          if(o.day<today&&['Accepted','Partially filled'].includes(next.status)&&next.brokerOrderId)this.save({...next,status:'Canceled',closedReason:'expired at the session end',reconciledAt:now});return;}
+        // A daytime order. Its own day is always read here (a required read); the session's day may not be.
+        let next=this.applyHistory(o,rowsFor(p),{floor:true,noClose:!bothRead});
+        if(closedNow(o,next)){next={...next,expiredAt:now};this.save(next);}
+        const live=['Accepted','Partially filled'].includes(next.status)&&next.brokerOrderId;
+        if(live&&bothRead&&now>=p.endsAt+MS.DAYTIME_GRACE_MS){this.save({...next,status:'Canceled',closedReason:'expired at the session end',expiredAt:now,reconciledAt:now});return;}
+        if(live&&!bothRead&&now>=p.afterEnd){this.save({...next,status:'Canceled',closedReason:'expired at the session end',expiredAt:now,reconciledAt:now});
+          note(o,'Daytime order closed without KIS history',`${o.symbol}: KIS's order history for ${p.extra} could not be read; the order is closed as expired after that day's after-market and read again later.`);return;}
+        if(live&&!bothRead&&p.extra<=today&&!this.keptOpenNoted.has(o.id)){this.keptOpenNoted.add(o.id);note(o,'Daytime order kept open',`${o.symbol}: KIS's order history for ${p.extra} could not be read, so the order is not closed until it can be (fills are still booked).`);}};
+      // Days are read in order and each order is settled once all its days are read, so a failing later read does not
+      // hold back orders whose days were already read.
+      const pending=new Set(plan);
+      for(const day of [...new Set(plan.flatMap(p=>p.days))].sort()){
+        try{const report=await this.broker.request('orders',{startDate:day,endDate:day});this.recordHistory(report,day);reports.set(day,report.orders??[]);}
+        catch(error){if(required.has(day)){failure=error;break;}unread.add(day);}
+        for(const p of [...pending])if(p.days.every(d=>reports.has(d)||unread.has(d))){pending.delete(p);apply(p);}
       }
+      if(failure)throw failure;
       this.reconcileHealth={failures:0,lastSuccessAt:Date.now()};
       return this.getState();
     }catch(error){const h=this.reconcileHealth??{failures:0};this.reconcileHealth={...h,failures:(h.failures??0)+1,since:h.failures?h.since:Date.now(),error:/^[A-Z_]{3,40}$/.test(error.message)?error.message:'RECONCILE_FAILED'};throw error;}

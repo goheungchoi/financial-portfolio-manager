@@ -157,7 +157,7 @@ function syntheticState() {
 // whatever other market or extended session is open (found in live use on 1.6.3: "Stale" every weekday evening).
 function krSessionNow(){try{const closedDays=new Set([...(automation?.closedDays??[]),...(automation?.officialClosedDays?.()??[])]);return require('./kis-market.cjs').krSessionAt(Date.now(),{closedDays});}catch{return null;}}
 // The chip's U.S. part, only once this account's U.S. side has been read (electron/kis-market.cjs usFeed).
-function usFeedNow(){const m=require('./kis-market.cjs');return kisState.snapshot&&usSnapshot?.accountKey===kisState.snapshot.accountKey+':US'?{us:m.usFeed({session:m.usSessionAt(Date.now()),refreshedAt:usRefreshedAt,error:usLive?.refreshError??null,errorSince:usLive?.refreshErrorSince??null})}:{};}
+function usFeedNow(){const m=require('./kis-market.cjs');return kisState.snapshot&&usSnapshot?.accountKey===kisState.snapshot.accountKey+':US'?{us:m.usFeed({session:m.usSessionAt(Date.now(),{environment:kisState.snapshot.environment??'mock',enabled:automation?.sessionOptions?.()??{}}),refreshedAt:usRefreshedAt,error:usLive?.refreshError??null,errorSince:usLive?.refreshErrorSince??null})}:{};}
 function marketState() {return kisState.snapshot?{...buildKisMarket(kisState,kisQuotes,Date.now(),{krSession:krSessionNow()}),...usFeedNow(),connectionId:kisGeneration,stream:streamState,revision:++revision}:syntheticState();}
 function broadcastMarket() {const state=marketState();for(const win of BrowserWindow.getAllWindows())win.webContents.send('market:changed',state);}
 // Which request failed, when, and KIS's own code if it gave one, for the Market feed (2026-11-19: it said only
@@ -776,7 +776,7 @@ app.whenReady().then(async () => {
       try{automation.log(order.id,'System','Short loan date',`${what} ${order.quantity} ${order.symbol}: KIS refused the loan date ${f.date} (${w(f.form)})${f.brokerMessage?` ("${f.brokerMessage}")`:''} and accepted ${s.date} (${w(s.form)}).${kept}`);}catch{}};
     // Stage 1b: KIS's record of the app's short or cover differs from what the app sent (short-rules creditRowCheck).
     live.onShortGone=order=>{try{const SS=require('./short-stops.cjs');const g=SS.goneShorts(live.orders()).find(x=>x.orderId===order.id);if(g)automation.log(order.id,'System','Short no longer in the balance',SS.goneWords(g));}catch{}};
-    live.onCreditCheck=order=>{try{automation.log(order.id,'System','Short order at KIS',`${order.credit.kind==='short'?'Short sale':'Buy-back'} ${order.quantity} ${order.symbol}: ${order.creditCheck}`);}catch{}};}usLive.netEquityOf=snapshot=>marketValue('US',snapshot);
+    live.onCreditCheck=order=>{try{automation.log(order.id,'System','Short order at KIS',`${order.credit.kind==='short'?'Short sale':'Buy-back'} ${order.quantity} ${order.symbol}: ${order.creditCheck}`);}catch{}};}usLive.onOrderNote=(order,title,body)=>{try{automation.log(order.id,'System',title,body);}catch{}};usLive.netEquityOf=snapshot=>marketValue('US',snapshot);
   usLive.flowsToday=()=>{const a=kisState.snapshot?.accountKey;return a?performance.flowsOn(a,require('./kis-activity.cjs').seoulDate(),'US'):0;};
   // C1c (W5): after a failed U.S. refresh, the day's record waits while a U.S. buy may be awaiting settlement
   // (integrated-settlement.cjs usFundingMayBeOpen): the Korean value would leave out the KRW KIS holds for it. The day

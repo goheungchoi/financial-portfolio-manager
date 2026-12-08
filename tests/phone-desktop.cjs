@@ -26,7 +26,7 @@ app.once('browser-window-created',(_event,win)=>{win.webContents.setBackgroundTh
   const button=label=>`Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()===${JSON.stringify(label)})`;
   const card=`document.querySelector('#eng-phone')`;
   const type=async(label,value)=>run(`(()=>{const i=document.querySelector('[aria-label="${label}"]');const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;set.call(i,${JSON.stringify(value)});i.dispatchEvent(new Event('input',{bubbles:true}));return true;})()`);
-  const openCard=async()=>{await navigate('Engine settings');await run(`Array.from(document.querySelectorAll('[role="tab"]')).find(b=>b.textContent==='Alerts').click()`);await until(`Boolean(${card})`,'the Phone control card');await run(card+'.scrollIntoView({block:"start"})');};
+  const openCard=async()=>{await navigate('Engine settings');await until(`Array.from(document.querySelectorAll('[role="tab"]')).some(b=>b.textContent==='Alerts')`,'the Alerts tab');await run(`Array.from(document.querySelectorAll('[role="tab"]')).find(b=>b.textContent==='Alerts').click()`);await until(`Boolean(${card})`,'the Phone control card');await run(card+'.scrollIntoView({block:"start"})');};
   const homeItem=`Array.from(document.querySelectorAll('.attention-list li')).some(li=>li.innerText.includes('Phone control: '))`;
   const homeText=text=>`Array.from(document.querySelectorAll('.attention-list li')).some(li=>li.innerText.includes(${JSON.stringify('Phone control: '+text)}))`;
   // A remembered provider file, so the service starts once the switch is on (the file itself is never read here).

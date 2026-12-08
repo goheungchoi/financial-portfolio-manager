@@ -56,7 +56,10 @@ test('the read window with the real session tables: 15 minutes each side of each
   assert.equal(at(seoul('2026-11-19','09:44')),true,'the exam day: the Korean session opens at 10:00');assert.equal(at(seoul('2026-11-19','09:46')),false);assert.equal(at(seoul('2026-11-20','09:44')),false,'an ordinary day');
   assert.equal(at(seoul('2026-12-01','20:24')),false,'the late window ends 20:10, with 15 minutes');assert.equal(at(seoul('2026-12-01','20:26')),true);
   assert.equal(at(seoul('2026-12-01','20:26'),'live',{usPre:true}),false,'U.S. pre-market switched on');assert.equal(at(ny('2026-12-02','16:16'),'live',{usAfter:true}),false,'after-market switched on');
-  assert.equal(at(ny('2026-12-04','20:16'),'live',{usAfter:true}),true);assert.equal(at(ny('2026-12-04','20:14'),'live',{usAfter:true}),false);
+  // KIS's after-market ends at 09:00 KST: 19:00 New York in standard time, 20:00 in summer time (F-KIS-US-HOURS-2026-12).
+  assert.equal(at(ny('2026-12-04','19:16'),'live',{usAfter:true}),true);assert.equal(at(ny('2026-12-04','19:14'),'live',{usAfter:true}),false);
+  // In summer time it ends at 09:00 KST too, when the Korean session opens, so no read window follows it there.
+  assert.equal(at(ny('2026-07-15','19:16'),'live',{usAfter:true}),false,'summer: the after-market still runs at 19:16 New York');
   assert.equal(at(seoul('2026-12-05','12:00'),'live',{usDaytime:true}),true,'Saturday');assert.equal(at(seoul('2026-12-01','12:00'),'live',{usDaytime:true}),false);
   assert.equal(at(ny('2026-12-02','16:16'),'mock',{usAfter:true}),true,'a mock account trades no extended session');
 });
@@ -199,7 +202,7 @@ test('N5: a database from an earlier build gets the new columns; the worker refu
 test('the order rule: a missing engine is active; a U.S. order made in the KIS daytime session counts until the next session day\'s after-market ends',()=>{
   const at=W.makeOrdersActive({engines:()=>[{busy:false,orders:()=>[]},null]});assert.equal(at(Date.now()),true);assert.equal(W.makeOrdersActive({engines:()=>[]})(Date.now()),true);
   const made=ny('2026-12-01','21:30');const o={status:'Accepted',market:'US',day:'2026-12-01',createdAt:made};const one=now=>W.makeOrdersActive({engines:()=>[{busy:false,orders:()=>[o]},{busy:false,orders:()=>[]}]})(now);
-  assert.equal(W.activeUntil(o),ny('2026-12-02','20:00'));assert.equal(one(ny('2026-12-02','09:00')),true,'still active in the next regular session');assert.equal(one(ny('2026-12-02','20:01')),false);
-  const fri={...o,day:'2026-12-04',createdAt:ny('2026-12-04','21:00')};assert.equal(W.activeUntil(fri),ny('2026-12-07','20:00'),'Friday night: until Monday');
-  assert.equal(W.activeUntil({status:'Accepted',market:'US',day:'2026-12-01',createdAt:ny('2026-12-01','10:00')}),ny('2026-12-01','20:00'));
+  assert.equal(W.activeUntil(o),ny('2026-12-02','19:00'),'KIS after-market ends 19:00 New York in winter');assert.equal(one(ny('2026-12-02','09:00')),true,'still active in the next regular session');assert.equal(one(ny('2026-12-02','19:01')),false);
+  const fri={...o,day:'2026-12-04',createdAt:ny('2026-12-04','21:00')};assert.equal(W.activeUntil(fri),ny('2026-12-07','19:00'),'Friday night: until Monday');
+  assert.equal(W.activeUntil({status:'Accepted',market:'US',day:'2026-12-01',createdAt:ny('2026-12-01','10:00')}),ny('2026-12-01','19:00'));
 });

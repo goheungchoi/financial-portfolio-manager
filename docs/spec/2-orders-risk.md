@@ -193,14 +193,78 @@ placement by the worker (`kis-worker.cjs:63` only covers non-regular sessions); 
 | NXT pre-market | 08:00–08:50 | `sessionKrNxt` | NXT limit | yes, with the size cap |
 | NXT after-market | 15:30–20:00 | `sessionKrNxt` | NXT limit | yes, with the size cap |
 | U.S. pre-market | 04:00–09:30 | `sessionUsPre` | regular order endpoint | **no: always waits for approval** |
-| U.S. after-market | 16:00–20:00 (13:00–17:00 early) | `sessionUsAfter` | regular order endpoint | **no: always waits for approval** |
-| KIS daytime (Blue Ocean) | 20:00 (previous day)–04:00 | `sessionUsDaytime` | daytime endpoint | yes, with the size cap |
+| U.S. after-market | 16:00–19:00 in standard time, 16:00–20:00 in summer time, to 09:00 KST (13:00–17:00 early) | `sessionUsAfter` | regular order endpoint | **no: always waits for approval** |
+| KIS daytime (Nasdaq or Blue Ocean, routed by KIS) | from 2026-12-07: 20:00 (previous day)–04:00 in standard time, 21:00–04:00 in summer time (10:00–18:00 / 10:00–17:00 KST); before: 20:00–04:00 in both seasons | `sessionUsDaytime` | daytime endpoint | yes, with the size cap |
 | KRX pre-open, KRX after close | 08:30–08:40, 15:40–16:00 | none | — | shown, "Not supported by the app yet" |
 
 Sources: `market-sessions.cjs:22-41` (`KR_SESSIONS`, `US_SESSIONS`, `TOGGLES`, `ROUTES`), `automation.cjs:244`
 `sessionOptions`, defaults `automation.cjs:15`. Extended orders stop 5 minutes before their session ends; when several
 sessions are open the regular one wins, then Nextrade (`market-sessions.cjs:64-72` `tradableNow`). The KRX after-hours
 single-price session ended on 2026-09-14 and is kept only so screens can say so (`ENDED_SESSIONS`, `:29-30`).
+
+**KIS's U.S. hours from 2026-12-07** (`F-KIS-US-HOURS-2026-12`, KIS's Open API notice of 2026-12-02; found when U.S. venues
+began a 21:00–04:00 New York overnight session on 2026-12-06). The U.S. after-market ends at 09:00 KST, so 19:00 New York
+in standard time (before, the app said 20:00 in both seasons and could try to send an approved after-market order in an
+hour KIS no longer accepts). The 19:00 end is not dated: KIS's notice gives no date it began, so the app shows 19:00 for
+past winter days too. The daytime session is 10:00–18:00 KST in standard time and 10:00–17:00 KST in summer time
+(21:00 New York start), a dated row from 2026-12-07 (`market-sessions.cjs` `US_SESSIONS`; the season is the evening the
+session starts, `usSummer`). KIS routes each daytime order to Nasdaq's overnight session or Blue Ocean, so the venue label
+names neither for certain, and the Home Markets card says so under the daytime row (`note`). Nasdaq's own overnight
+session is not a row of its own: through KIS it is reached by the daytime route. Nothing else about what the app may
+trade changed.
+
+**A daytime order's lifetime** (`market-sessions.cjs` `usDaytimeSession`). KIS cancels an unfilled daytime order before
+pre-market starts, so an order sent in the daytime session can fill until that session's end (04:00 New York) and no later.
+The order is dated the New York day it was made, which for one made after 20:00 New York is the day before its session's
+U.S. trading day. Before 2026-12-08:
+- the reconcile (`live-engine.cjs` `reconcile`) read only the order's own day and closed it as "expired at the session
+  end" once that New York day was past, at New York midnight (14:00 KST in standard time, 13:00 in summer time), while KIS
+  could still fill it for up to 4 hours. From then until the end, the app counted the order closed: its funding released,
+  the open-order and extended-size caps and the buy-back block no longer counted it, the tracker and the reconcile no
+  longer read it, so a fill in those hours reached the app only through the balance (as an outside change);
+- the nightly-read guard (`screen-wiring.cjs` `activeUntil`) counted it open until 20:00 New York of the next session
+  day, about 16 hours past its end, which only held the nightly history reads back.
+Now:
+- the reconcile reads a daytime order's history on its own day and on its session's day, both from the start (which day
+  KIS files it, and a revision of it, under is not confirmed; a fill filed under the session's day is seen at once, not
+  after New York midnight). Only the own days of open orders are required reads, as before: a failed read of any other
+  day never counts as a failed check, which blocks every new U.S. order, stops included;
+- the rule (planner review B2): a daytime order is closed (cancelled, rejected, nothing left, expired) only in a pass that
+  read both its days, or at the fallback time. A day that could not be read, for whatever reason and at whatever hour,
+  means it is not closed in that pass: settling it from one day could close an order KIS still has open (one revised
+  in KIS's app, whose revision is filed under the other day while the original row shows nothing left). If KIS refuses
+  a date not yet begun on every pass, the order stays open until the first pass after New York midnight that reads it,
+  or the fallback: the accepted cost. The console says once that the order is kept open;
+- fills are booked from any day that was read, and a filled figure never goes down (a row that showed more filled may
+  be missing from a later read);
+- a row from the session's day is taken only when it names the same stock and side and, for the order's own number, its
+  original quantity (KIS may give a number again the next day); when both days hold a matching row with one number, the
+  one showing more filled is taken;
+- it expires after a pass that read both days, past its session's end plus a 10-minute margin (`DAYTIME_GRACE_MS`: KIS's
+  history may show a fill made just before the end a little later, and the PC clock may run fast). The fallback, when
+  the session's day cannot be read, is the end of that day's after-market (19:00 New York in standard time, 20:00 in
+  summer time), so it never spans a second daytime session; the console says so. Limit: from the margin's end (about
+  04:10 New York) to the fallback, such an unread order counts in the open-order and extended-size sums;
+- every close of a daytime order sets `expiredAt`, from which its history is read again 1, 5, 15, 60 and 180 minutes
+  after and once at the next daytime session's start (when later than those), then never. A slot is used up only by a
+  pass that read every day of the order; a failed one is tried again on the next pass, at most 10 times. A fill KIS
+  lists later is booked on it (filled, fill price, costs), its funding commitment follows the fill, its reason becomes
+  "filled; KIS reported it after the session ended" (or "expired at the session end; KIS reported fills after it ended"
+  when some shares stayed unfilled), and the console says so once; a row with nothing new never reopens it. Korean
+  orders and other U.S. orders are not read again: with nothing open the reconcile makes no call, as before;
+- days are read in order and each order settled once all its days are read, so a failing later required read does not
+  hold back orders whose days were already read (as before the change);
+- `activeUntil` ends a daytime order at its session's end plus the margin, and any other U.S. order at the after-market's
+  end, 19:00 New York in standard time and 20:00 in summer time (it said 20:00 in both).
+Every other order is as before (tests/us-daytime-lifetime.test.cjs).
+
+**Orders KIS refuses for a price.** KIS's notice says orders priced far outside the order book may be blocked without
+notice. The app sends only limit orders within 2% of the session's own quote (`kis-overseas.cjs` `prepareNow`). An order
+KIS refuses in its reply ends Rejected with KIS's reason (`BROKER_REJECTED`); one whose reply is unclear is Uncertain until
+the reconcile finds it in KIS's history, where a blocked order shows as refused or cancelled and closes so; one KIS never
+lists stays Uncertain, counted as open (it blocks the same stock and counts in the caps), until it is found or you confirm
+on the order that KIS never took it (\`live-engine.cjs\` "not taken", Rejected \`ORDER_NOT_SENT\`); it is never counted as filled. Nasdaq's order book
+stops for about 5 minutes at 17:55–18:00 KST; the app already stops extended orders 5 minutes before a session ends.
 
 **Dated exceptions.** `kr-hours.cjs` holds Korean days with other hours, kept by hand. One entry: 2026-11-19 (college
 entrance exam day), everything one hour later: regular 10:00–16:30, the app's last order 16:20, no NXT pre-market
