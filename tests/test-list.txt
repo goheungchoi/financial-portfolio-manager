@@ -131,6 +131,7 @@ tests/claude-enforced.test.cjs
 tests/research.test.cjs
 tests/agent-desk.test.cjs
 tests/stop-replace.test.cjs
+tests/stop-refusal-sentence.test.cjs
 tests/trailing-stops.test.cjs
 tests/plan-trail-new-stock.test.cjs
 tests/traded-baseline.test.cjs

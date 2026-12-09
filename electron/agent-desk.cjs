@@ -165,6 +165,13 @@ class AgentDesk {
         const twin=replaced?null:same.find(o=>o.quantity===args.quantity&&(o.limitPrice??null)===(args.limitPrice??null)&&(o.combine??'all')===combine&&(trail?trailTwin(o):!o.trail&&key(o.conditions)===want));
         if(twin){const now=this.clock(),renewed=this.write('conditional_orders',{...twin,expiresAt:Math.max(twin.expiresAt,now+hours*3600000),reason:cut(args.reason,300)||twin.reason,reviewId:reviewId??twin.reviewId??null,renewedAt:now,renewals:(twin.renewals??0)+1});
           return {status:'armed',id:renewed.id,quantity:renewed.quantity,renewed:true,expiresAt:new Date(renewed.expiresAt).toISOString(),note:'An identical armed order existed; its expiry was extended. Nothing new was armed.'};}
+        // Nothing held, nothing being bought under a link, nothing covered (found in live use: a review asked
+        // a stop for a stock it was buying in the same review, read "Cancel one first", and wrote that the next review
+        // should arm it, although the app arms the Buy's plan stop itself, followPlan). "Cancel one first" is wrong advice
+        // here; the sentence says what the app does instead. No strategy: how and whether to protect stays the AI's.
+        if(held===0&&buying===0&&covered===0)return fail(purpose==='stop_loss'
+          ?`No shares of ${args.symbol} are held yet, so there is nothing for this order to cover. If you buy ${args.symbol} in cash in this review, its plan's stopPrice is the stop: the app arms a stop loss for the bought quantity when the purchase is proposed (not in the local paper account), and the next review lists it, or lists why it could not be armed. Do not report the position as unprotected because of this refusal.`
+          :`No shares of ${args.symbol} are held yet, so there is nothing for this ${purpose??'sell'} order to cover; it can be armed once shares are held. The app arms only a stop loss by itself, from a cash Buy's plan stopPrice, when the purchase is proposed.`);
         return fail(`${held} shares of ${args.symbol} are held${buying?` and ${buying} are being bought`:''}, and armed ${purpose??'sell'} orders already cover ${covered} (${same.map(o=>o.id).join(', ')||'none'}); this would cover ${covered+args.quantity}. Cancel one first, or send the identical order again to extend it.`);
       }
     }

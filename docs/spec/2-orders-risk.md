@@ -1310,6 +1310,13 @@ plan itself is saved as a note. Rules:
   moment under one open order at a time, the first sells and the others stay armed until its sale is done, then fire
   for their own shares. Replacing one (`replaces`) leaves the others exactly as they were, and a replacement still
   cannot cover shares another one covers.
+  A refusal of the cover check says the shares held, being bought and covered, and "Cancel one first, or send the
+  identical order again to extend it". When nothing is held, nothing is being bought under a link and nothing is
+  covered (found in live use: a review asked a stop for a stock it was buying in the same review), it says
+  instead that there is nothing to cover: for a stop loss, that a cash Buy's plan `stopPrice` is the stop, armed by the
+  app for the bought quantity when the purchase is proposed (not in the local paper account), listed by the next
+  review with any failure, and that the refusal is no reason to report the position unprotected; for another purpose,
+  that it can be armed once shares are held and that the app arms only a stop loss by itself.
 - if the stop could not be armed, the purchase still goes ahead; the failure is logged, alerted, stored in
   `plan_stop_failures` and shown to the next review for a day (`:1633-1635`; `agent-desk.cjs:172-181`).
 
