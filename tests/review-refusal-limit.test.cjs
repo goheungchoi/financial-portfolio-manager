@@ -47,7 +47,7 @@ test('the Claude client check accepts exactly what shape accepts, in a research 
     const transport=async(url,init)=>{sent.push(init);return new Response(JSON.stringify(reply),{status:200,headers:{'content-type':'application/json'}});};
     const client=new A.AnthropicClient('sk-ant-api03-'+'k'.repeat(40),transport);
     const result=await client.decide(sized(n),{...CLAUDE,research}).then(()=>null,e=>e);
-    if(ok)assert.notEqual(result?.message,'CONTEXT_OVER_BUDGET',`${n} research ${research}: not refused by the size check`);
+    if(ok){assert.notEqual(result?.message,'CONTEXT_OVER_BUDGET',`${n} research ${research}: not refused by the size check`);assert.equal(sent.length,1,'one request sent');}
     else{assert.equal(result?.message,'CONTEXT_OVER_BUDGET');assert.equal(result.detail.limitBytes,96000);assert.equal(result.detail.wireBytes,n);assert.equal(sent.length,0,'nothing sent');}}
 });
 test('follow-up room: a 96,000-byte first request, three research turns and their results fit under 140,000 after fitting',async()=>{
@@ -58,4 +58,56 @@ test('follow-up room: a 96,000-byte first request, three research turns and thei
     for(let k=0;k<4;k++){const id=`call_${round}_${k}`;items.push({type:'function_call',call_id:id,name:'get_company_research',arguments:'{}'},{type:'function_call_output',call_id:id,output:JSON.stringify({rows:'r'.repeat(16000)})});}}
   assert.ok(cf.size(items)>cf.LIMIT,'over the follow-up limit before fitting');
   const fitted=await fitRequest(items,{keepFrom,compact:null,log:()=>{}});assert.ok(cf.size(fitted)<=cf.LIMIT,`after fitting: ${cf.size(fitted)}`);
+});
+// A1b (reviewer findings on A1): today's target before a round can be out of reach (a large first request, or large
+// model turns in a late round). Then no condensing call is made (today it was paid for and every older result was
+// referenced anyway); nothing is logged as condensed when nothing changed.
+test('A1b: a first request near 96,000 through three research rounds: within the limit, no wasted condensing call, no empty log',async()=>{
+  const {researchReview}=require('../electron/research-review.cjs');const sent=[],logs=[];let round=0,fetched=0,compacts=0;
+  const first=[{role:'user',content:[{type:'text',text:'c'.repeat(95000),cache_control:{type:'ephemeral'}}]}];
+  const request=async({continuation})=>{if(continuation)sent.push(cf.size(continuation));round++;const prior=continuation??first;
+    if(round<4){const calls=[0,1,2,3].map(k=>({name:'get_company_research',callId:`r${round}${k}`,args:{symbol:'990101',sections:['s'+round+k]}}));
+      return {toolCalls:calls,continuation:[...prior,{role:'assistant',content:[{type:'thinking',thinking:'t'.repeat(6000),signature:'s'}]},...calls.map(c=>({type:'function_call',call_id:c.callId,name:c.name,arguments:JSON.stringify(c.args)}))],usage:{}};}
+    return {decision:{action:'Hold'},continuation:prior,usage:{}};};
+  const r=await researchReview({context:{universe:[{symbol:'990101'}],discovery:{enabled:true}},evidence:{get:async()=>({})},request,log:(kind,title,body)=>logs.push([title,body]),
+    compact:async({results})=>{compacts++;return {summaries:results.map(x=>({callId:x.callId,summary:'s'.repeat(600)}))};},
+    discovery:{get_company_research:async()=>{fetched++;return {overview:{price:1000+fetched},...Object.fromEntries(Array.from({length:12},(_,k)=>['p'+k,'a'.repeat(900)]))};}}});
+  assert.equal(r.decision.action,'Hold');assert.equal(sent.length,3);assert.ok(sent.every(n=>n<=cf.LIMIT),'every follow-up within the limit: '+sent.join(','));
+  for(const [title,body] of logs.filter(([t])=>t==='Research context condensed'))assert.notEqual(body,'[]',title);
+  assert.equal(compacts,0,'today\'s target is out of reach before rounds 2 and 3: no condensing call');
+});
+test('A1b: context-fit reports no step when nothing older can be shortened; floor is the least fit can reach, condensed summaries included',async()=>{
+  const items=[{role:'user',content:'c'.repeat(130000)},{type:'function_call',call_id:'a',name:'get_company_research',arguments:'{}'}];
+  const r=await cf.fit(items,{keepFrom:items.length});assert.deepEqual(r.steps,[],'nothing to shorten: no step');assert.equal(cf.size(r.items),cf.size(items));
+  // An older large result, an older condensed summary (fit references those too) and a tiny result (its reference is
+  // larger than it).
+  const call=id=>({type:'function_call',call_id:id,name:'get_company_research',arguments:'{}'});
+  const more=[...items,{type:'function_call_output',call_id:'a',output:JSON.stringify({rows:'r'.repeat(20000)})},call('b'),{type:'function_call_output',call_id:'b',output:JSON.stringify({compacted:true,summary:'s'.repeat(1400)})},call('c'),{type:'function_call_output',call_id:'c',output:'{}'}];
+  const low=cf.floor(more);assert.ok(low<cf.size(more));
+  const fitted=await cf.fit(more,{targetBytes:low});assert.equal(cf.size(fitted.items),low,'fit aimed at the floor lands exactly on it');
+  const refs=fitted.items.filter(i=>i.type==='function_call_output').map(i=>Boolean(JSON.parse(i.output).reference));assert.deepEqual(refs,[true,true,false],'the summary is referenced too; the tiny result is not (its reference would be larger)');
+  const below=await cf.fit(more,{targetBytes:low-1});assert.ok(cf.size(below.items)>=low,'nothing below the floor');
+  // Guards: not a list, and an output that is not a string.
+  assert.equal(cf.floor(null),0);assert.equal(cf.floor(undefined),0);assert.doesNotThrow(()=>cf.floor([...items,{type:'function_call_output',call_id:'a',output:{rows:[1]}}]));
+});
+// The invariant against today's logic (HEAD: fit toward 126,000 - calls x 8,000 with condensing allowed), over a grid
+// that includes tiny results, large late turns and condensing that returns short or long summaries: where today's target
+// is reachable, the request is today's exactly; where it is not, no condensing call is made, the room per call for the new
+// results is never smaller, and the request differs only where an older result too small to gain from a reference is
+// kept as it is (today it was referenced), never larger.
+test('A1b: against today\'s logic over a grid: identical where reachable; otherwise no paid call, never less room',async()=>{
+  const {preRound}=require('../electron/research-review.cjs');let today=0,other=0,kept=0;
+  const call=id=>({type:'function_call',call_id:id,name:'get_company_research',arguments:JSON.stringify({symbol:'990101',sections:[id]})});
+  const perCall=(items,calls)=>Math.max(1500,Math.min(16000,Math.floor((cf.LIMIT*cf.TARGET-cf.size(items))/calls)-200));
+  for(const first of [40000,74000,80000,88000,96000])for(const rounds of [1,3])for(const resultB of [5,200,4000,16000])for(const turnKB of [2,9,20])for(const calls of [1,4])for(const sumLen of [10,900,1500]){
+    const items=[{role:'user',content:'c'.repeat(first)}];for(let r=0;r<rounds;r++){items.push({role:'assistant',content:'t'.repeat(turnKB*1000)});for(let k=0;k<calls;k++){const id=`r${r}c${k}`;items.push(call(id),{type:'function_call_output',call_id:id,output:JSON.stringify({rows:'x'.repeat(resultB)})});}}
+    items.push({role:'assistant',content:'t'.repeat(turnKB*1000)});const label=`first ${first} rounds ${rounds} result ${resultB} B turn ${turnKB} KB calls ${calls} summary ${sumLen}`;
+    let paid=0;const compact=async({results})=>{paid++;return {summaries:results.map(x=>({callId:x.callId,summary:'s'.repeat(sumLen)}))};};
+    const head=await cf.fit(items,{keepFrom:items.length,compact,targetBytes:cf.LIMIT*cf.TARGET-calls*8000});const headPaid=paid;paid=0;
+    const p=preRound(items,{calls});const now=await cf.fit(items,{keepFrom:items.length,compact:p.condense?compact:null,targetBytes:p.targetBytes});
+    if(p.rule==='today'){today++;assert.deepEqual(now.items,head.items,label);assert.equal(paid,headPaid,label);continue;}
+    other++;assert.equal(paid,0,label+': no condensing call');assert.ok(perCall(now.items,calls)>=perCall(head.items,calls),label+': never less room');assert.ok(cf.size(now.items)<=cf.size(head.items),label);
+    assert.ok(!head.items.some(i=>i.type==='function_call_output'&&JSON.parse(i.output).compacted),label+': today kept no summary there either');
+    now.items.forEach((it,i)=>{if(JSON.stringify(it)===JSON.stringify(head.items[i]))return;kept++;assert.equal(it.output,items[i].output,label+': only an original kept where today referenced it');assert.ok(JSON.parse(head.items[i].output).reference,label);});}
+  assert.ok(today>50&&other>50,`both regimes covered: today ${today}, other ${other}`);assert.ok(kept>0,'the tiny-result difference is exercised');
 });

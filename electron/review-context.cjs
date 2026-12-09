@@ -181,8 +181,8 @@ function reference(key,value,focus,{short=false}={}){const pick=rows=>!short?row
     return {...head,...meta,...(typeof value.summary==='string'?{summary:clipBytes(value.summary,240)}:{}),...(Object.keys(rows).length?{focusRows:rows}:{}),...(flags.length?{flagged:flags.slice(0,20)}:{}),...keep};}
   return {...head,bytes:bytes(value),...(typeof value==='string'?{start:clipBytes(value,200)}:{})};
 }
-// limit: the shaping limit for the first request; target leaves room below it (with the follow-up limit of twice the
-// first, the request stays well inside every research round).
+// limit: the shaping limit for the first request; target leaves room below it for the research rounds (follow-up limit
+// 140,000; the first request may be sent up to the refusal limit, and research-review.cjs then keeps less room per call).
 // refuse: the refusal limit (ai-models.cjs reviewRefusalLimit), at or above limit; default limit, the one number as
 // before. Shaping uses only limit, so a request that fits today is shortened step for step as before; fits says whether
 // the request is at or under refuse. A request sent over limit says so in its report (overShaping).

@@ -868,6 +868,13 @@ under one text is never counted for another (`:56-58`).
 4. During research, `context-fit.cjs` keeps follow-up requests under 140,000 bytes: older results (never the latest
    round) are condensed by the compacting model — "keeps every figure, date and refusal" — and, failing that, become
    references (`:1-6`). A round that still does not fit is not sent (`CONTINUATION_OVER_BUDGET`).
+   Before each round's results are added, room is kept for them (`research-review.cjs` `preRound`): 8,000 bytes per
+   call, condensing allowed, wherever older results can be shortened that far (`context-fit.cjs` `floor`, the least the
+   reference step reaches); new results keep priority. When even references cannot reach that target (a large first
+   request, or large model turns in a late round): no condensing call (it was paid for and every older result was then
+   referenced anyway), and older results become references toward the least size they reach, at least 1,500 per call;
+   never less room for the new results, never more paid calls. Nothing is logged as condensed when nothing changed, in
+   reviews and in the scout (2026-12-09).
 5. Validation never reads the shaped prompt: the position memory and quotes *before* shaping travel beside the request
    (`validationOf`, `automation.cjs:53`, `:775`; `ai-client.cjs:335-337`).
 

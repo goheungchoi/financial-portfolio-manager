@@ -55,6 +55,16 @@ const protocolError=(rule,extra={})=>Object.assign(new Error('INVALID_AI_RESPONS
 // fit is not sent. keepFrom: index of the latest round's first item. store: each call's complete result and the section
 // that holds it (review-context.cjs resultStore), so a result bounded again is cut from the original and still points
 // to all of it, and a result condensed or referenced points there too.
+// Before a round's results are added, the room kept for them (A1b, 2026-12-09; artifacts/reviews/2026-12-09-review-size).
+// Today's rule wherever it can work: 8,000 bytes per call, condensing allowed (targetBytes 126,000 - calls x 8,000), when
+// the older results can be shortened to that target (cf.floor). New results keep priority, as before. When even
+// references cannot reach that target (a large first request, or large model turns in a late round): no condensing call
+// (today it was paid for and then every older result was referenced anyway), and older results become references toward
+// the least size they reach, at least 1,500 per call. Never less room for the new results than today, never more paid
+// calls.
+function preRound(continuation,{calls,refs=null}){const cf=require('./context-fit.cjs');const fullAt=cf.LIMIT*cf.TARGET,headTarget=fullAt-calls*8000,least=cf.floor(continuation,{refs});
+  if(least<=headTarget)return {targetBytes:headTarget,condense:true,rule:'today'};
+  return {targetBytes:fullAt-calls*Math.max(1500,Math.min(8000,Math.floor((fullAt-least)/calls))),condense:false,rule:'references'};}
 async function fitRequest(items,{keepFrom,compact,log,store=null}){
   const cf=require('./context-fit.cjs'),rc=require('./review-context.cjs'),target=cf.LIMIT*cf.TARGET,refs=store?.refs()??null;
   const first=await cf.fit(items,{keepFrom,compact,refs});let out=first.items;const steps=[...first.steps];
@@ -134,7 +144,8 @@ async function researchReview({context,evidence,request,log,setWatch,setInterval
     const over=result.toolCalls.slice(MAX_CALLS);if(over.length)log('System','Research requests over the round limit',`${result.toolCalls.length} requests in round ${round+1}; the first ${MAX_CALLS} run, ${over.length} answered as not run (${over.map(c=>c.name).join(', ')}).`);
     // Before this round's results are added: older results are condensed or referenced first, then the space left
     // (below the follow-up limit, with room for the model's reply) is shared by the round's calls, at most 16 KB each.
-    {const cf=require('./context-fit.cjs');const calls=Math.max(1,result.toolCalls.length);const fitted=await cf.fit(continuation,{keepFrom:continuation.length,compact,refs:store.refs(),targetBytes:cf.LIMIT*cf.TARGET-calls*8000});if(fitted.steps.length){continuation=fitted.items;log('System','Research context condensed',JSON.stringify(fitted.steps));}
+    {const cf=require('./context-fit.cjs');const calls=Math.max(1,result.toolCalls.length);const pre=preRound(continuation,{calls,refs:store.refs()});
+      const fitted=await cf.fit(continuation,{keepFrom:continuation.length,compact:pre.condense?compact:null,refs:store.refs(),targetBytes:pre.targetBytes});if(fitted.steps.length){continuation=fitted.items;log('System','Research context condensed',JSON.stringify(fitted.steps));}
       perCall=Math.max(1500,Math.min(16000,Math.floor((cf.LIMIT*cf.TARGET-cf.size(continuation))/calls)-200));}
     for(const call of result.toolCalls.slice(0,MAX_CALLS)){
       // Summarized sections are read in full on request (review-context.cjs).
@@ -158,4 +169,4 @@ async function researchReview({context,evidence,request,log,setWatch,setInterval
   throw protocolError(`no decision after ${ROUNDS} research rounds`,{round:ROUNDS});
   }catch(error){if(error&&typeof error==='object'){if(!error.metrics)error.metrics=done();if(changes.length&&!error.applied)error.applied=changes;}throw error;}
 }
-module.exports={researchReview,fitRequest,ROUNDS,MAX_CALLS,HARD_MAX_CALLS};
+module.exports={researchReview,fitRequest,preRound,ROUNDS,MAX_CALLS,HARD_MAX_CALLS};

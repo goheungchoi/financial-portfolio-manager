@@ -149,7 +149,7 @@ async function runScout({request,tools,log,maxRounds=3,maxCalls=6,maxBytes=SCOUT
   let continuation,lastFrom=0;const usage={inputTokens:0,outputTokens:0,cachedTokens:0};const cache=new Map();let model=null;
   const rc=require('./review-context.cjs'),cf=require('./context-fit.cjs'),store=rc.resultStore(),meter=require('./research-meter.cjs').createMeter();
   const room=Math.floor(maxBytes*0.9)-overheadBytes;
-  const fitted=async(keepFrom,targetBytes)=>{if(cf.size(continuation)<=targetBytes)return;const out=await cf.fit(continuation,{keepFrom,targetBytes,refs:store.refs()});continuation=out.items;log('System','Scout context condensed',JSON.stringify(out.steps));};
+  const fitted=async(keepFrom,targetBytes)=>{if(cf.size(continuation)<=targetBytes)return;const out=await cf.fit(continuation,{keepFrom,targetBytes,refs:store.refs()});continuation=out.items;if(out.steps.length)log('System','Scout context condensed',JSON.stringify(out.steps));};
   // A failed run still reports what it researched (error.metrics).
   try{
   for(let round=0;round<maxRounds;round++){
