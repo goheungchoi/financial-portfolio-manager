@@ -181,11 +181,14 @@ function reference(key,value,focus,{short=false}={}){const pick=rows=>!short?row
     return {...head,...meta,...(typeof value.summary==='string'?{summary:clipBytes(value.summary,240)}:{}),...(Object.keys(rows).length?{focusRows:rows}:{}),...(flags.length?{flagged:flags.slice(0,20)}:{}),...keep};}
   return {...head,bytes:bytes(value),...(typeof value==='string'?{start:clipBytes(value,200)}:{})};
 }
-// limit: the app's byte limit for the first request; target leaves room below it (with the follow-up limit of twice the
+// limit: the shaping limit for the first request; target leaves room below it (with the follow-up limit of twice the
 // first, the request stays well inside every research round).
+// refuse: the refusal limit (ai-models.cjs reviewRefusalLimit), at or above limit; default limit, the one number as
+// before. Shaping uses only limit, so a request that fits today is shortened step for step as before; fits says whether
+// the request is at or under refuse. A request sent over limit says so in its report (overShaping).
 // keep: sections never shortened (no summary, compress or reference step), by model (ai-models.cjs contextKeep: on
 // Claude, performance). Empty (every model but Claude): today's shaping, step for step.
-function shape(context,{limit=require('./ai-models.cjs').reviewByteLimit({}),target=0.92,keep=[]}={}){
+function shape(context,{limit=require('./ai-models.cjs').reviewByteLimit({}),refuse=limit,target=0.92,keep=[]}={}){
   let out=context;const detail={},steps=[];const focus=focusSymbols(context);const kept=k=>keep.includes(String(k).split('.')[0]);
   // The contract: unregistered sections and values of an unexpected type are reported; a large unregistered section is a
   // reference from the start, so it cannot grow the request unchecked.
@@ -204,11 +207,12 @@ function shape(context,{limit=require('./ai-models.cjs').reviewByteLimit({}),tar
     if(bytes(next)<bytes(value)){detail[key]??=getPath(context,key);out={...out,[key]:next};steps.push({section:key,kind,bytesSaved:bytes(value)-bytes(next)});}}
   const available=Object.keys(detail);if(available.length)out={...out,detailAvailable:available};
   const mandatory=Object.fromEntries(Object.keys(out).filter(k=>classOf(k)==='mandatory').map(k=>[k,out[k]]));
-  return {context:out,detail,steps,fits:wire(out)<=limit,report:{...report(out,limit),...(unregistered.length?{unregistered}:{}),...(issues.length?{typeIssues:issues}:{})},mandatoryBytes:wire(mandatory),unregistered,issues};
+  const sent=wire(out),over=refuse>limit&&sent>limit&&sent<=refuse?{shapingLimitBytes:limit,overShaping:`over the shaping size after every step: ${sent.toLocaleString('en-US')} of ${limit.toLocaleString('en-US')} (sent; refusal limit ${refuse.toLocaleString('en-US')})`}:refuse>limit?{shapingLimitBytes:limit}:{};
+  return {context:out,detail,steps,fits:sent<=refuse,report:{...report(out,refuse),...over,...(unregistered.length?{unregistered}:{}),...(issues.length?{typeIssues:issues}:{})},mandatoryBytes:wire(mandatory),unregistered,issues};
 }
 // What a request consists of: total wire bytes against the limit and the largest sections.
 // The failure for a first request that does not fit: CONTEXT_MANDATORY_TOO_LARGE when the snapshot a decision must always
-// see is over the limit on its own, CONTEXT_OVER_BUDGET when everything that could be shortened was and the whole is still
+// see is over the (refusal) limit on its own, CONTEXT_OVER_BUDGET when everything that could be shortened was and the whole is still
 // over. Both are local: nothing was sent to the provider.
 function sizeFailure(shaped,{stage='first request'}={}){const r=shaped.report;const code=shaped.mandatoryBytes>r.limitBytes?'CONTEXT_MANDATORY_TOO_LARGE':'CONTEXT_OVER_BUDGET';
   return Object.assign(new Error(code),{detail:{limit:'app bytes',stage,wireBytes:r.wireBytes,limitBytes:r.limitBytes,mandatoryBytes:shaped.mandatoryBytes,largest:r.largest,shortened:shaped.steps.map(s=>s.section)}});}

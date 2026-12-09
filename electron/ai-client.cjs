@@ -317,7 +317,7 @@ class AiClient {
   async decide(context,options={}) {
     const selected=require('./ai-models.cjs').settings(options);let reportedUsage=null,returnedModel=selected.model,responseChars=null;
     // The app's byte limit applies to the input; a rejection says which limit and what was largest.
-    const input=options.continuation??[{role:'user',content:JSON.stringify(context)}];const inputBytes=Buffer.byteLength(JSON.stringify(input)),limitBytes=require('./ai-models.cjs').reviewByteLimit(options);
+    const input=options.continuation??[{role:'user',content:JSON.stringify(context)}];const inputBytes=Buffer.byteLength(JSON.stringify(input)),limitBytes=require('./ai-models.cjs').reviewRefusalLimit(options,options?.openaiModel);
     if(inputBytes>limitBytes){const e=new Error(options.continuation?'CONTINUATION_OVER_BUDGET':'CONTEXT_OVER_BUDGET');e.detail={limit:'app bytes',stage:options.continuation?'research continuation (request check)':'first request (request check)',wireBytes:inputBytes,limitBytes,largest:options.continuation?options.continuation.map((it,i)=>[`item ${i} ${it.type??it.role}`,Buffer.byteLength(JSON.stringify(it))]).sort((a,b)=>b[1]-a[1]).slice(0,5).map(([k,b])=>`${k}:${b}`):require('./review-context.cjs').report(context,limitBytes).largest};throw e;}
     try {
       if(input.some(fromAnthropic))throw Object.assign(new Error('INVALID_AI_RESPONSE'),{detail:{rule:'a conversation from another provider'}});

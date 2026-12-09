@@ -44,15 +44,21 @@ test('the reservation and replay: a 75,000-byte saved Claude context is not refu
   assert.doesNotThrow(()=>M.reservation(CLAUDE,ctx,{maxBytes:M.reviewByteLimit({},CLAUDE)}));assert.throws(()=>M.reservation(SOL,ctx,{maxBytes:M.reviewByteLimit({},SOL)}),/CONTEXT_TOO_LARGE/);
   // Both replay paths reserve with the replay model's own limit.
   const src=require('node:fs').readFileSync(require('node:path').join(__dirname,'../electron/automation.cjs'),'utf8');
-  assert.equal(src.split('models.reservation(config,context,{maxBytes:models.reviewByteLimit({},config)})').length-1,2,'both replay reservations');
+  assert.equal(src.split('models.reservation(config,context,{maxBytes:models.reviewRefusalLimit({},config)})').length-1,2,'both replay reservations, at the refusal limit (A1)');
   assert.ok(!/models\.reservation\(config,context,\{\}\)/.test(src),'no replay reservation at the default 70,000');
 });
 test('through the app: the review shapes with the trading model\'s limit and kept sections; the dry run with its own model',async()=>{
   const {MockKis}=require('./helpers/mock-kis.cjs');const {appHarness}=require('./helpers/app-harness.cjs');
-  for(const [model,limit,keep] of [[CLAUDE,80000,['performance']],[SOL,70000,[]]]){const m=new MockKis({kr:{cash:10000000},us:{cash:5000},prices:{'005930':70000}});const h=appHarness({mock:m}).enable();const a=h.automation();
+  for(const [model,limit,keep,refuse] of [[CLAUDE,80000,['performance'],96000],[SOL,70000,[],70000]]){const m=new MockKis({kr:{cash:10000000},us:{cash:5000},prices:{'005930':70000}});const h=appHarness({mock:m}).enable();const a=h.automation();
     const agentModel=a.agentModel.bind(a);a.agentModel=agent=>agent==='trading'?{...agentModel(agent),...model}:agentModel(agent);a.claudeTradingRefusal=()=>null;a.missingKey=()=>null;a.config={...a.config,shareKisWithAnthropic:true};
     const calls=[];const shape=RC.shape;RC.shape=(c,o)=>{calls.push(o);return shape(c,o);};
     try{await a.review('User request').catch(()=>{});await a.dryRun('review').catch(()=>{});}finally{RC.shape=shape;}
-    assert.ok(calls.length>=2,`${model.openaiModel}: the review and the dry run shaped`);for(const o of calls){assert.equal(o?.limit,limit,model.openaiModel);assert.deepEqual([...(o?.keep??[])],keep,model.openaiModel);}
-    const size=h.logs.find(x=>x[2]==='Review size');assert.equal(JSON.parse(size[3]).limitBytes,limit,'the size report says the limit');}
+    assert.ok(calls.length>=2,`${model.openaiModel}: the review and the dry run shaped`);for(const o of calls){assert.equal(o?.limit,limit,model.openaiModel);assert.equal(o?.refuse,refuse,model.openaiModel);assert.deepEqual([...(o?.keep??[])],keep,model.openaiModel);}
+    const size=h.logs.find(x=>x[2]==='Review size');assert.equal(JSON.parse(size[3]).limitBytes,refuse,'the size report says the refusal limit');}
+});
+// A1 (2026-12-09): the refusal limit does not change shaping. A context that fits the shaping limit is shortened by the
+// same steps to the same bytes with the refusal limit given.
+test('A1: with the refusal limit, a context that fits today shapes to identical bytes and steps',()=>{
+  const c=fixture();const before=RC.shape(c,{limit:M.reviewByteLimit({},CLAUDE),keep:M.contextKeep(CLAUDE)}),now=RC.shape(c,{limit:M.reviewByteLimit({},CLAUDE),refuse:M.reviewRefusalLimit({},CLAUDE),keep:M.contextKeep(CLAUDE)});
+  assert.equal(sha(now.context),sha(before.context));assert.deepEqual(now.steps,before.steps);assert.equal(now.fits,true);assert.equal(now.report.overShaping,undefined);
 });

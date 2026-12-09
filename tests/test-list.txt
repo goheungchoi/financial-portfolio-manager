@@ -115,6 +115,7 @@ tests/provider-b1.test.cjs
 tests/claude-dry-run.test.cjs
 tests/claude-context.test.cjs
 tests/claude-context-cache.test.cjs
+tests/review-refusal-limit.test.cjs
 tests/not-held-reviews.test.cjs
 tests/money.test.mjs
 tests/price-review-rows.test.mjs

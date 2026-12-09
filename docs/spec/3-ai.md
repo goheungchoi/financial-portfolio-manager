@@ -280,7 +280,10 @@ notifies a guardrail event; used for the daily loss limit with `lossAction==='st
 7. **Shape for the provider** (`:777-784`): the number of orders this review may return (`ordersFor`); `saver.compact`
    (drop empty values, round decimals, stable sections first for caching); `review-context.cjs` `shape` to the byte
    limit of the model (70,000 bytes OpenAI, 80,000 Claude; `ai-models.cjs` `reviewByteLimit`); Console **Review size**.
-   If it cannot fit: a size failure is saved (`context_failures`) and the review fails. The shaped context is stored
+   A context still over that limit after every step is sent if it is at or under the model's refusal limit (Claude
+   96,000; OpenAI the same 70,000; `reviewRefusalLimit`), and Review size says "over the shaping size after every step:
+   N of 80,000 (sent; refusal limit 96,000)" (no alert). Over the refusal limit: a size failure is saved
+   (`context_failures`) and the review fails. The shaped context is stored
    for replay (`replays.saveContext`, table `review_contexts`).
 8. **Research and decision** — `research-review.cjs` `researchReview` (`:785-796`), stage "AI research and decision".
    Each request to the provider: staleness check (`STALE_DECISION` with what changed) → **reserve** the cost
@@ -419,8 +422,11 @@ running session only; saved settings are unchanged and it ends at restart. Tradi
 - **Output caps**: OpenAI 4,096 tokens at effort `none`, 8,192 otherwise (`settings`, `:30`). Claude, thinking
   included: decision 32,000, scout 32,000, compacting 16,000, narrative 8,000, reflection 8,000 (`CLAUDE_OUTPUT`,
   `:47`).
-- **Request size limits** (bytes of the JSON input, `reviewByteLimit`, `:39`): first request 70,000 (OpenAI) or 80,000
-  (Claude); follow-up research rounds 140,000 for every model. Scout: 180,000 for the whole request
+- **Request size limits** (bytes of the JSON input, `reviewByteLimit`, `:39`): first request shaped toward 70,000
+  (OpenAI) or 80,000 (Claude) and refused only over the refusal limit (`reviewRefusalLimit`: OpenAI 70,000, Claude
+  96,000; 2026-12-09); `shape`, the size failure, the dry run, the replays, the budget reservation, Claude dry-run
+  estimate and both clients' request checks use the refusal limit, and the Claude check measures the first request as
+  `shape` does (without the cache mark). Follow-up research rounds 140,000 for every model. Scout: 180,000 for the whole request
   (`scout.cjs:102`, `SCOUT_REQUEST_BYTES`). Narrative: 120,000 (`automation.cjs:1780`). Compacting: 400,000
   (`automation.cjs:1029`). On Claude the `performance` section is never shortened (`CLAUDE_CONTEXT_KEEP`, `:42`).
 - **Timeouts**: OpenAI decision 75 s (`ai-client.cjs` `decide`, `AbortSignal.timeout(75000)`); Claude decision 300 s,
@@ -854,8 +860,11 @@ under one text is never counted for another (`:56-58`).
      go: `sectorLeads`, `discovery`, `topStories` … last: `orderFollowUp`, `agentDesk`). A reference of a
      **protective** section (`agentDesk`, `orderFollowUp`, `pendingDecisions`, `waits`, `reviewWatches`,
      `researchGaps`) keeps all its protection and execution state (`KEEP`, `:144-160`);
-   - if the mandatory snapshot alone does not fit: `CONTEXT_MANDATORY_TOO_LARGE`; if everything was shortened and it
-     still does not fit: `CONTEXT_OVER_BUDGET`. Nothing is sent (`:203-205`).
+   - shortening aims below the shaping limit (`reviewByteLimit`, target 0.92) and stops there; the request is sent
+     if it is at or under the refusal limit (`reviewRefusalLimit`, Claude 96,000), even when it is still over the
+     shaping limit after every step;
+   - if the mandatory snapshot alone is over the refusal limit: `CONTEXT_MANDATORY_TOO_LARGE`; if everything was
+     shortened and it is still over the refusal limit: `CONTEXT_OVER_BUDGET`. Nothing is sent (`:203-205`).
 4. During research, `context-fit.cjs` keeps follow-up requests under 140,000 bytes: older results (never the latest
    round) are condensed by the compacting model — "keeps every figure, date and refusal" — and, failing that, become
    references (`:1-6`). A round that still does not fit is not sent (`CONTINUATION_OVER_BUDGET`).
@@ -1215,7 +1224,7 @@ Model routing (a cheaper model for routine reviews), shadow evaluation and compl
 exists; whether anything still calls it: not determined.
 
 The review-cost work (item 12; `ai-models.cjs:31-43`, `anthropic-client.cjs:332-335`): on Claude the first request may
-be 80,000 bytes so that `performance` is never shortened (the model read it back in 19 of 27 reviews when it was),
+be 80,000 bytes (shaping limit; sent up to 96,000 since 2026-12-09) so that `performance` is never shortened (the model read it back in 19 of 27 reviews when it was),
 and the context is sent as one cache-marked block so a second call reads it from the cache. Measuring the second
 call's share after release is an open item (project memory "Review cost").
 
