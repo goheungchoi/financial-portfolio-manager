@@ -213,6 +213,20 @@ names neither for certain, and the Home Markets card says so under the daytime r
 session is not a row of its own: through KIS it is reached by the daytime route. Nothing else about what the app may
 trade changed.
 
+**KIS's U.S. quotes across the Korean morning** (observed once, 2026-12-09, read-only reads of one stock at 07:30, 10:05,
+10:30 and 11:30 KST through the price and price-detail endpoints; facts, not yet used by the app):
+- the regular-venue quote (NAS and the other three-letter codes) carries after-market prices: its last is the
+  after-market last, not the regular close;
+- between 10:00 and 11:00 KST the daytime venue (BAQ) already shows the new daytime session (its base the regular
+  venue's after-market last), while the regular-venue quote still shows the previous after-market last against the
+  previous regular close;
+- by 11:30 KST the regular-venue quote has rolled to the new day: its base is the after-market last, not the regular
+  close, and its last follows the daytime trading.
+Not known: the exact time the regular-venue quote rolls (between 10:30 and 11:30 on the one day seen), whether the
+ranking endpoints roll the same way, and which U.S. day KIS files a daytime order or a revision of it under. So a change
+computed as last / base − 1 is not "today's regular session against the previous regular close" in the Korean daytime;
+where the app does that is listed for a later design.
+
 **A daytime order's lifetime** (`market-sessions.cjs` `usDaytimeSession`). KIS cancels an unfilled daytime order before
 pre-market starts, so an order sent in the daytime session can fill until that session's end (04:00 New York) and no later.
 The order is dated the New York day it was made, which for one made after 20:00 New York is the day before its session's

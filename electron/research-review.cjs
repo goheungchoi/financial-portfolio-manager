@@ -59,9 +59,11 @@ const protocolError=(rule,extra={})=>Object.assign(new Error('INVALID_AI_RESPONS
 // Today's rule wherever it can work: 8,000 bytes per call, condensing allowed (targetBytes 126,000 - calls x 8,000), when
 // the older results can be shortened to that target (cf.floor). New results keep priority, as before. When even
 // references cannot reach that target (a large first request, or large model turns in a late round): no condensing call
-// (today it was paid for and then every older result was referenced anyway), and older results become references toward
-// the least size they reach, at least 1,500 per call. Never less room for the new results than today, never more paid
-// calls.
+// (today it was paid for and, unless the summaries came out very short, every older result was then referenced anyway),
+// and older results become references toward the least size they reach, at least 1,500 per call. Never more paid calls.
+// The room for the new results is never less than today's, except when very short summaries (under about 100 characters
+// each) alone would have reached today's target. The target is rounded to whole bytes per call, so a request can be up
+// to calls - 1 bytes above that least size.
 function preRound(continuation,{calls,refs=null}){const cf=require('./context-fit.cjs');const fullAt=cf.LIMIT*cf.TARGET,headTarget=fullAt-calls*8000,least=cf.floor(continuation,{refs});
   if(least<=headTarget)return {targetBytes:headTarget,condense:true,rule:'today'};
   return {targetBytes:fullAt-calls*Math.max(1500,Math.min(8000,Math.floor((fullAt-least)/calls))),condense:false,rule:'references'};}
