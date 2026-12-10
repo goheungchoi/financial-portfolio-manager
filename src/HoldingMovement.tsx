@@ -1,6 +1,7 @@
 // Holdings page, Movement section (2026-11-11, artifacts/reviews/2026-11-11-holding-graphs): one small card per open
 // holding, largest first, with its price line and P/L line for 1W, 1M, 3M or since purchase. The figures come from
 // src/holding-movement.mjs. Prices are read once per symbol per session, one symbol after another, never polled.
+import {Paged} from './Pager';
 import {useEffect,useState} from 'react';
 import type {PortfolioRow} from './UnifiedPortfolio';
 import {useDraftState} from './useDraftState';
@@ -45,8 +46,8 @@ function MovementMore({card:c,cache,unreadableDays=0}:{card:Card;cache?:Closes;u
       {unreadableDays>0&&<li>{unreadableDays} recorded day{unreadableDays===1?'':'s'} could not be read and {unreadableDays===1?'is':'are'} left out.</li>}
     </ul>
     <div className="movement-tables">
-      {prices.length>0&&<table aria-label="Daily prices"><thead><tr><th>Day</th><th>Close</th></tr></thead><tbody>{prices.map(p=><tr key={p.day}><td>{shortDay(p.day)}</td><td>{money(p.close,c.currency)}{(p as any).live?' (live)':''}</td></tr>)}</tbody></table>}
-      {pl.length>0&&<table aria-label="Daily P/L"><thead><tr><th>Day</th><th>P/L</th><th>%</th></tr></thead><tbody>{pl.map(p=><tr key={p.day}><td>{shortDay(p.day)}</td>{(p as any).gap?<td colSpan={2} className="muted">Not recorded</td>:<><td className={tone(p.pnl)}>{p.pnl==null?'—':signed(p.pnl,c.currency)}</td><td>{p.pct==null?'—':pct(p.pct)}</td></>}</tr>)}</tbody></table>}
+      {prices.length>0&&<div><Paged rows={prices} size={20} label="Daily price pages">{shown=><table aria-label="Daily prices"><thead><tr><th>Day</th><th>Close</th></tr></thead><tbody>{shown.map(p=><tr key={p.day}><td>{shortDay(p.day)}</td><td>{money(p.close,c.currency)}{(p as any).live?' (live)':''}</td></tr>)}</tbody></table>}</Paged></div>}
+      {pl.length>0&&<div><Paged rows={pl} size={20} label="Daily P/L pages">{shown=><table aria-label="Daily P/L"><thead><tr><th>Day</th><th>P/L</th><th>%</th></tr></thead><tbody>{shown.map(p=><tr key={p.day}><td>{shortDay(p.day)}</td>{(p as any).gap?<td colSpan={2} className="muted">Not recorded</td>:<><td className={tone(p.pnl)}>{p.pnl==null?'—':signed(p.pnl,c.currency)}</td><td>{p.pct==null?'—':pct(p.pct)}</td></>}</tr>)}</tbody></table>}</Paged></div>}
     </div>
   </details>;
 }

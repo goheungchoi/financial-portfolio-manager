@@ -34,7 +34,8 @@ app.once('browser-window-created',(_event,win)=>{win.webContents.setBackgroundTh
   // Typing: focus, put the caret (or a selection), then insert as a keystroke would.
   const type=(label,text,from=null,to=from)=>run(`(()=>{const e=${q(label)};e.focus();const a=${from==null?'e.value.length':from},b=${to==null?'e.value.length':to};e.setSelectionRange(a,b);document.execCommand('insertText',false,${JSON.stringify(text)});})()`);
   const paste=(label,text)=>run(`(()=>{const e=${q(label)};e.focus();e.select();const d=new DataTransfer();d.setData('text/plain',${JSON.stringify(text)});e.dispatchEvent(new ClipboardEvent('paste',{clipboardData:d,bubbles:true,cancelable:true}));})()`);
-  const pick=(label,value)=>run(`(()=>{const e=${q(label)};Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(e,${JSON.stringify(value)});e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  // A select, or (Flow type, Flow account since 2026-12-10) a segmented group: its button for that value is pressed.
+  const pick=(label,value)=>run(`(()=>{const e=${q(label)};if(e.tagName!=='SELECT'){e.querySelector('button[data-value='+JSON.stringify(${JSON.stringify(value)})+']').click();return;}Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(e,${JSON.stringify(value)});e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
   const tick=()=>new Promise(r=>setTimeout(r,120));
   // F3: a money field's input sits level with its neighbours in the row (its read-back hangs below).
   const level=async(a,b)=>{const [ta,tb]=await run(`[${q(a)}.getBoundingClientRect().top,${q(b)}.getBoundingClientRect().top]`);assert.ok(Math.abs(ta-tb)<=1,`${a} at ${ta}, ${b} at ${tb}: not level`);};
@@ -72,7 +73,7 @@ app.once('browser-window-created',(_event,win)=>{win.webContents.setBackgroundTh
   // Over 10x the account: a note in the line, never a block.
   await pick('Flow type','deposit');await paste(A,'150,000,000');await tick();f=await field(A);assert.equal(f.line,'₩150,000,000 · 1억 5,000만 원 · over 10× this account — check the amount');
   assert.equal(await run(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()==='Record deposit').disabled`),false,'the note never blocks');
-  await level(A,'Flow date');await level(A,'Flow type');await capture('money-deposit-far');
+  await level(A,'Flow note');await capture('money-deposit-far');
   // U.S. dollars: two decimals; a third refused.
   await paste(A,'');await run(`(()=>{const e=${q(A)};e.focus();e.select();document.execCommand('delete');})()`);await pick('Flow account','US');await tick();
   await type(A,'1234.5');await tick();f=await field(A);assert.equal(f.value,'1,234.5');assert.equal(f.line,'$1,234.50');

@@ -3,6 +3,7 @@ import {useDraftState} from './useDraftState';
 import {ScoutPanel} from './ScoutPanel';
 import {MarketPulse,USMarketPulse} from './MarketPulse';
 import {QuickLook} from './QuickLook';
+import {Pager,usePage} from './Pager';
 import {MarketNarrative} from './MarketNarrative';
 export type Security={symbol:string;name:string;englishName:string;market:string;type:string};
 export type WatchEntry={symbol:string;name:string;market:string;type:string;source:'user'|'ai';reason:string;pinned:boolean;addedAt:number};
@@ -23,7 +24,7 @@ const shortDate=(at:number)=>new Date(at).toLocaleDateString('en-US',{month:'sho
 const typeLabel:Record<string,string>={stock:'Stock',etf:'ETF',etn:'ETN',reit:'REIT',fund:'Fund',warrant:'Warrant',other:'Other',unknown:'Unlisted'};
 export function Discover({onOpenChart,onNavigate}:{onOpenChart(symbol:string):void;onNavigate(tab:string):void}){
   const [state,setState]=useState<DiscoveryState|null>(null);const [notice,setNotice]=useState('');const [busy,setBusy]=useState(false);
-  const [query,setQuery]=useDraftState('discover:query','');const [queryMarket,setQueryMarket]=useDraftState('discover:query-market','');const [results,setResultsState]=useState<Security[]|null>(null);const [page,setPage]=useState(0);const setResults=(rows:Security[]|null)=>{setResultsState(rows);setPage(0);};
+  const [query,setQuery]=useDraftState('discover:query','');const [queryMarket,setQueryMarket]=useDraftState('discover:query-market','');const [results,setResultsState]=useState<Security[]|null>(null);const [searchNo,setSearchNo]=useState(0);const setResults=(rows:Security[]|null)=>{setResultsState(rows);setSearchNo(n=>n+1);};const resultPage=usePage(results?.length??0,PAGE_SIZE,searchNo);
   const [screen,setScreen]=useDraftState('discover:screen',{market:'KR',exchange:'NASD',kind:'volume',type:'stock'});
   // The page's market: the overview, the search and the screener follow it.
   const [market,setMarket]=useDraftState<'KR'|'US'>('discover:market',()=>screen.market==='US'?'US':'KR');
@@ -64,11 +65,11 @@ export function Discover({onOpenChart,onNavigate}:{onOpenChart(symbol:string):vo
     <MarketNarrative/>
     <section aria-label="Find a listing"><div className="section-head"><h2>Find a listing</h2></div>
       <div className="search-row"><input aria-label="Search securities" placeholder="Company name, Korean code or U.S. ticker" value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')void run(()=>window.portfolio!.searchSecurities(query,queryMarket||null),data=>setResults(data as Security[]));}}/><select aria-label="Search market" value={queryMarket} onChange={e=>setQueryMarket(e.target.value)}><option value="">All markets</option><option value="KR">Korea</option><option value="US">U.S.</option></select><button className="primary" disabled={busy||!query.trim()} onClick={()=>void run(()=>window.portfolio!.searchSecurities(query,queryMarket||null),data=>setResults(data as Security[]))}>Search</button></div>
-      {results&&(results.length?(()=>{const pages=Math.ceil(results.length/PAGE_SIZE),current=Math.min(page,pages-1),start=current*PAGE_SIZE,shown=results.slice(start,start+PAGE_SIZE);return <>
+      {results&&(results.length?(()=>{const shown=results.slice(resultPage.start,resultPage.end);return <>
         <table aria-label="Search results" className="discover-table">
           <thead><tr><th className="col-symbol">Symbol</th><th className="col-name">Name</th><th className="col-short">Market</th><th className="col-short">Type</th><th className="col-actions"><span className="visually-hidden">Watchlist</span></th></tr></thead>
           <tbody>{shown.map(row=><tr key={row.symbol}><td className="col-symbol"><button className="link-button" onClick={()=>onOpenChart(row.symbol)}>{row.symbol}</button></td><td className="col-name"><button className="link-button" onClick={()=>setPeek({symbol:row.symbol,name:row.name})}>{row.name}</button>{row.englishName&&row.englishName!==row.name?<small className="sub">{row.englishName}</small>:null}</td><td className="col-short">{row.market}</td><td className="col-short">{typeLabel[row.type]??row.type}</td><td className="col-actions">{addButton(row.symbol)}</td></tr>)}</tbody></table>
-        {pages>1&&<nav className="pager" aria-label="Search result pages"><button disabled={current===0} onClick={()=>setPage(current-1)} aria-label="Previous page">‹ Previous</button><span className="muted">{start+1}–{Math.min(start+PAGE_SIZE,results.length)} of {results.length}</span><button disabled={current>=pages-1} onClick={()=>setPage(current+1)} aria-label="Next page">Next ›</button></nav>}</>;})():<p>No matching listings.</p>)}
+        <Pager slice={resultPage} label="Search result pages"/></>;})():<p>No matching listings.</p>)}
     </section>
     <section aria-label="Watchlist"><div className="section-head"><h2>Watchlist</h2><span className="badge">{state?.watchlist.length??0} / 30</span></div>
       <p className="muted" title="Watchlist symbols are quoted with your holdings (up to 20 per market). The AI may add up to 10 entries with a reason and replaces its oldest unpinned entry when full; it cannot remove yours. Your trading allowlist and caps still decide what can be ordered.">Watching means monitoring: the AI considers these in its reviews and can propose trades in them. {state?.monitoring?.mode==='on'?`A review starts when an entry level the AI set is crossed, or on a ${state.monitoring.watchlistPct}% move, with alerts grouped into one review.`:`For now any ${state?.monitoring?.holdingPct??3}% move starts a review${state?.monitoring?.mode==='observe'?'; selective watchlist alerts are being observed':''}.`} Pin an AI pick to keep it.</p>

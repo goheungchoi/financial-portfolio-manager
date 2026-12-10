@@ -62,7 +62,7 @@ app.once('browser-window-created',(_event,win)=>{win.webContents.setBackgroundTh
   await run(`document.querySelector('.brand').click()`);await until(`document.querySelector('h1')?.textContent==='Home'`,'Home');await until(`/Provisional/.test(document.body.innerText)`,'the Home result tag');
   const home=await run('document.body.innerText');assert.doesNotMatch(home,/\+100\.00%/,'Home does not show the deposits as a return');await run(`window.scrollTo(0,0)`);await capture('home-headline');
   await run(`Array.from(document.querySelectorAll('.nav')).find(b=>b.dataset.tab==='Performance').click()`);await until(`document.querySelector('[aria-label="Flow amount"]')?.value==='3,000,000'`,'back on the filled form');
-  assert.equal(await run(`document.querySelector('[aria-label="Flow type"]').value`),'deposit');assert.equal(await run(`document.querySelector('[aria-label="Flow account"]').value`),'KR');
+  assert.equal(await run(`document.querySelector('[aria-label="Flow type"]').dataset.value`),'deposit');assert.equal(await run(`document.querySelector('[aria-label="Flow account"]').dataset.value`),'KR');
   await run(`document.querySelector('[aria-label="Flow amount"]').scrollIntoView({block:'center'})`);await capture('performance-record-it');
   await run(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()==='Record deposit').click()`);
   await until(`window.portfolio.getPerformance().then(r=>r.state.flows.some(f=>f.amount===${HELD}&&!f.detected))`,'the recorded deposit');
