@@ -1,5 +1,6 @@
 import type {DeskState,DeskCondition,DeskTrail} from './RuntimeSettings';
 import {Note} from './Note';
+import {Paged} from './Pager';
 // What the trading agent is keeping track of: its notes, the reviews it asked for and the orders it armed. You can remove any of them.
 const when=(t:number)=>new Date(t).toLocaleString(undefined,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});
 const conds=(list:DeskCondition[],combine:string)=>list.map(c=>`${c.expr} ${c.op} ${c.value}`).join(combine==='any'?' or ':' and ');
@@ -24,9 +25,9 @@ export function AgentDesk({desk,conditionalOn,trailingOn=false,onChange}:{desk:D
       <button aria-label={`Dismiss the stop-loss warning for ${u.symbol}`} onClick={()=>void act(()=>window.portfolio?.dismissUnprotected(u.orderId))}>Dismiss</button></div>)}</div>}
     {(desk.planStopFailures?.length??0)>0&&<div className="notice warning" role="alert" aria-label="Purchases without a stop order">{desk.planStopFailures!.map(f=><p key={f.id}><b>The purchase of {f.quantity} {f.symbol} has no stop order.</b> {f.reason}</p>)}</div>}
     {empty&&<p className="muted">{conditionalOn?'Nothing yet. The AI adds notes, review triggers and conditional orders during reviews.':'Nothing yet. The AI adds notes and review triggers during reviews.'}</p>}
-    {desk.orders.length>0&&<><h3 className="research-sub">Conditional orders · armed{desk.monitoringActive===false?' · inactive while auto trading is paused':desk.whileStopped?.watching&&!desk.whileStopped.running?' · watched while stopped':''}</h3><ul className="desk-list" aria-label="Armed conditional orders">{desk.orders.map(o=><li key={o.id}>
+    {desk.orders.length>0&&<><h3 className="research-sub">Conditional orders · armed{desk.monitoringActive===false?' · inactive while auto trading is paused':desk.whileStopped?.watching&&!desk.whileStopped.running?' · watched while stopped':''}</h3>{/* Armed orders have no count limit: 20 a page, order unchanged (planner 2026-12-10, the user's "Only if uncapped"). */}<Paged rows={desk.orders} size={20} label="Armed conditional order pages">{shown=><ul className="desk-list" aria-label="Armed conditional orders">{shown.map(o=><li key={o.id}>
       <div><span className={`role-tag ${o.side==='Buy'?'role-add':'role-trim'}`}>{PURPOSE[o.purpose]??o.purpose}</span> <b>{o.side} {o.quantity} {o.symbol}</b> at {o.limitPrice??'the market price'}<small> when {conds(o.conditions,o.combine)} · until {when(o.expiresAt)}{o.linkedBuy?' · sells only the shares its purchase buys':''}{o.trail?` · ${trailText(o.trail,o.symbol,trailingOn)}`:''}{o.trailNotUsed?` · not trailing: ${o.trailNotUsed}`:''}{o.waiting?` · waiting: ${o.waiting}`:''}</small>{o.reason&&<small className="desk-reason">{o.reason}</small>}</div>
-      <button aria-label={`Cancel conditional order ${o.id}`} onClick={()=>void act(()=>window.portfolio?.cancelConditionalOrder(o.id))}>Cancel</button></li>)}</ul></>}
+      <button aria-label={`Cancel conditional order ${o.id}`} onClick={()=>void act(()=>window.portfolio?.cancelConditionalOrder(o.id))}>Cancel</button></li>)}</ul>}</Paged></>}
     {desk.triggers.length>0&&<><h3 className="research-sub">Review triggers</h3><ul className="desk-list" aria-label="Review triggers">{desk.triggers.map(t=><li key={t.id}>
       <div><b>{t.name}</b><small> when {conds(t.conditions,t.combine)} · until {when(t.expiresAt)}</small>{t.reason&&<small className="desk-reason">{t.reason}</small>}</div>
       <button aria-label={`Remove trigger ${t.id}`} onClick={()=>void act(()=>window.portfolio?.cancelTrigger(t.id))}>Remove</button></li>)}</ul></>}
