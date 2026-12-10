@@ -29,3 +29,9 @@ test('flowOrder: newest first, rows waiting for Confirm on top, the engine list 
   const first=flowOrder(many).slice(...Object.values(pageOf(25,10,0)).slice(2,4));
   assert.deepEqual(first.map(f=>f.id),['3','1','24','23','22','21','20','19','18','17']);
 });
+
+test('pageOf: Infinity asks for the last page (a table opened on its newest rows), however many rows', () => {
+  assert.deepEqual(pageOf(45,20,Infinity),{page:2,pages:3,start:40,end:45});
+  assert.deepEqual(pageOf(20,20,Infinity),{page:0,pages:1,start:0,end:20});
+  assert.deepEqual(pageOf(0,20,Infinity),{page:0,pages:1,start:0,end:0});
+});

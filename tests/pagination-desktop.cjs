@@ -85,6 +85,17 @@ app.once('browser-window-created',(_event,win)=>{win.webContents.setBackgroundTh
   assert.equal(await pager('Order pages'),'1–20 of 26','the search goes back to page 1');
   await run(`Array.from(document.querySelectorAll('button')).find(b=>/^Execution totals/.test(b.textContent.trim())).click()`);await tick();assert.equal(await pager('Order pages'),'1–20 of 26');
   await run(`window.scrollTo(0,0)`);await capture('orders-search');
-  console.log('Pagination desktop passed: flows 10 a page with detected rows on top, Remove clamps, Record goes to page 1, the form wide and narrow; orders 20 a page, the search resets the page.');clearTimeout(timer);app.exit(0);
+  // The Agent desk's armed conditional orders (no count limit; "Only if uncapped", 2026-12-10): 23 armed entries, 20 a page.
+  {const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(path.join(process.env.PORTFOLIO_SMOKE_DATA,'portfolio.sqlite'));
+    const rt=await run('window.portfolio.getRuntime()');const cfg=rt.config?.scope??JSON.parse(db.prepare('SELECT payload FROM automation_settings WHERE id=1').get().payload).scope;const scope=cfg==='paper'?'paper':`${cfg}:${ACCOUNT}`;const t=Date.now();
+    for(let i=0;i<23;i++){const r={id:`C-PAGE-${String(i).padStart(2,'0')}`,scope,status:'armed',symbol:'990101',side:'Buy',quantity:1,limitPrice:900,conditions:[{expr:'price("990101")',op:'<=',value:900-i}],symbols:['990101'],combine:'all',purpose:'entry',createdAt:t-60000+i,expiresAt:t+86400000,priceAtCreation:1000,reviewId:'page-fixture',reason:`Fixture entry ${i+1}`};
+      db.prepare('INSERT INTO conditional_orders VALUES(?,?,?,?)').run(r.id,r.scope,r.status,JSON.stringify(r));}db.close();}
+  await navigate('Journal');const deskTab=`Array.from(document.querySelectorAll('.journal-tabs button')).find(b=>b.textContent.startsWith('Orders and triggers'))`;
+  await until(`Boolean(${deskTab})`,'the Orders and triggers tab');await run(`${deskTab}.click()`);await until(`${deskTab}.getAttribute('aria-pressed')==='true'`,'the desk tab open');
+  await until(`document.querySelectorAll('[aria-label="Armed conditional orders"] > li').length===20`,'20 armed orders on page 1');
+  assert.equal(await pager('Armed conditional order pages'),'1–20 of 23');await press('Armed conditional order pages','Next page');await tick();
+  assert.equal(await pager('Armed conditional order pages'),'21–23 of 23');assert.equal(await run(`document.querySelectorAll('[aria-label="Armed conditional orders"] > li').length`),3);
+  await run(`${q('Armed conditional order pages')}.scrollIntoView({block:'center'})`);await capture('desk-armed-page2');
+  console.log('Pagination desktop passed: armed orders 20 a page; flows 10 a page with detected rows on top, Remove clamps, Record goes to page 1, the form wide and narrow; orders 20 a page, the search resets the page.');clearTimeout(timer);app.exit(0);
 }catch(error){console.error(error);clearTimeout(timer);app.exit(1);}});});
 require('../electron/main.cjs');

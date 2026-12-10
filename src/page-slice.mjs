@@ -4,7 +4,8 @@
 // The page shown: the one asked for, kept inside the pages there are, so a removal on the last page never leaves an
 // empty page. Pages count from 0.
 export function pageOf(total,size,page){
-  const pages=Math.max(1,Math.ceil(Math.max(0,total)/size));const current=Math.min(Math.max(0,Math.floor(page)||0),pages-1);
+  // Infinity asks for the last page (usePage's from 'last').
+  const pages=Math.max(1,Math.ceil(Math.max(0,total)/size));const current=Math.min(Math.max(0,page===Number.POSITIVE_INFINITY?pages-1:Math.floor(page)||0),pages-1);
   const start=current*size;return {page:current,pages,start,end:Math.min(start+size,Math.max(0,total))};
 }
 
