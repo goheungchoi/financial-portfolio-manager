@@ -625,3 +625,20 @@ table.discover-table{table-layout:auto}
 .home-shorts-list .short-line{display:flex;align-items:center;gap:12px;min-width:0}
 .home-shorts-list .short-line .num{white-space:nowrap}
 .home-shorts-list .short-detail{display:block;margin-top:3px;font-size:12px}
+
+/* Discover: Indices (2026-12-12) */
+.index-tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin:4px 0 10px}
+.index-tile{display:flex;flex-direction:column;align-items:stretch;gap:2px;min-width:0;text-align:left;padding:8px 10px;border:1px solid var(--border,rgba(127,127,127,.3));border-radius:10px;background:transparent;color:inherit}
+.index-tile.active{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+.index-tile .index-name{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.index-tile b{font-size:15px;font-variant-numeric:tabular-nums}
+.index-tile>span:not(.index-name){font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.index-spark{display:block;margin-top:4px;fill:none;stroke:var(--muted);stroke-width:1.4}.index-spark.positive{stroke:var(--accent)}.index-spark.negative{stroke:#d96c6c}
+.index-chart-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.index-chart-head h3{margin:0;font-size:14px}
+.index-chart .candle-up line,.index-volume .candle-up{stroke:var(--accent)}.index-chart .candle-up rect,.index-volume rect.candle-up{fill:var(--accent)}
+.index-chart .candle-down line{stroke:#d96c6c}.index-chart .candle-down rect,.index-volume rect.candle-down{fill:#d96c6c}
+.index-volume rect{opacity:.55}.index-volume rect.hovered{opacity:1}.index-volume{display:block;width:100%;height:auto}
+.ma-line{fill:none;stroke-width:1.2}.ma-line.ma-5{stroke:var(--perf-portfolio)}.ma-line.ma-20{stroke:var(--perf-benchmark)}.ma-line.ma-60{stroke:var(--muted)}
+.index-legend{display:flex;gap:14px;flex-wrap:wrap;font-size:11px;color:var(--muted);margin:2px 0 0 68px}.ma-key{display:inline-flex;align-items:center;gap:5px}.ma-key i{display:inline-block;width:14px;height:2px}
+.ma-key.ma-5 i{background:var(--perf-portfolio)}.ma-key.ma-20 i{background:var(--perf-benchmark)}.ma-key.ma-60 i{background:var(--muted)}
+.skeleton-chart{height:300px;border-radius:10px;background:var(--border,rgba(127,127,127,.15));opacity:.35;margin:12px 0}

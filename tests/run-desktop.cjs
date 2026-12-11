@@ -14,6 +14,7 @@ const cases=[
   ['Amounts of money: grouping, read-back, paste and the saved number','money-desktop.cjs',[],data('money')],
   ['A cash change being checked: the Home line and Record it','cash-check-desktop.cjs',[],data('cash-check')],
   ['Pagination: Deposits & withdrawals 10 a page with detected rows on top, Remove and Record, the form wide and narrow; Activity orders 20 a page','pagination-desktop.cjs',[],data('pagination')],
+  ['Discover Indices: not connected, Korean and U.S. tiles, Day/Week/Month candles, the readout, one index unavailable, no U.S. volume, both themes, wide and narrow','index-charts-desktop.cjs',[],data('index-charts')],
   ['A scout run that gave no plan: the card keeps the plan and says so','scout-failed-desktop.cjs',[],data('scout-failed')],
   ["The plan by time: the Scout panel's Plan overview (by time, by stock, how it changed) and Home's line, both themes",'plan-overview-desktop.cjs',[],data('plan-overview')],
   ['Home Holdings card: every holding, 7 rows fit','home-holdings-desktop.cjs',['--count','7'],data('home-holdings-7')],

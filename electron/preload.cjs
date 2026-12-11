@@ -74,6 +74,7 @@ contextBridge.exposeInMainWorld('portfolio', {
   dismissUncovered: symbol => ipcRenderer.invoke('desk:dismiss-uncovered',symbol),
   searchSecurities: (query, market) => ipcRenderer.invoke('discovery:search', query, market),
   screenMarket: query => ipcRenderer.invoke('discovery:screen', query),
+  indexCandles: (index, period, refresh) => ipcRenderer.invoke('discovery:index-candles', index, period, refresh === true),
   updateWatchlist: (action, symbol, value) => ipcRenderer.invoke('discovery:watch', action, symbol, value),
   refreshSecurityMaster: () => ipcRenderer.invoke('discovery:refresh-master'),
   getOutcomeHistory:id=>ipcRenderer.invoke('runtime:outcome-history',id),

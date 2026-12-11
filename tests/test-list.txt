@@ -333,3 +333,5 @@ tests/realized-report.test.mjs
 tests/perf-tile.test.mjs
 tests/page-slice.test.mjs
 tests/paid-before-seen-flow.test.cjs
+tests/index-candles.test.cjs
+tests/index-candles-ui.test.mjs

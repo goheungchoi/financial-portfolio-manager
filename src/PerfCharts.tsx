@@ -2,14 +2,14 @@ import {useEffect,useId,useRef,useState,type ReactNode} from 'react';
 import {bestWorst,cumulativeScale,topSales} from './realized-report.mjs';
 // Account history charts. They draw at the container's real width so text and marks keep their size,
 // share one frame (date ticks, round value ticks, crosshair readout) and label only the points that matter.
-const T=18,B=30,L=68,R=76;
-type Scale={w:number;h:number;x:(i:number)=>number;y:(v:number)=>number;lo:number;hi:number;ticks:number[]};
-function useWidth(){const ref=useRef<HTMLDivElement>(null);const [w,setW]=useState(720);
+export const T=18,B=30,L=68,R=76;
+export type Scale={w:number;h:number;x:(i:number)=>number;y:(v:number)=>number;lo:number;hi:number;ticks:number[]};
+export function useWidth(){const ref=useRef<HTMLDivElement>(null);const [w,setW]=useState(720);
   useEffect(()=>{const el=ref.current;if(!el)return;const update=()=>setW(Math.max(320,Math.round(el.clientWidth)));update();const ro=new ResizeObserver(update);ro.observe(el);return()=>ro.disconnect();},[]);
   return [ref,w] as const;}
 export function niceTicks(lo:number,hi:number,count=5){const span=hi-lo||Math.abs(hi)||1;const raw=span/count;const mag=10**Math.floor(Math.log10(raw));const step=[1,2,2.5,5,10].map(m=>m*mag).find(s=>s>=raw)!;const out:number[]=[];for(let t=Math.ceil(lo/step-1e-9)*step;t<=hi+step*1e-9;t+=step)out.push(Math.round(t/step)*step);return {ticks:out,step};}
 // Pads the data range to whole ticks so lines never touch the frame; a flat series still gets a readable range.
-function scale(w:number,count:number,values:number[],{bars=false,includeZero=false,h:H=260}:{bars?:boolean;includeZero?:boolean;h?:number}={}):Scale{
+export function scale(w:number,count:number,values:number[],{bars=false,includeZero=false,h:H=260}:{bars?:boolean;includeZero?:boolean;h?:number}={}):Scale{
   let lo=Math.min(...values,...(includeZero?[0]:[])),hi=Math.max(...values,...(includeZero?[0]:[]));
   if(hi-lo<Math.abs(hi)*0.002||hi===lo){const pad=Math.max(Math.abs(hi)*0.004,1e-6);lo-=pad;hi+=pad;}
   const {ticks,step}=niceTicks(lo,hi);const tlo=Math.min(ticks[0],lo),thi=Math.max(ticks.at(-1)!,hi);const extra=(thi-tlo)*0.04;
@@ -21,28 +21,28 @@ function scale(w:number,count:number,values:number[],{bars=false,includeZero=fal
 const MONTHS=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 export const shortDay=(day:string,withYear=false)=>`${MONTHS[Number(day.slice(5,7))-1]} ${Number(day.slice(8,10))}${withYear?`, ${day.slice(0,4)}`:''}`;
 // Up to six evenly spaced date labels; the year is shown when the range crosses one.
-function dateTicks(days:string[],w:number){const n=days.length;if(!n)return [];const room=Math.max(2,Math.min(6,Math.floor((w-L-R)/90)));const idx=n<=room?days.map((_,i)=>i):Array.from({length:room},(_,k)=>Math.round(k*(n-1)/(room-1)));const years=days[0].slice(0,4)!==days.at(-1)!.slice(0,4);return [...new Set(idx)].map(i=>({i,label:shortDay(days[i],years&&(i===0||days[i].slice(0,4)!==days[Math.max(0,i-1)].slice(0,4)))}));}
+function dateTicks(days:string[],w:number,tickLabel:(day:string,withYear:boolean)=>string=shortDay){const n=days.length;if(!n)return [];const room=Math.max(2,Math.min(6,Math.floor((w-L-R)/90)));const idx=n<=room?days.map((_,i)=>i):Array.from({length:room},(_,k)=>Math.round(k*(n-1)/(room-1)));const years=days[0].slice(0,4)!==days.at(-1)!.slice(0,4);return [...new Set(idx)].map(i=>({i,label:tickLabel(days[i],years&&(i===0||days[i].slice(0,4)!==days[Math.max(0,i-1)].slice(0,4)))}));}
 // Compact axis money: enough decimals that neighbouring ticks differ.
 export function axisMoney(v:number,step:number,currency:string){const sym=currency==='USD'?'$':'₩';const a=Math.abs(v),sign=v<0?'-':'';
   if(currency!=='USD'&&a>=1e6){const whole=(n:number)=>Math.abs(step/n-Math.round(step/n))<1e-6;const d=step>=1e6&&whole(1e6)?0:whole(1e5)?1:whole(1e4)?2:3;return `${sign}${sym}${(a/1e6).toFixed(d)}M`;}
   if(currency==='USD'&&a>=1e4){const d=step>=1e4?0:1;return `${sign}${sym}${(a/1e3).toFixed(d)}K`;}
   return `${sign}${sym}${a.toLocaleString('en-US',{maximumFractionDigits:currency==='USD'&&step<1?2:0})}`;}
 const pctLabel=(v:number,step:number)=>`${v>0?'+':''}${v.toFixed(step>=1?0:step>=0.1?1:2)}%`;
-function useHover(count:number,s:Scale,bars:boolean){const [hover,setHover]=useState<number|null>(null);
+export function useHover(count:number,s:Scale,bars:boolean){const [hover,setHover]=useState<number|null>(null);
   const move=(e:React.PointerEvent<SVGSVGElement>)=>{const box=e.currentTarget.getBoundingClientRect();const px=(e.clientX-box.left)*s.w/box.width;const span=s.w-L-R;const i=bars?Math.floor((px-L)/(span/Math.max(1,count))):Math.round((px-L)/(span/Math.max(1,count-1)));setHover(Math.max(0,Math.min(count-1,i)));};
   return {hover,move,leave:()=>setHover(null)};}
 // Frame: grid, value ticks, date ticks, crosshair and the readout card next to the hovered point.
-function Frame({label,days,s,fmt,hover,move,leave,tip,children,legend,boxRef}:{label:string;days:string[];s:Scale;fmt:(v:number)=>string;hover:number|null;move:(e:React.PointerEvent<SVGSVGElement>)=>void;leave:()=>void;tip:ReactNode;children:ReactNode;legend?:ReactNode;boxRef:React.RefObject<HTMLDivElement|null>}){
+export function Frame({label,days,s,fmt,hover,move,leave,tip,children,legend,boxRef,tickLabel}:{label:string;days:string[];s:Scale;fmt:(v:number)=>string;hover:number|null;move:(e:React.PointerEvent<SVGSVGElement>)=>void;leave:()=>void;tip:ReactNode;children:ReactNode;legend?:ReactNode;boxRef:React.RefObject<HTMLDivElement|null>;tickLabel?:(day:string,withYear:boolean)=>string}){
   const H=s.h;const hx=hover==null?0:s.x(hover);const flip=hx>s.w*0.62;
   return <div className="perf-chart" ref={boxRef}><svg width={s.w} height={H} viewBox={`0 0 ${s.w} ${H}`} role="img" aria-label={label} onPointerMove={move} onPointerLeave={leave}>
     {s.ticks.map(t=><g key={t}><line className="perf-grid" x1={L} x2={s.w-R} y1={s.y(t)} y2={s.y(t)}/><text className="perf-axis" x={L-10} y={s.y(t)} textAnchor="end" dominantBaseline="middle">{fmt(t)}</text></g>)}
-    {dateTicks(days,s.w).map(({i,label})=><text key={i} className="perf-axis" x={s.x(i)} y={H-8} textAnchor={i===0?'start':i===days.length-1?'end':'middle'}>{label}</text>)}
+    {dateTicks(days,s.w,tickLabel).map(({i,label})=><text key={i} className="perf-axis" x={s.x(i)} y={H-8} textAnchor={i===0?'start':i===days.length-1?'end':'middle'}>{label}</text>)}
     {children}
     {hover!=null&&<line className="perf-cross" x1={hx} x2={hx} y1={T} y2={H-B}/>}
     <rect x={L} y={T} width={Math.max(0,s.w-L-R)} height={H-T-B} fill="transparent"/>
   </svg>{hover!=null&&<div className="perf-tooltip" role="status" style={flip?{right:s.w-hx+12,left:'auto',transform:'none'}:{left:hx+12,transform:'none'}}>{tip}</div>}{legend}</div>;
 }
-const End=({x,y,text,className=''}:{x:number;y:number;text:string;className?:string})=><text className={`perf-label ${className}`} x={x+8} y={y} dominantBaseline="middle">{text}</text>;
+export const End=({x,y,text,className=''}:{x:number;y:number;text:string;className?:string})=><text className={`perf-label ${className}`} x={x+8} y={y} dominantBaseline="middle">{text}</text>;
 // A labelled point (period high or low); the label sits above or below so it stays clear of the line.
 const Mark=({x,y,text,below,w,tone=''}:{x:number;y:number;text:string;below?:boolean;w:number;tone?:string})=><g className={`perf-mark ${tone}`}><circle cx={x} cy={y} r="3.5"/><text x={Math.min(Math.max(x,L+40),w-R-40)} y={below?y+16:y-10} textAnchor="middle">{text}</text></g>;
 // A mark label's baseline y, moved off a line that passes within about 14 px of the label's middle: above the line, or

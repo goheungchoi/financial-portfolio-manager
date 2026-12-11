@@ -5,6 +5,7 @@ import {MarketPulse,USMarketPulse} from './MarketPulse';
 import {QuickLook} from './QuickLook';
 import {Pager,usePage} from './Pager';
 import {MarketNarrative} from './MarketNarrative';
+import {IndexSection} from './IndexCandles';
 export type Security={symbol:string;name:string;englishName:string;market:string;type:string};
 export type WatchEntry={symbol:string;name:string;market:string;type:string;source:'user'|'ai';reason:string;pinned:boolean;addedAt:number};
 export type ScreenRow={symbol:string;name:string;englishName?:string;market:string;type:string;price:number|null;changePct:number|null;volume:number|null;marketCap:number|null;per:number|null;currency:string;orderable?:boolean|null};
@@ -61,6 +62,7 @@ export function Discover({onOpenChart,onNavigate}:{onOpenChart(symbol:string):vo
   return <>
     {peek&&<QuickLook symbol={peek.symbol} name={peek.name} watching={listed.has(peek.symbol)} onClose={()=>setPeek(null)} onOpen={()=>onOpenChart(peek.symbol)} onWatch={()=>void run(()=>window.portfolio!.updateWatchlist('add',peek.symbol,''))}/>}
     <div className="chart-options"><div className="segmented" role="tablist" aria-label="Discover market">{([['KR','Korea'],['US','U.S.']] as const).map(([k,l])=><button key={k} role="tab" aria-pressed={market===k} aria-selected={market===k} onClick={()=>switchMarket(k)}>{l}</button>)}</div></div>
+    <IndexSection market={market} connected={connected}/>
     {market==='US'?<USMarketPulse onOpenChart={onOpenChart}/>:<MarketPulse onOpenChart={onOpenChart}/>}
     <MarketNarrative/>
     <section aria-label="Find a listing"><div className="section-head"><h2>Find a listing</h2></div>
