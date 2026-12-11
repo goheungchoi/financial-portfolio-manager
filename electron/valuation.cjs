@@ -354,7 +354,7 @@ class InFlight {
       const src=e.earlierReading?null:{evidenceId:source(e.channel==='cash',e.side,extra.krw?{krw:extra.krw,rate:extra.rate}:{}),rule:e.kind},t=take(run,run.length?cents(e.amount):0,id,src);
       const v={id,at:now,...e,...(src?{evidenceId:src.evidenceId}:{}),amount:cents(e.amount)/100,open,allocated:t.allocated,...(run.length&&t.left?{unallocated:t.left/100}:{}),...(flagged.length?{flagged:flagged.map(f=>f.id)}:{}),...extra};
       st.evidence.push(v);return v;};
-    const flag=(run,why,extra={})=>{for(const f of run)f.unresolved={why,at:now,...extra};if(run.length)ledger.event(account,'flag',{pieces:run.map(f=>f.pid),why,...extra});};
+    const flag=(run,why,extra={},logged={})=>{for(const f of run)f.unresolved={why,at:now,...extra};if(run.length)ledger.event(account,'flag',{pieces:run.map(f=>f.pid),why,...extra,...logged});};
     // An allocation through one channel (cash, or the reported total) not yet paired with one through the other: the two
     // may be one purchase shown both ways, however far apart they were seen (fix review 2026-11-05, P1), so a later
     // allocation of the other channel for the same amount on the same side is paired with it rather than taken as a
@@ -489,7 +489,7 @@ class InFlight {
       for(const side of ['Buy','Sell']){const mine=fresh.filter(f=>f.side===side);if(!mine.length)continue;
         const e=st.evidence.find(x=>x.channel==='cash'&&x.kind==='unmatched'&&x.side===side&&x.at===st.lastAt&&!x.usedBy);if(!e)continue;const run=InFlight.candidates(mine,e.amount);if(!run.length)continue;
         const p=partner('cash',side,e.amount);
-        flag(run,'paid before seen',{evidence:e.id});record({channel:'cash',side,amount:e.amount,kind:'possibly paid before seen',earlierReading:e.id},[],run);e.usedBy=st.evidence.at(-1).id;
+        flag(run,'paid before seen',{evidence:e.id},{side,movementUSD:e.amount,movementReadAt:st.readAt??null});record({channel:'cash',side,amount:e.amount,kind:'possibly paid before seen',earlierReading:e.id},[],run);e.usedBy=st.evidence.at(-1).id;
         notes.push(`${side} ${run.map(f=>f.id).join(', ')}: U.S. cash moved by this amount a reading before the fill was seen (a payment, or a withdrawal); it stays in flight, unresolved`);}}
     // 3. New fills an earlier unmatched rise could be: KIS may have reported them before the app saw them fill, which
     // nothing here can verify, so they stay in flight, marked unresolved.
@@ -617,9 +617,21 @@ class InFlight {
   // Stage 3 (performance corrections): until bounds the interval's end (events after it are left out); sides keeps only the pieces of those sides (the recorded low series moves with buys).
   // C1a: excludePieces (the pieces an approved valuation correction supersedes, performance only; the flow detector never
   // passes it) leaves every event of those pieces out.
-  explained(account,{afterId=null,since=null,until=null,sides=null,excludePieces=null}={}){const side=new Map(),pre={};let c=0,through=0;
+  // Paid before seen (F1, found in live use): a fill listed a reading after U.S. cash moved by about its amount, that movement
+  // logged then as unmatched cash evidence, is flagged; its piece opens in flight and its later close (age, zero report) is
+  // cash-free. The flag counts once as a cash-free change of that earlier movement's amount (movementUSD, the evidence's),
+  // so over the piece's life the sum is zero whatever amount the piece was opened or corrected at, and two fills flagged by
+  // one movement explain it once. A flag written before movementUSD was kept counts nothing (history reads as before).
+  // separatePaidBeforeSeen returns these changes apart (paidBeforeSeen: [{usd, evidence, readAt}], readAt the U.S. snapshot
+  // the movement was seen in) and leaves them out of usd: the flow detector applies one only to the movement it holds from
+  // that snapshot. The performance corrections count them in usd.
+  explained(account,{afterId=null,since=null,until=null,sides=null,excludePieces=null,separatePaidBeforeSeen=false}={}){const side=new Map(),opening=new Map(),pre={},paid=[];let c=0,through=0;
     const events=this.evidence.events(account).filter(e=>(until==null||e.at<=until)&&!(excludePieces?.has(e.pieceId)));
-    for(const e of events){through=Math.max(through,e.seq);if(e.kind==='piece-opened')side.set(e.pieceId,e.side);if(afterId!=null?!(e.seq>afterId):!(e.at>since))continue;const pieceSide=e.side??side.get(e.pieceId);if(sides&&!sides.includes(pieceSide))continue;const s=pieceSide==='Sell'?1:-1;
+    for(const e of events){through=Math.max(through,e.seq);if(e.kind==='piece-opened'){side.set(e.pieceId,e.side);opening.set(e.pieceId,e.usd);}if(afterId!=null?!(e.seq>afterId):!(e.at>since))continue;
+      if(e.kind==='flag'){if(e.why==='paid before seen'&&Number.isFinite(e.movementUSD)){const pieces=(e.pieces??[]).filter(pid=>!excludePieces?.has(pid)),ps=e.side??side.get(pieces[0]);
+        if(pieces.length&&!(sides&&!sides.includes(ps))){const v=(ps==='Sell'?1:-1)*cents(e.movementUSD);
+          if(separatePaidBeforeSeen)paid.push({usd:v/100,evidence:e.evidence??null,readAt:Number.isFinite(e.movementReadAt)?e.movementReadAt:null});else c+=v;}}continue;}
+      const pieceSide=e.side??side.get(e.pieceId);if(sides&&!sides.includes(pieceSide))continue;const s=pieceSide==='Sell'?1:-1;
       if(e.kind==='piece-opened'&&(e.pretracking||e.why==='conflict')){c+=s*cents(e.usd);if(e.pretracking&&e.why!=='conflict')pre[String(e.orderId)]=(pre[String(e.orderId)]??0)+s*cents(e.usd);}
       else if(e.kind==='conflict-reduced')c-=s*e.cents;
       // S1a: a piece settled by age leaves the obligation with no cash movement: the same sign as a reduced conflict.
@@ -628,7 +640,7 @@ class InFlight {
       else if(e.kind==='piece-closed'&&Number.isFinite(e.feeUSD))c-=s*cents(e.feeUSD);
       // M-1.6c2 (C3): the part of a zero-report close no cash or credit paid in its reading, like an age close.
       else if(e.kind==='piece-closed'&&e.why==='zero-report'&&Number.isFinite(e.freeUSD))c-=s*cents(e.freeUSD);}
-    return {usd:c/100,through,pretracking:Object.fromEntries(Object.entries(pre).map(([k,v])=>[k,v/100]))};}
+    return {usd:c/100,through,pretracking:Object.fromEntries(Object.entries(pre).map(([k,v])=>[k,v/100])),...(separatePaidBeforeSeen?{paidBeforeSeen:paid}:{})};}
   explainedSince(account,since){return this.explained(account,{since}).usd;}
   // S2b: the part of the U.S. low basis that is a correction still open at `until`: buy pieces opened as a correction
   // (a pre-tracking fill or a KIS record above the allocation), less what a reduced conflict took off, until the piece closes (by evidence, by age or otherwise). The recorded value is

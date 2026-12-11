@@ -171,7 +171,7 @@ class FlowDetector {
       orders=[...orders,...outside];}
     // Fills of orders missing from this reading (for example U.S. orders before the U.S. account loads) are kept as last seen.
     // The tracker's explained change since the previous reading; the reading keeps the last ledger event it covers.
-    let usAdjust=0,usPretracking={},usEvent=prev?.usEvent??null;if(usExplained){try{const x=usExplained(prev?{afterId:prev.usEvent??null,since:prev.at,from:prev.at}:{afterId:Number.MAX_SAFE_INTEGER});if(prev){usAdjust=Number(x?.usd)||0;usPretracking=x?.pretracking??{};}if(Number.isFinite(x?.through))usEvent=x.through;}catch{usAdjust=0;}}
+    let usAdjust=0,usPretracking={},usPaid=[],usEvent=prev?.usEvent??null;if(usExplained){try{const x=usExplained(prev?{afterId:prev.usEvent??null,since:prev.at,from:prev.at,separatePaidBeforeSeen:true}:{afterId:Number.MAX_SAFE_INTEGER,separatePaidBeforeSeen:true});if(prev){usAdjust=Number(x?.usd)||0;usPretracking=x?.pretracking??{};usPaid=(Array.isArray(x?.paidBeforeSeen)?x.paidBeforeSeen:[]).filter(p=>Number.isFinite(p?.usd)&&p.usd);}if(Number.isFinite(x?.through))usEvent=x.through;}catch{usAdjust=0;usPaid=[];}}
     const now={at:this.clock(),krCash,usCash:Number.isFinite(usCash)?usCash:null,basis:BASIS,provisionalKRW:Math.round(Number(provisionalKRW)||0),provOut:Math.round(Number.isFinite(provisionalOutsideKRW)?provisionalOutsideKRW:Number(provisionalKRW)||0),unsettledKRW:Math.round(Number(unsettledKRW)||0),fills:{...Object.fromEntries(Object.entries(prev?.fills??{}).filter(([k])=>metaKept(k,this.clock()))),...fillsOf(orders)},usEvent,...(funding?{funding:{KR:Number(funding.KR)||0,US:Number(funding.US)||0}}:{}),
       // Item 9: the snapshots' read times, unpaid KRW of the route, and whether a U.S. balance was ever read for this account.
       ...(readAt&&typeof readAt==='object'?{readAt:{KR:Number.isFinite(readAt.KR)?readAt.KR:null,US:Number.isFinite(readAt.US)?readAt.US:null}}:{}),krwUnpaid:Math.round(Number(krwUnpaid)||0),
@@ -185,7 +185,7 @@ class FlowDetector {
       // A deposit or withdrawal you confirmed that an order made outside the app explains: asked about on Home, never removed.
       ...(prev?.asks?.length?{asks:prev.asks.filter(a=>now.at-a.at<ASK_MS)}:{}),...(prev?.recorded?.length?{recorded:prev.recorded.filter(x=>now.at-x.at<MATCH_DAYS*86400000)}:{}),...(prev?.askDone?.length?{askDone:prev.askDone.slice(-40)}:{}),
       // Item 9: short-hold records that may still be taken back (R1), and your act on one (R2), each for HOLD_MS.
-      ...(prev?.recent?{recent:{...prev.recent}}:{}),...(prev?.acted?{acted:Object.fromEntries(Object.entries(prev.acted).filter(([,a])=>now.at-a.at<HOLD_MS))}:{})};
+      ...(prev?.recent?{recent:{...prev.recent}}:{}),...(prev?.paidCarry?.length?{paidCarry:prev.paidCarry.filter(p=>now.at-p.at<MAX_HOLD_MS)}:{}),...(prev?.acted?{acted:Object.fromEntries(Object.entries(prev.acted).filter(([,a])=>now.at-a.at<HOLD_MS))}:{})};
     // A change held since before parts were kept: when its later additions happened is unknown, so its one part spans
     // from before its first change to the last reading.
     for(const [m,q] of Object.entries(state.pending))if(q&&!Array.isArray(q.parts))state.pending[m]={...q,parts:[{id:randomUUID(),amount:q.amount,after:q.after??null,by:prev?.at??q.since}]};
@@ -195,7 +195,9 @@ class FlowDetector {
     // Item 9: a new part restarts the count of the other market's reads (they must come after the change's last part).
     const add=(held,m,amount)=>{held.amount=round(m,held.amount+amount);held.otherReads=0;const cashMoved=m==='US'?now.usCash!==prev.usCash:now.krCash!==prev.krCash,last=held.parts[held.parts.length-1];
       if(!cashMoved&&last){held.parts=[...held.parts.slice(0,-1),{...last,amount:round(m,last.amount+amount)}];return;}
-      held.parts=[...held.parts,{id:randomUUID(),amount:round(m,amount),after:prev.at??null,by:now.at}];};
+      held.parts=[...held.parts,{id:randomUUID(),amount:round(m,amount),after:prev.at??null,by:now.at,...usRead(m)}];};
+    // A U.S. part keeps the U.S. snapshot it was seen in (a paid-before-seen flag explains only that part, below).
+    function usRead(m){return m==='US'&&Number.isFinite(now.readAt?.US)?{usRead:now.readAt.US}:{};}
     const save=()=>this.db.prepare('INSERT INTO flow_watch VALUES(?,?) ON CONFLICT(account) DO UPDATE SET payload=excluded.payload').run(account,JSON.stringify({...now,...state}));
     // A Korean reading of another basis (for example before KRW committed to unsettled U.S. buys was netted out): start
     // again, dropping changes held on the old basis. A U.S. reading of another basis starts the U.S. comparison here,
@@ -247,7 +249,20 @@ class FlowDetector {
     // investigates it rather than taking it for a withdrawal.
     const usStart=prev.usCash==null&&now.usCash!=null;
     // M-3.2: compared with orders open too; a change a fill not yet counted could explain is held (markFills).
-    const compare=()=>usStart?unexplained(prev,{...now,usCash:null},orders.filter(o=>(o.market??'KR')!=='US')):unexplained(prev,{...now,usAdjust,usPretracking},orders);
+    // Paid before seen (F1): a U.S. fill listed a reading after U.S. cash moved by its amount is flagged by the settlement
+    // tracker, and the flag explains that earlier movement, once, by the movement's amount. It explains only the movement
+    // this detector saw and holds from that U.S. snapshot: the held U.S. part made at the reading that read it (usRead), of
+    // the flag's sign and about its amount, not explained by a flag before. When the reading the movement happened in was not
+    // compared (unknown funding changed, below), no such part is held and the flag explains nothing, as before this fix; a
+    // movement already recorded gets nothing either. When the reading the flag arrives in does not compare U.S. cash, it is
+    // carried to the next reading that does (for MAX_HOLD_MS, as long as a held change lives: it can only explain its own part).
+    let paidAdjust=0;const paid=[...(state.paidCarry??[]),...usPaid.map(p=>({...p,at:now.at}))],paidParts=[];
+    const usCompared=!usStart&&now.usCash!=null&&prev.usCash!=null;
+    const applyPaid=()=>{if(!usCompared)return;const parts=(state.pending.US?.parts??[]).filter(x=>!x.paid&&x.usRead!=null);let a=0;
+      for(const p of paid){const x=parts.find(x=>x.usRead===p.readAt&&Math.sign(x.amount)===Math.sign(p.usd)&&!big('US',x.amount-p.usd,fx));
+        if(x){parts.splice(parts.indexOf(x),1);paidParts.push(x.id);a+=p.usd;}}
+      paidAdjust=round('US',a);};
+    const compare=()=>usStart?unexplained(prev,{...now,usCash:null},orders.filter(o=>(o.market??'KR')!=='US')):unexplained(prev,{...now,usAdjust:usAdjust+paidAdjust,usPretracking},orders);
     // When the amount of unknown funding changes (a U.S. buy or its settlement), either market's cash may move by money
     // whose source is not known: the two readings are not compared, and the next comparison starts here.
     // So does any change in the unsettled total while some funding is unknown: which part settled cannot be told.
@@ -268,9 +283,11 @@ class FlowDetector {
         // At the first U.S. reading the U.S. side of the payment was not seen, so it cannot be measured: no evidence is kept.
         const usFall=usStart?Infinity:seen&&seen.US<0?(fx>0?-seen.US*fx:Infinity):0,outstanding=seen?Math.round(paidOff-Math.max(0,-seen.KR)-usFall):0;
         if(outstanding>=THRESHOLD_KRW)state.settled.push({at:now.at,krw:outstanding});}
-      counted(false);markFills(state,orders,now.at);const found=this.resolve(account,state,now,prev,fx);save();return found;}
+      if(paid.length)state.paidCarry=paid;else delete state.paidCarry;counted(false);markFills(state,orders,now.at);const found=this.resolve(account,state,now,prev,fx);save();return found;}
     // Not judged now: the reading does not advance, but a flow settled or fills seen above are kept.
-    const u=compare();if(!u){if(fresh.some(x=>x.seeded||x.settled))this.db.prepare('INSERT INTO flow_watch VALUES(?,?) ON CONFLICT(account) DO UPDATE SET payload=excluded.payload').run(account,JSON.stringify({...prev,...state,outsideSeen:true}));return [];}this.takeBack(account,state,now,fx,u);
+    applyPaid();const u=compare();
+    if(u){for(const x of state.pending.US?.parts??[])if(paidParts.includes(x.id))x.paid=true;if(usCompared||!paid.length)delete state.paidCarry;else state.paidCarry=paid;}
+    if(!u){if(fresh.some(x=>x.seeded||x.settled))this.db.prepare('INSERT INTO flow_watch VALUES(?,?) ON CONFLICT(account) DO UPDATE SET payload=excluded.payload').run(account,JSON.stringify({...prev,...state,outsideSeen:true}));return [];}this.takeBack(account,state,now,fx,u);
     // P2: the provisional KRW that settled in this reading (p) explains falls up to it, USD first (KIS takes U.S. cash before
     // KRW): those parts leave the comparison, and the rest of p is kept as settlement evidence for a later fall. A rise is
     // never taken out (a deposit always shows), and nothing beyond p is (a larger withdrawal leaves its excess).
@@ -302,7 +319,7 @@ class FlowDetector {
       const mark=usStart&&market==='KR'?{usUnseen:true}:{};
       if(held){Object.assign(held,{funding:held.funding||u.usTraded,...mark});add(held,market,amount);}
       // R2: a change that begins after you confirmed or removed an early record carries it, so its note names that record.
-      else{const acted=Object.entries(state.acted??{})[0];state.pending[market]={amount:round(market,amount),since:now.at,after:prev.at??null,parts:[{id:randomUUID(),amount:round(market,amount),after:prev.at??null,by:now.at}],funding:u.usTraded,...mark,
+      else{const acted=Object.entries(state.acted??{})[0];state.pending[market]={amount:round(market,amount),since:now.at,after:prev.at??null,parts:[{id:randomUUID(),amount:round(market,amount),after:prev.at??null,by:now.at,...usRead(market)}],funding:u.usTraded,...mark,
         ...(acted?{earlier:{market:acted[0],amount:acted[1].amount,act:acted[1].act}}:{})};if(acted)delete state.acted[acted[0]];}}
     counted();markFills(state,orders,now.at);const found=this.resolve(account,state,now,prev,fx);save();return found;
   }
