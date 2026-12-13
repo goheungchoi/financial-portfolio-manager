@@ -255,8 +255,9 @@ const RELEASE_AT_ATTACH=false;
 const cents=v=>Math.round(v*100);
 class InFlight {
   // settleDays: business days after which an open piece is settled by age (S1a; 3). null turns the age rule off: for tests
-  // that need pieces kept open across days (the app never passes it). feeBound:false: see take() below.
-  constructor(db,clock=Date.now,{settleDays=require('./business-days.cjs').SETTLE_DAYS,feeBound=true,releaseAtAttach=RELEASE_AT_ATTACH}={}){this.settleDays=settleDays;this.releaseAtAttach=releaseAtAttach===true;this.feeBoundOn=feeBound!==false;this.db=db;this.clock=clock;db.exec('CREATE TABLE IF NOT EXISTS inflight_settlement(account TEXT PRIMARY KEY,payload TEXT NOT NULL)');this.evidence=new (require('./settlement-evidence.cjs').SettlementEvidence)(db,clock);}
+  // that need pieces kept open across days (the app never passes it). feeBound:false: see take() below. returnDouble:false:
+  // an age close returns nothing (spendDouble), as before V2; for tests.
+  constructor(db,clock=Date.now,{settleDays=require('./business-days.cjs').SETTLE_DAYS,feeBound=true,releaseAtAttach=RELEASE_AT_ATTACH,returnDouble=true}={}){this.returnDouble=returnDouble!==false;this.settleDays=settleDays;this.releaseAtAttach=releaseAtAttach===true;this.feeBoundOn=feeBound!==false;this.db=db;this.clock=clock;db.exec('CREATE TABLE IF NOT EXISTS inflight_settlement(account TEXT PRIMARY KEY,payload TEXT NOT NULL)');this.evidence=new (require('./settlement-evidence.cjs').SettlementEvidence)(db,clock);}
   save(account,st){this.db.prepare('INSERT INTO inflight_settlement VALUES(?,?) ON CONFLICT(account) DO UPDATE SET payload=excluded.payload').run(account,JSON.stringify(st));}
   state(account){const r=this.db.prepare('SELECT payload FROM inflight_settlement WHERE account=?').get(account);return r?JSON.parse(r.payload):{basis:null,seen:{},open:[],evidence:[]};}
   // An order's cumulative execution amount in cents and its basis: KIS net cash when known (fees included), otherwise gross.
@@ -283,7 +284,9 @@ class InFlight {
   // netting (same-reading netting, funding-transfers.cjs peekNet): KIS's reported buys moved by a net amount that is a
   // settlement of settledKRW and a new report of newKRW: the reported fall below reads the settlement, the reported rise
   // the new report (each its own ledger field), not the net.
-  read(account,{us,orders=[],fx=null,krwGroups=null,netting=null,attachable=null}){
+  // funding (V2): the recorder's current() as of its previous reading, for what an age close returns (ageOut); null: it could
+  // not be read. Left out: no recorder.
+  read(account,{us,orders=[],fx=null,krwGroups=null,netting=null,attachable=null,funding=undefined}){
     if(typeof account!=='string'||!account||!us)return {...InFlight.totals({open:[]}),notes:[]};
     const now=this.clock(),st=this.state(account),notes=[];
     // M-1.6c2: unallocated paired credit per side (R4; and C3 for sales), in cents, consumed as flagged pieces close.
@@ -298,7 +301,7 @@ class InFlight {
     const opened=p=>{mint(p);ledger.event(account,'piece-opened',{pieceId:p.pid,orderId:p.id,side:p.side,usd:p.usd,basis:p.basis,why:p.unresolved?.why??null,...(p.pretracking?{pretracking:true}:{})});return p;};
     // The first reading starts tracking. Every fill listed then stays in flight, awaiting verification (bootstrap B1),
     // and those KIS's reported total could cover are marked so; recorded as evidence.
-    if(st.basis==null){Object.assign(st,{basis,observed:reported,readAt,startedAt:now,lastAt:now,evidence:[],seq:0});const early=[];
+    if(st.basis==null){Object.assign(st,{basis,observed:reported,observedKRW:Number(us.unsettled?.buyKRW)||0,readAt,startedAt:now,lastAt:now,evidence:[],seq:0});const early=[];
       for(const o of orders)if(filled(o)){const id=String(o.id),a=InFlight.amountOf(o);st.seen[id]={filled:o.filled,...a};early.push(InFlight.early(o,id,a,now));}
       const log=e=>st.evidence.push({id:`e${st.seq=(st.seq??0)+1}`,at:now,channel:'first reading',open:[],allocated:[],...e});
       for(const [side,key] of [['Buy','buys'],['Sell','sells']]){const mine=early.filter(f=>f.side===side);if(!mine.length)continue;
@@ -375,6 +378,7 @@ class InFlight {
     // M-1.6d (R5 seed 84): what KIS reported before this reading beyond the flagged buys in flight is buys it carries that
     // are not in flight (resolved by its report, A3). A fall within that may be theirs, so it gives no paired credit.
     const otherReported=Math.max(0,(st.observed?.buys??0)-live('Buy').filter(f=>REPORTED.includes(f.unresolved?.why)).reduce((n,f)=>n+(Number(f.usd)||0),0));
+    if(funding!==null)this.noteGroups(st,funding?.reportedGroups,fx);
     phase='fall';for(const side of ['Buy','Sell']){const d=delta(side);if(!(d<-0.005))continue;let paid=0;if(side==='Buy'&&movement<-0.005){paid=Math.max(movement,d);movement-=paid;}
       let covered=InFlight.match(live(side).filter(f=>REPORTED.includes(f.unresolved?.why)),-d);
       // F-d3 (multi-order R5, the narrow rule): with r the reported fall the U.S. cash fall did not pay, a no-cash close
@@ -395,6 +399,7 @@ class InFlight {
       const one=paid?InFlight.match(live(side).filter(f=>f.unresolved?.why==='possibly one purchase'&&!covered.includes(f)),-paid):[];
       let left=-d/TOLERANCE;for(const e of st.evidence)if(e.pairable&&!e.pairedWith&&e.channel==='reported'&&e.side===side&&e.amount<=left){e.pairedWith='settled';left-=e.amount;}
       if(covered.length||one.length||paid){const v=record({channel:paid?'cash and reported':'reported',side,amount:-d,kind:'reported settlement'},covered);let oneLeft=cents(-paid);
+        if(side==='Buy')for(const a of v.allocated)InFlight.settleDouble(st,[a.id],cents(a.usd));
         if(one.length){const t=take(one,cents(-paid),v.id,{evidenceId:source(true,side),rule:'reported settlement: its payment'});v.allocated.push(...t.allocated);oneLeft=t.left;if(t.left)v.unallocatedPaid=t.left/100;}
         if(side==='Buy'){spareCents=covered.length?0:Math.max(0,oneLeft);buyFall=-d;buyMatched=covered.length>0;}}}
     // M-1.6c2 (multi-order design m1-6c-design.md; rulings R3, R4, C1-C3).
@@ -446,7 +451,7 @@ class InFlight {
         if(cash+credit<c){if(cash>0&&!credit)try{ledger.allocate({account,evidenceId:source(true,'Buy'),pieceId:f.pid,orderId:f.id,cents:cash,pieceCents:f.cents0,rule:'zero-report: part'});budget-=cash;f.usd=(c-cash)/100;
           notes.push(`Buy ${f.id}: U.S. cash paid $${(cash/100).toFixed(2)} of it at KIS's zero; $${f.usd.toFixed(2)} stays marked for its payment`);}catch{}continue;}
         if(cash>0)try{ledger.allocate({account,evidenceId:source(true,'Buy'),pieceId:f.pid,orderId:f.id,cents:cash,pieceCents:f.cents0,rule:'zero-report'});}catch{continue;}
-        budget-=cash;useCredit('Buy',credit);f.closeWhy='zero-report';f.zeroClose={cashUSD:cash/100,creditUSD:credit/100};settled.add(f);}
+        budget-=cash;useCredit('Buy',credit);f.closeWhy='zero-report';f.zeroClose={cashUSD:cash/100,creditUSD:credit/100};settled.add(f);InFlight.settleDouble(st,[f.id],cash);}
       // The cash those closes used is not free for step 4.
       {const used=startBudget-budget,fromSpare=Math.min(used,spareCents);spareCents-=fromSpare;if(used-fromSpare>0)movement=Math.min(0,movement+(used-fromSpare)/100);}
       // R4: a reported buy fall with a U.S. cash fall in one reading, outside a zero, with no unique set: a credit only when
@@ -456,7 +461,7 @@ class InFlight {
         const agree=Math.abs(x-buyFall)<=CREDIT_BAND*buyFall,exhausted=x<buyFall&&cashAfter<=0.01;
         const room=Math.max(0,live('Buy').filter(f=>f.unresolved&&!settled.has(f)).reduce((n,f)=>n+cents(f.usd),0)-creditOf('Buy'));
         if(agree||exhausted){const c=Math.min(room,agree?Math.min(spareCents,cents(buyFall)):spareCents);
-          if(c>0){st.credit.Buy.push({cents:c,at:now});ledger.event(account,'credit',{side:'Buy',cents:c,why:agree?'cash and report agree':'U.S. cash exhausted'});spareCents-=c;
+          if(c>0){InFlight.settleDouble(st,live('Buy').filter(f=>f.unresolved).map(f=>f.id),c);st.credit.Buy.push({cents:c,at:now});ledger.event(account,'credit',{side:'Buy',cents:c,why:agree?'cash and report agree':'U.S. cash exhausted'});spareCents-=c;
             notes.push(`Buy: KIS's reported buys fell by $${buyFall.toFixed(2)} and U.S. cash by $${x.toFixed(2)}, matching no single set of fills: $${(c/100).toFixed(2)} is credited against the buys in flight until they close`);}}}
       // C3: KIS shows no sale proceeds pending and no sale reported (both returned, accepted), after either was positive:
       // every flagged sale has settled. Closing a sale only lowers the high bound, so no amount fit is needed.
@@ -505,6 +510,7 @@ class InFlight {
     // twice: as the report no buy explains and as the fill in flight. The report closes the one set of whole orders it fits,
     // as it does when it follows the fill, if the funding recorder can carry that set (attachable: its dry run).
     if(attachable)this.attachEarly(account,st,{now,orders,notes,live,settled,attachable,dropped:Boolean(net)||delta('Buy')<-Math.max(1,0.05*(st.observed?.buys??0))});
+    this.noteDouble(st,live,now);
     // 4. Evidence through one channel: it settles the oldest open fills of its side it matches, unless it pairs with an
     // allocation through the other channel; then the fills it would match stay in flight, marked unresolved.
     const allocate=(channel,side,amount,extra={})=>{const p=partner(channel,side,amount);
@@ -526,7 +532,10 @@ class InFlight {
       if(!run.length&&channel==='reported'){const rest=live(side).filter(f=>!f.unresolved);if(rest.length){flag(rest,'reported total moved by an unmatched amount',{evidence:v.id});v.flagged=rest.map(f=>f.id);}}};
     // What KIS reports awaiting settlement: a rise is evidence for open fills of its side.
     // KRW evidence: converted at this reading's rate; the KRW amount and the rate are recorded with it.
-    phase='rise';for(const side of ['Buy','Sell']){const d=delta(side);if(d>0.005)allocate('reported',side,d,{krw:Math.round(d*fx),rate:fx});}phase=null;
+    // risen (V2): what the report took off the low, from the won KIS's figure rose by. The dollar amount also moves with the
+    // rate alone, which deducts nothing more.
+    const risenKRW=net?Number(netting.newKRW)||0:Number.isFinite(st.observedKRW)?(Number(us.unsettled?.buyKRW)||0)-st.observedKRW:NaN;
+    phase='rise';for(const side of ['Buy','Sell']){const d=delta(side);if(d>0.005)allocate('reported',side,d,{krw:Math.round(d*fx),rate:fx,...(side==='Buy'&&Number.isFinite(risenKRW)?{risen:cents(Math.max(0,risenKRW)/fx)}:{})});}phase=null;
     // The cash movement, while only one side is open (buys and sales together net, so it cannot be divided). Every fill
     // still in flight counts, the new ones too (review of 2d297f9, P1: new buys and sales left out of this check let a
     // movement their net did not match be allocated to one side).
@@ -566,7 +575,7 @@ class InFlight {
         notes.push(`${o.side} ${id}: KIS's settled record says $${(k/100).toFixed(2)} where $${(base/100).toFixed(2)} was allocated; $${((base-k)/100).toFixed(2)} of that evidence is no longer explained by it (reduced coverage)`);}
       if(was.kCents!==k||was.version!==l.version)ledger.event(account,'conflict',{orderId:id,groupId:l.groupId,version:l.version,kCents:k,allocatedCents:ledger.allocatedToOrder(account,id),conflictCents:held(),releasedCents:c.released.reduce((n,r)=>n+r.cents,0)});
       if(!held()&&!c.released.length&&Math.abs(k-ledger.allocatedToOrder(account,id))<=1)c.settled=now;}
-    this.ageOut(account,st,now,notes,closedBy);
+    this.ageOut(account,st,now,notes,closedBy,{funding,fx});
     // A credit never outlives the pieces it can stand for: when the side's open unresolved pieces closed by their own
     // evidence, the credit was their payment (or another's), so it is trimmed to what is still open, newest first.
     // Trimming only raises the deduction; a credit left over would lower a later buy's.
@@ -576,20 +585,26 @@ class InFlight {
     // Orders whose last open piece closed in this reading: their funding commitment may release its filled part.
     for(const [orderId,why] of closedBy)if(!st.open.some(f=>String(f.id)===orderId))this.onSettled?.(account,{orderId,why});
     const newlyOverdue=[];
-    Object.assign(st,{basis,observed:reported,readAt:readAt??st.readAt,lastAt:now,lastPending:Number(us.pendingSaleProceeds)||0,lastKrwFunded:Number(us.unsettled?.krwFundedKRW)||0,evidence:st.evidence.slice(-EVIDENCE_KEPT)});
+    Object.assign(st,{basis,observed:reported,observedKRW:Number(us.unsettled?.buyKRW)||0,readAt:readAt??st.readAt,lastAt:now,lastPending:Number(us.pendingSaleProceeds)||0,lastKrwFunded:Number(us.unsettled?.krwFundedKRW)||0,evidence:st.evidence.slice(-EVIDENCE_KEPT)});
     // Orders no longer listed are forgotten, so the record stays bounded.
     const listed=new Set(orders.map(o=>String(o.id)));for(const id of Object.keys(st.seen))if(!listed.has(id)&&!st.open.some(f=>f.id===id))delete st.seen[id];
     save();return {...InFlight.totals(st),notes,newlyOverdue};
   }
   // Settlement by age (S1a): every piece still open SETTLE_DAYS U.S. business days after its trade date is closed, with
   // its event and note; closedBy collects the orders. C1b: also called at the first reading.
-  ageOut(account,st,now,notes,closedBy){
-    const B=require('./business-days.cjs'),aged=[];
+  // V2: a close returns at most what the value deducts of the piece, which is what the low rises by: a piece, or the part of
+  // it, a recorder group covers (one KIS still reports, or one settled through the won route) is not deducted, so it returns
+  // nothing. Measured with the value's own coverage (coveredInFlight), piece by piece as they leave. Not known (no rate, or
+  // the recorder could not be read): nothing is returned.
+  ageOut(account,st,now,notes,closedBy,{funding=undefined,fx=null}={}){
+    const B=require('./business-days.cjs'),aged=[];let left=st.open;const covered=open=>coveredInFlight({open},funding,fx);
     if(Number.isInteger(this.settleDays)&&this.settleDays>0)for(const f of st.open){const t=Number.isFinite(f.filledAt)?f.filledAt:f.at;const a=B.agedOut('US',{fillAt:t,now,n:this.settleDays});if(!a.aged)continue;aged.push(f);
       // M-1.6c2: a flagged piece closing by age takes back the credit that stood for it (its payment, unnamed). M-1.6d: the
       // credited part already left the basis with the credit, so only the rest is a cash-free change (creditUSD, explained()).
       let credited=0;if(f.unresolved){let left=cents(f.usd);const list=st.credit?.[f.side]??[];while(left>0&&list.length){const x=Math.min(list[0].cents,left);list[0].cents-=x;left-=x;credited+=x;if(!list[0].cents)list.shift();}}
-      this.evidence.event(account,'piece-closed',{pieceId:f.pid,orderId:f.id,side:f.side,why:'age',usd:f.usd,...(credited?{creditUSD:credited/100}:{}),days:this.settleDays,tradeDay:a.tradeDay});
+      const rest=left.filter(x=>x!==f),cover=cents(covered(left)-covered(rest));left=rest;
+      const back=this.returnDouble&&f.side==='Buy'&&funding!==null&&fx>0&&!f.pretracking&&!f.conflict&&(!f.unresolved||REPORTED.includes(f.unresolved.why)||f.unresolved.why==='evidence short')?InFlight.spendDouble(st,[f.id],cents(f.usd)-credited-cover):0;
+      this.evidence.event(account,'piece-closed',{pieceId:f.pid,orderId:f.id,side:f.side,why:'age',usd:f.usd,...(credited?{creditUSD:credited/100}:{}),...(back?{returnedUSD:back/100}:{}),days:this.settleDays,tradeDay:a.tradeDay});
       notes.push(`${f.side} ${f.id} ($${f.usd.toFixed(2)}): settled by age, ${this.settleDays} U.S. business days after its trade date ${a.tradeDay}`);}
     if(aged.length){const gone=new Set(aged);st.open=st.open.filter(f=>!gone.has(f));for(const f of aged)closedBy.set(String(f.id),'age');
 }
@@ -608,9 +623,7 @@ class InFlight {
   attachEarly(account,st,{now,orders,notes,live,settled,attachable,dropped}){
     if(dropped||InFlight.creditCents(st,'Buy')>0)return;
     const reports=st.evidence.filter(e=>e.kind==='unmatched'&&e.channel==='reported'&&e.side==='Buy'&&e.evidenceId&&!e.pairedWith&&Number(e.krw)>0&&now-e.at<=MAX_DAYS*86400000);if(!reports.length)return;
-    const whole=()=>{const by=new Map();for(const f of live('Buy'))by.set(f.id,[...(by.get(f.id)??[]),f]);
-      return [...by].filter(([id,p])=>p.every(f=>!f.pretracking&&!f.conflict&&!f.zeroReported&&Number.isFinite(f.placedAt)&&(!f.unresolved||REPORTED.includes(f.unresolved.why)))&&p.reduce((n,f)=>n+cents(f.usd),0)===st.seen[id]?.cents)
-        .map(([id,pieces])=>({id,pieces,usd:st.seen[id].cents/100,placedAt:Math.max(...pieces.map(f=>f.placedAt))}));};
+    const whole=()=>InFlight.wholeBuys(st,live);
     const fitsOf=(e,list)=>InFlight.sets(list.filter(o=>o.placedAt<=e.at),e.amount);
     for(const e of reports){if(e.kind!=='unmatched')continue;const list=whole(),{sets,over}=fitsOf(e,list);if(over||sets.length!==1)continue;
       const set=sets[0],ids=set.map(o=>o.id),total=set.reduce((n,o)=>n+cents(o.usd),0);if(Math.abs(cents(e.amount)-total)>Math.max(100,Math.round(total*0.005)))continue;
@@ -627,6 +640,35 @@ class InFlight {
       this.evidence.event(account,'attached',{evidence:e.id,evidenceId:e.evidenceId,orders:ids,pieces:pieces.map(f=>f.pid),krw:e.krw,...(short>0?{shortUSD:short/100}:{})});
       if(!this.releaseAtAttach)st.keptReleases=[...(st.keptReleases??[]),...set.map(o=>({orderId:o.id,usd:o.usd,filledAt:Math.max(...o.pieces.map(f=>Number.isFinite(f.filledAt)?f.filledAt:f.at)),report:e.id}))];
       notes.push(`Buy ${ids.join(', ')}: KIS reported $${e.amount.toFixed(2)} awaiting settlement before the app saw this fill, and no other fill or report fits, so the report is this buy's and it is deducted once`);}}
+  // The buys whose every piece is open, unmarked or marked as possibly reported, and which sum to all they have filled.
+  static wholeBuys(st,live){const by=new Map();for(const f of live('Buy'))by.set(f.id,[...(by.get(f.id)??[]),f]);
+    return [...by].filter(([id,p])=>p.every(f=>!f.pretracking&&!f.conflict&&!f.zeroReported&&Number.isFinite(f.placedAt)&&(!f.unresolved||REPORTED.includes(f.unresolved.why)))&&p.reduce((n,f)=>n+cents(f.usd),0)===st.seen[id]?.cents)
+      .map(([id,pieces])=>({id,pieces,usd:st.seen[id].cents/100,placedAt:Math.max(...pieces.map(f=>f.placedAt))}));}
+  // V2: a report no one buy could be told from (unmatched, or fitting several sets) while a buy it may be is in flight: the
+  // low deducts both, a false loss on the day the second came. When KIS's settlement closes the buy, the value gets that back
+  // as a gain; a close by age counts as a cash-free change, which would leave the loss in the returns for good. So the close
+  // says how much of it the report had already deducted (returnedUSD), and the performance series counts that part as the
+  // gain that undoes the loss (explained's lessReturned; the flow detector and the day's baseline never pass it).
+  // Counted by report, since several buys can share one: the buys it may be are those open when it came, those it flagged
+  // later, and those listed in parts that fit it once whole (early, noteDouble). Each report returns its amount at most once
+  // (usedCents), the report that may be the fewest buys first, so one that fits many is left
+  // for the others: what its settlement, KIS's zero or a paired credit already gave back is not returned again by age.
+  static doubleReports(st,ids){const has=new Set(ids.map(String));return (st.evidence??[]).filter(e=>e.channel==='reported'&&e.side==='Buy'&&['unmatched','ambiguous fit'].includes(e.kind)&&InFlight.doubleIds(e).some(id=>has.has(id)));}
+  static doubleIds(e){return [...new Set([...(e.open??[]),...(e.flagged??[]),...(e.early??[])].map(String))];}
+  static spendDouble(st,ids,want,own=false){let left=Math.max(0,want),used=0;const amount=e=>e.risen??cents(e.amount),n=e=>own?Math.abs(amount(e)-want):InFlight.doubleIds(e).length;for(const e of InFlight.doubleReports(st,ids).sort((a,b)=>n(a)-n(b))){if(!left)break;const x=Math.min(left,Math.max(0,amount(e)-(e.usedCents??0)));if(!x)continue;e.usedCents=(e.usedCents??0)+x;left-=x;used+=x;}return used;}
+  // A settlement KIS showed gave the value its amount back: the group's it belongs to, used up already, then another report's.
+  static settleDouble(st,ids,want){let left=want;const has=new Set(ids.map(String));for(const [key,g] of Object.entries(st.groupedCents??{})){if(!key.split(',').some(id=>has.has(id)))continue;const x=Math.min(left,g.left);g.left-=x;left-=x;}
+    return InFlight.spendDouble(st,ids,left);}
+  // A report the funding recorder tied to its buys (a group) is the group's: nothing is deducted twice, so it returns nothing,
+  // also after the group is gone. Once per group, when first seen, from the report nearest its amount, at that report's own
+  // rate, and only for its buys still in flight: one settled by its own report has used that. groupedCents keeps, by group,
+  // how much of it no settlement has shown yet (settleDouble).
+  noteGroups(st,groups,fx){const was=st.groupedCents??{},now={};for(const g of groups??[]){const ids=(g.orders??[]).map(String).sort(),key=ids.join(',');if(!key)continue;if(was[key]){now[key]=was[key];continue;}
+      const e=InFlight.doubleReports(st,ids)[0],rate=e?.rate>0?e.rate:fx,open=st.open.filter(f=>f.side==='Buy'&&ids.includes(String(f.id))).reduce((n,f)=>n+cents(f.usd),0);
+      now[key]={left:rate>0?InFlight.spendDouble(st,ids,Math.min(open,cents((Number(g.reportedKRW)||0)/rate)),true):0};}
+    if(Object.keys(now).length)st.groupedCents=now;else delete st.groupedCents;}
+  noteDouble(st,live,now){const reports=st.evidence.filter(e=>e.kind==='unmatched'&&e.channel==='reported'&&e.side==='Buy'&&now-e.at<=MAX_DAYS*86400000);if(!reports.length)return;const list=InFlight.wholeBuys(st,live);
+    for(const e of reports){const known=new Set([...(e.open??[]),...(e.flagged??[]),...(e.early??[])]),more=InFlight.candidates(list.filter(o=>o.placedAt<=e.at),e.amount).map(o=>o.id).filter(id=>!known.has(id));if(more.length)e.early=[...(e.early??[]),...more];}}
   // The matched early reports the funding recorder may still have to take up (it skips the ones it has).
   static attachedOf(st,now){return (st.evidence??[]).filter(e=>e.attached&&now-e.attached.at<=MAX_DAYS*86400000).map(e=>e.attached);}
   attached(account){return InFlight.attachedOf(this.state(account),this.clock());}
@@ -679,7 +721,7 @@ class InFlight {
   // separatePaidBeforeSeen returns these changes apart (paidBeforeSeen: [{usd, evidence, readAt}], readAt the U.S. snapshot
   // the movement was seen in) and leaves them out of usd: the flow detector applies one only to the movement it holds from
   // that snapshot. The performance corrections count them in usd.
-  explained(account,{afterId=null,since=null,until=null,sides=null,excludePieces=null,separatePaidBeforeSeen=false}={}){const side=new Map(),opening=new Map(),pre={},paid=[];let c=0,through=0;
+  explained(account,{afterId=null,since=null,until=null,sides=null,excludePieces=null,separatePaidBeforeSeen=false,lessReturned=false}={}){const side=new Map(),opening=new Map(),pre={},paid=[];let c=0,through=0;
     const events=this.evidence.events(account).filter(e=>(until==null||e.at<=until)&&!(excludePieces?.has(e.pieceId)));
     for(const e of events){through=Math.max(through,e.seq);if(e.kind==='piece-opened'){side.set(e.pieceId,e.side);opening.set(e.pieceId,e.usd);}if(afterId!=null?!(e.seq>afterId):!(e.at>since))continue;
       if(e.kind==='flag'){if(e.why==='paid before seen'&&Number.isFinite(e.movementUSD)){const pieces=(e.pieces??[]).filter(pid=>!excludePieces?.has(pid)),ps=e.side??side.get(pieces[0]);
@@ -688,8 +730,9 @@ class InFlight {
       const pieceSide=e.side??side.get(e.pieceId);if(sides&&!sides.includes(pieceSide))continue;const s=pieceSide==='Sell'?1:-1;
       if(e.kind==='piece-opened'&&(e.pretracking||e.why==='conflict')){c+=s*cents(e.usd);if(e.pretracking&&e.why!=='conflict')pre[String(e.orderId)]=(pre[String(e.orderId)]??0)+s*cents(e.usd);}
       else if(e.kind==='conflict-reduced')c-=s*e.cents;
+      // V2 (lessReturned, the performance series only): less what an unmatched report had already deducted of it.
       // S1a: a piece settled by age leaves the obligation with no cash movement: the same sign as a reduced conflict.
-      else if(e.kind==='piece-closed'&&e.why==='age'&&Number.isFinite(e.usd))c-=s*(cents(e.usd)-cents(Number(e.creditUSD)||0));
+      else if(e.kind==='piece-closed'&&e.why==='age'&&Number.isFinite(e.usd))c-=s*(cents(e.usd)-cents(Number(e.creditUSD)||0)-(lessReturned?cents(Number(e.returnedUSD)||0):0));
       // H1: a fee difference closed with its evidence leaves the obligation with no cash movement, like an age close.
       else if(e.kind==='piece-closed'&&Number.isFinite(e.feeUSD))c-=s*cents(e.feeUSD);
       // M-1.6c2 (C3): the part of a zero-report close no cash or credit paid in its reading, like an age close.

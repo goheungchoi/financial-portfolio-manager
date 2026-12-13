@@ -8,7 +8,7 @@
 // - C1 A day's interval is (the previous recorded day's last reading, this day's last reading]; an event belongs to the
 //   first recorded day whose last reading is at or after it.
 // - C2 Cash-free changes of the buy-side basis in the interval: InFlight.explained bounded to the interval and to buys
-//   (the same classification the flow detector uses). Sales move only the high bound: no correction in the low series.
+//   (the same classification the flow detector uses, less what an age close gives back: returnedUSD, valuation.cjs). Sales move only the high bound: no correction in the low series.
 // (S4b-1: C3, reconciliations by their payment's timing, and C4, flows reclassified as a reconciliation's payment, are gone
 // with the timing entries; S4b-2 removes the reconciliations.)
 const round=v=>Math.round(v*100)/100;
@@ -22,7 +22,7 @@ class SettlementCorrections{
   byDay(account,rows){const out=new Map(),days=rows.filter(r=>Number.isFinite(r.at));const excludePieces=this.supersededOf(account);
     const add=(day,usd,item)=>{const d=out.get(day)??{usd:0,items:[]};d.usd=round(d.usd+usd);d.items.push({...item,usd:round(usd)});out.set(day,d);};
     for(let i=1;i<days.length;i++){const prev=days[i-1].at,at=days[i].at,day=days[i].day;
-      const x=this.inFlight.explained(account,{since:prev,from:prev,until:at,sides:['Buy'],excludePieces});
+      const x=this.inFlight.explained(account,{since:prev,from:prev,until:at,sides:['Buy'],excludePieces,lessReturned:true});
       if(Math.abs(x.usd)>=0.005)add(day,x.usd,{kind:'basis change',note:'settlement ledger change with no cash in the day: pre-tracking fill, conflict or a close by age'});}
     // S2b: what of the corrections is still open at each day's last reading (InFlight.openCorrections), on every day.
     if(typeof this.inFlight.openCorrections==='function')for(const r of days){const v=this.inFlight.openCorrections(account,{until:r.at,excludePieces});if(Math.abs(v)>=0.005){const d=out.get(r.day)??{usd:0,items:[]};d.openUSD=v;out.set(r.day,d);}}

@@ -46,7 +46,7 @@ function appHarness({mock,severalOpen=true,db=new DatabaseSync(':memory:'),clock
   // One reading through main.cjs's path, in READING_ORDER; detected flows are collected.
   const steps={
     'inFlight.observe':s=>{const t=h.inFlight.current('acct');const netting=s.us.settlementProvisional?null:h.rec.peekNet('acct',{attached:h.inFlight.attached('acct'),us:s.us,orders:h.us.orders(),fx:h.rate(),openOrderIds:new Set(t.open.filter(p=>p.side==='Buy').map(p=>String(p.id))),openBuysUSD:t.buysUSD,reportedOpenIds:reportedOpenIds(t)});
-      h.inFlight.observe('acct',{us:s.us,orders:h.us.orders(),fx:h.rate(),netting,krwGroups:h.rec.current('acct').krwRouteGroups,attachable:s.us.settlementProvisional?null:x=>h.rec.peekAttach('acct',{us:s.us,orders:h.us.orders(),fx:h.rate(),...x})});},
+      h.inFlight.observe('acct',{us:s.us,orders:h.us.orders(),fx:h.rate(),netting,krwGroups:h.rec.current('acct').krwRouteGroups,funding:h.rec.current('acct'),attachable:s.us.settlementProvisional?null:x=>h.rec.peekAttach('acct',{us:s.us,orders:h.us.orders(),fx:h.rate(),...x})});},
     'fundingTransfers.observeUS':s=>{if(s.us.settlementProvisional)return;const t=h.inFlight.current('acct');h.rec.observeUS('acct',{attached:h.inFlight.attached('acct'),us:s.us,orders:h.us.orders(),fx:h.rate(),openOrderIds:new Set(t.open.filter(p=>p.side==='Buy').map(p=>String(p.id))),openBuysUSD:t.buysUSD,reportedOpenIds:reportedOpenIds(t)});},
     'fundingTransfers.observeKR':s=>{h.rec.observeKR('acct',{korea:s.kr,orders:h.kr.orders()});},
     'fundingLedger.releaseAgedKR':()=>{h.ledger.releaseAgedKR('acct');},
