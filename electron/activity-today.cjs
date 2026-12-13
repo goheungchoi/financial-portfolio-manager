@@ -46,7 +46,9 @@ const NOT_SENT={'ticket-expired':'the check with KIS expired before it was sent'
 // Items A and A2: FUNDING_BALANCE_STALE has three causes; with the refusal's own detail (funding-ledger.cjs fail) the
 // words name the one that applied, else the plain line above, true for all three.
 const FUNDING_WORDS=[[/missing a figure/,'KIS\'s balance was missing a figure the cash check needs'],[/overnight balance/,'KIS was netting last night\'s settlement and its balance could not be checked'],[/within two minutes|cash is unknown/,'the cash reading was too old to check its funding']];
+const {LIMIT_BASE_REASON}=require('./settlement-check.cjs');
 function reasonText(code,detail=null){if(code==='FUNDING_BALANCE_STALE'&&typeof detail==='string'){const hit=FUNDING_WORDS.find(([re])=>re.test(detail));if(hit)return hit[1];}
+  if(code==='RISK_DATA_UNAVAILABLE'&&detail===LIMIT_BASE_REASON)return detail;
   return NOT_SENT[code]??String(code??'not sent').toLowerCase().replace(/_/g,' ');}
 const seoulDay=t=>Number.isFinite(t)?new Date(t+9*3600000).toISOString().slice(0,10):null;
 // What happened to one order: {kind, label, reason?}. kind: filled | partly | open | notSent | rejected | waiting | canceled.

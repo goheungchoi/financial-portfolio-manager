@@ -59,7 +59,8 @@ function openOutsideOrders(source,today){const {appOrderIds,keyOf}=require('./ou
   return (source.rows??[]).filter(r=>r.day===today&&Number(r.remaining)>0&&!/cancel|reject/i.test(r.status??'')&&!mine.has(keyOf(r.day,r.orderId)))
     .map(r=>({market:source.market,symbol:r.symbol,side:r.side,quantity:r.quantity,remaining:r.remaining,price:r.orderPrice??null,at:r.timestamp,orderId:norm(r.orderId),...(r.creditName?{creditName:r.creditName}:{})}));}
 // What an order handler returns for a refused order: the code, and the dated words of the block's refusals.
-const refusalReply=(error,allowed)=>({error:allowed(error?.message)||['BUYBACK_BLOCKED','BUYBACK_UNKNOWN'].includes(error?.message)?error.message:null,...(['BUYBACK_BLOCKED','BUYBACK_UNKNOWN'].includes(error?.message)&&typeof error.detail==='string'?{detail:error.detail}:{})});
+// So is the one refusal of a buy while KIS settles whose code alone would say something else (LIMIT_BASE_REASON).
+const refusalReply=(error,allowed)=>error?.message==='RISK_DATA_UNAVAILABLE'&&error.detail===require('./settlement-check.cjs').LIMIT_BASE_REASON?{error:error.message,detail:`Not sent: ${error.detail}.`}:({error:allowed(error?.message)||['BUYBACK_BLOCKED','BUYBACK_UNKNOWN'].includes(error?.message)?error.message:null,...(['BUYBACK_BLOCKED','BUYBACK_UNKNOWN'].includes(error?.message)&&typeof error.detail==='string'?{detail:error.detail}:{})});
 // Which orders the block applies to: an app buy, a margin buy included; never a sale, a cover or your own ticket.
 const appliesTo=({side,credit=null,ticket=false})=>side==='Buy'&&credit!=='cover'&&!ticket;
 // A block check that throws counts as unknown (fail closed).

@@ -1010,7 +1010,7 @@ Order: Home, Holdings, Charts, pop-out chart window, Performance, Activity, Kore
 | `KIS_NOT_CONNECTED` | "KIS is not connected" |
 | `KIS_TRADING_DISABLED` | "trading for this market is switched off" |
 | `NO_FUNDED_BALANCE` | "the account has no cash or holdings" |
-| `RISK_DATA_UNAVAILABLE` | "the risk data could not be read" |
+| `RISK_DATA_UNAVAILABLE` | "the risk data could not be read"; for a limits figure of 0 or less while KIS settles: "KIS is still updating last night's trades, and the account value the limits use is zero or less for now, so a buy cannot be checked against them" |
 | `INCOMPLETE_HISTORY` | "KIS returned an incomplete order history" |
 | `INVALID_DATE_RANGE` | "the date range is not valid" |
 | `INVALID_RELEASE` | "a funding release was not valid" |

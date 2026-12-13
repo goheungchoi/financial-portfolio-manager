@@ -15,7 +15,7 @@
 // it. A reading with a trade today ends the hold at once. With no earlier reading, or after 3 hours, the reading is
 // used, marked provisional and valued from KIS's own parts where they give a figure (B1, estimateKr), but still never for
 // the baseline, peak, high, low or graph. An order is prepared from a fresh
-// balance and KIS's orderable quantity (kis-client.cjs prepareOrder); the funding check read the held value until item A
+// balance and KIS's orderable quantity (kis-client.cjs prepareOrder), its limits measured on limitReading (below); the funding check read the held value until item A
 // (it refused every buy as stale) and now reads the fresh reading with the smallest cash figure (holdCash, below).
 
 const FIELDS=['dnca_tot_amt','nxdy_excc_amt','prvs_rcdl_excc_amt','bfdy_buy_amt','thdt_buy_amt','bfdy_sll_amt','thdt_sll_amt','bfdy_tlex_amt','thdt_tlex_amt','scts_evlu_amt','tot_evlu_amt'];
@@ -89,6 +89,28 @@ function estimateKr(s){
   const high=s.raw.bfdy_buy_amt>0?s.raw.dnca_tot_amt+s.raw.bfdy_sll_amt:low;
   return {settledCash:low,reportedTotal:low+stocks,settlementEstimated:{low,high,reported:{settledCash:s.settledCash??null,reportedTotal:s.reportedTotal}}};
 }
+// B3: the reading an order's limits are measured on (exposure base, short cap, company, product, extended-session and armed
+// buy limits), for a Korean reading KIS is still settling; any other reading is returned as it is. Only its money figures
+// differ: the raw fields, the deposit and the holdings stay.
+// - An order that opens or adds exposure: the smaller of estimateKr's low end and KIS's own figures (the estimate rests on the
+//   deposit holding every earlier settlement, not proven, so it may lower a limit and never raise one); without an estimate, KIS's own figures less what its
+//   projected cash holds above its own parts, so an un-netted purchase never raises a limit.
+// - An order that closes exposure: the high end, never below KIS's own total, so this never refuses a sale or a stop that
+//   the reading as read would have let through. A total that is not a number (KIS's client refuses such a reading) stays as
+//   this reading has it, so the limit applies or not exactly as it did.
+function limitReading(s,{closing=false}={}){
+  if(!settling(s))return s;
+  const own=s.settlementEstimated?s:(e=>e?{...s,...e}:null)(estimateKr(s));
+  if(own){const est=own.settlementEstimated,kis=est.reported,stocks=own.reportedTotal-own.settledCash,pick=closing?Math.max:Math.min;
+    const cash=pick(closing?est.high:est.low,num(kis.settledCash)?kis.settledCash:s.raw.prvs_rcdl_excc_amt);
+    return {...s,settledCash:cash,reportedTotal:closing&&!num(kis.reportedTotal)?s.reportedTotal:pick(cash+stocks,kis.reportedTotal),settlementEstimated:{...est,low:cash,high:cash}};}
+  const over=closing?0:unnettedExcess(s);if(!over)return s;const less=v=>num(v)?v-over:v;
+  return {...s,settledCash:less(s.settledCash),reportedTotal:less(s.reportedTotal),...(num(s.netAssets)?{netAssets:less(s.netAssets)}:{}),...(num(s.grossTotal)?{grossTotal:less(s.grossTotal)}:{})};
+}
+// Why a buy is refused as RISK_DATA_UNAVAILABLE when that figure is 0 or less (the code's other use: the valuation unreadable).
+const LIMIT_BASE_REASON='KIS is still updating last night\'s trades, and the account value the limits use is zero or less for now, so a buy cannot be checked against them';
+// How far a settling reading's projected cash is above what its own parts give (an un-netted purchase), never below 0.
+function unnettedExcess(s){if(!settling(s))return 0;const expected=expectedCash(s.raw),shown=num(s.settledCash)?s.settledCash:s.raw?.prvs_rcdl_excc_amt;return num(expected)&&num(shown)?Math.max(0,shown-expected):0;}
 // Whether KIS is still settling a Korean reading (held, provisional or as read): B2, no baseline and no loss check on it.
 const settling=s=>Boolean(s?.settlementProvisional||s?.settlementCheck?.overnight);
 // Item A (the user, 2026-12-01: "Allow on the smallest figure." and "Buys are held to the smallest cash figure.";
@@ -160,4 +182,4 @@ class UsBalanceHold {
     return {balance:snapshot,held:false,provisional:true,reason};
   }
 }
-module.exports={estimateKr,settling,ESTIMATE_REASON,UNESTIMATED_REASON,krCheck,BalanceHold,BOUND_MS,CORE,FIELDS,HOLD_BASIS,LOWER_BASIS,MOCK_BASIS,MISSING_BASIS,expectedCash,holdCash,fundingReading,usDebit,UsBalanceHold};
+module.exports={estimateKr,settling,limitReading,unnettedExcess,LIMIT_BASE_REASON,ESTIMATE_REASON,UNESTIMATED_REASON,krCheck,BalanceHold,BOUND_MS,CORE,FIELDS,HOLD_BASIS,LOWER_BASIS,MOCK_BASIS,MISSING_BASIS,expectedCash,holdCash,fundingReading,usDebit,UsBalanceHold};

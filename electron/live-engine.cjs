@@ -152,8 +152,9 @@ class LiveEngine {
     const notional=command.quantity*command.limitPrice;if(!Number.isFinite(notional)||policy.maxOrderKRW!=null&&notional>policy.maxOrderKRW)throw new Error('ORDER_SIZE_LIMIT');
     const current=this.getConnection().snapshot;const balance=this.riskBalance?.accountKey===current.accountKey?this.riskBalance:current;const costPerShare=credit?.kind==='short'?null:balance.holdings.find(row=>row.symbol===command.symbol)?.cost??null;const costSettings=this.costs?.get();const costEstimate=this.costs?require('./trading-costs.cjs').estimateCosts({market:this.market,side:command.side,quantity:command.quantity,price:command.limitPrice,symbol:command.symbol,costPerShare,settings:costSettings,classification:this.costs.classify?.(command.symbol)??null}):null;
     // Leveraged and inverse products need their own opt-in and cap; without automatic mode they wait for manual approval.
+    const limits=this.limitReading(balance,{side:command.side,credit});// B3
     const pending=this.pendingOrders(null,null);// M-1.4: the app's open orders (none with the switch off)
-    const gate=this.exposure?this.exposure.check({account:this.identity(),symbol:command.symbol,side:command.side,notional,equity:this.exposureBase(balance,{buy:command.side==='Buy'&&credit?.kind!=='cover'})+this.integratedFunding(balance),holdings:balance.holdings,pending}):null;
+    const gate=this.exposure?this.exposure.check({account:this.identity(),symbol:command.symbol,side:command.side,notional,equity:this.exposureBase(limits,{buy:command.side==='Buy'&&credit?.kind!=='cover'})+this.integratedFunding(balance),holdings:balance.holdings,pending}):null;
     // Stage 3 (audit 2026-11-04): a credit path whose broker fields are not confirmed cannot be proposed at all (the app
     // records the idea as a draft instead), and a closing order is limited to what remains in its own lot after closing
     // orders already waiting on it, so it can never flip the position (electron/credit-paths.cjs).
@@ -167,7 +168,7 @@ class LiveEngine {
       const allowed=R.instrumentAllowed({market:inst?.market,type:inst?.type});if(!allowed.ok)throw Object.assign(new Error(allowed.code),{detail:allowed.words});
       if(credit.market!=null&&credit.market!==inst.market)throw new Error('INVALID_ORDER');shortMarket=inst.market;
       let session='other';try{session=this.shortSession?.()??'other';}catch{session='other';}if(!R.sessionAllowed(session))throw Object.assign(new Error('SHORT_SESSION_CLOSED'),{detail:'Short sales are sent in the regular session or the opening auction only.'});}
-    let creditGate=null;if(credit){if(!this.exposure)throw new Error('FEATURE_UNAVAILABLE');creditGate=this.exposure.checkCredit({account:this.identity(),kind:credit.kind,symbol:command.symbol,notional,equity:credit.kind==='short'?this.shortCapBase(balance):this.exposureBase(balance),balance,loanDate:credit.loanDate??null,...(credit.kind==='short'?{lagging:require('./short-rules.cjs').laggingShorts(this.orders(),balance),openShorts:this.openShortOrders()}:{}),pending:credit.kind==='short'?[...pending.filter(o=>!o.yours),...this.outsideOpenShorts()]:pending});}
+    let creditGate=null;if(credit){if(!this.exposure)throw new Error('FEATURE_UNAVAILABLE');creditGate=this.exposure.checkCredit({account:this.identity(),kind:credit.kind,symbol:command.symbol,notional,equity:credit.kind==='short'?this.shortCapBase(limits):this.exposureBase(limits),balance,loanDate:credit.loanDate??null,...(credit.kind==='short'?{lagging:require('./short-rules.cjs').laggingShorts(this.orders(),balance),openShorts:this.openShortOrders()}:{}),pending:credit.kind==='short'?[...pending.filter(o=>!o.yours),...this.outsideOpenShorts()]:pending});}
     // A short cover reduces exposure: the product approval of a buy does not apply to it (1.5.48 review, R2).
     const productApproval=credit?.kind!=='cover'&&Boolean(gate?.requiresApproval);
     const intent={...(gate&&gate.product.kind!=='standard'?{product:gate.product,requiresApproval:productApproval}:{}),...(creditGate&&credit.kind==='short'?{borrowFeePct:this.exposure.policy(this.identity())?.short?.feePct??null}:{}),...(creditGate?{credit:{kind:credit.kind,type:creditGate.type,loanDate:credit.loanDate??null,...(shortMarket?{market:shortMarket}:{})},requiresApproval:creditGate.requiresApproval||productApproval||!path.automatic,...(path.label?{restriction:path.label}:{})}:{}),market:this.market,currency:this.market==='US'?'USD':'KRW',costPerShare,costSettings,costEstimate,id:randomUUID(),accountKey:this.identity(),source:'kis',environment:this.getConnection().snapshot.environment,...command,status:'Ready',createdAt:Date.now(),expiresAt:Date.now()+120000,day:this.day(),notional,brokerOrderId:null,filled:0,reason:null,...(conditional===true?{madeBy:'conditional'}:{})};this.save(intent);return intent;
@@ -239,7 +240,10 @@ class LiveEngine {
         open:{app:this.orders().filter(o=>o.id!==order.id&&['Submitting','Uncertain','Accepted','Partially filled','Cancellation uncertain'].includes(o.status)).map(o=>({id:o.id,symbol:o.symbol,side:o.side,quantity:o.quantity,filled:o.filled,status:o.status,price:o.currentPrice??o.limitPrice,brokerOrderId:o.currentBrokerOrderId??o.brokerOrderId})),kis:prepared.openOrders??[]}});}catch{}
       // Percentage limits use one base: the account value plus the KRW that funds U.S. buys through integrated margin (the
       // U.S. account alone may hold nothing, which would otherwise block every buy or skip the leveraged-product check).
-      const accountBase=this.exposureBase(prepared.balance,{buy:order.side==='Buy'&&order.credit?.kind!=='cover'})+this.integratedFunding(prepared.balance);
+      // B3: while KIS settles last night's Korean trades the limits read its worked-out figure (limitReading), not the total as
+      // read, which an un-netted purchase leaves too high.
+      const limits=this.limitReading(prepared.balance,order);
+      const accountBase=this.exposureBase(limits,{buy:order.side==='Buy'&&order.credit?.kind!=='cover'})+this.integratedFunding(prepared.balance);
       // Extended sessions: U.S. pre- and after-market orders always wait for your approval, and every extended-session order is
       // capped at a smaller share of equity. Nothing has been sent to KIS yet, so the order simply stays Ready.
       if(prepared.session&&!prepared.session.regular){
@@ -253,10 +257,10 @@ class LiveEngine {
       this.observeBalance(this.acceptReading?this.acceptReading(prepared.balance):prepared.balance);
       policy=this.policy();
       if(policy.day!==this.day())throw new Error('DAILY_SESSION_SETUP_REQUIRED');
-      if(order.credit){if(prepared.balance.environment!=='live')throw new Error('FEATURE_UNAVAILABLE');const again=this.exposure.checkCredit({account:order.accountKey,kind:order.credit.kind,symbol:order.symbol,notional:order.notional,equity:prepared.balance.reportedTotal,balance:prepared.balance,loanDate:order.credit.loanDate,pending,...(order.credit.kind==='short'?this.shortCapInputs(prepared.balance,{exclude:order.id,prepared,pending}):{})});if(again.type!==order.credit.type)throw new Error('LIMIT_CHANGED');}
+      if(order.credit){if(prepared.balance.environment!=='live')throw new Error('FEATURE_UNAVAILABLE');const again=this.exposure.checkCredit({account:order.accountKey,kind:order.credit.kind,symbol:order.symbol,notional:order.notional,equity:limits.reportedTotal,balance:prepared.balance,loanDate:order.credit.loanDate,pending,...(order.credit.kind==='short'?this.shortCapInputs(limits,{exclude:order.id,prepared,pending}):{})});if(again.type!==order.credit.type)throw new Error('LIMIT_CHANGED');}
       // The product and credit rules as they are now (1.5.48 review, R2): an approval they require now holds an automatic
       // submission, whatever the proposal recorded. Checked here and again after the funds are admitted.
-      const approvalNow=()=>this.approvalNow(order,prepared.balance,accountBase,pending,prepared);
+      const approvalNow=()=>this.approvalNow(order,limits,accountBase,pending,prepared);
       if(automatic){const why=approvalNow();if(why)this.holdForApproval(order,why);}else approvalNow();
       // Company share: held, plus the unfilled shares of the stock's other open buys (the balance was read after the app's
       // last fill count, so a fill not yet counted is in both: over, never under), plus this order.
@@ -565,7 +569,7 @@ class LiveEngine {
     // is automatic (credit-paths: an opening is proposed for approval until then).
     s.automatic=s.automatic===true&&credit.effective?.short?.automatic===true;
     const f=R.shortfall(bal);s.shortfall={amountKRW:f.amount,known:f.known,rows:f.rows.map(r=>({symbol:r.symbol,loanDate:r.loanDate,amountKRW:r.amount})),...(f.missing.length?{missing:f.missing}:{})};
-    let use=null;try{use=R.capUse({value:{low:this.shortCapBase(bal)},shorts:bal.shorts??[],waiting:require('./exposure.cjs').shortWaiting({openShorts:this.openShortOrders(),pending:[...this.pendingOrders(null,null).filter(o=>!o.yours),...this.outsideOpenShorts()],lagging:R.laggingShorts(this.orders(),bal)}),maxPct:policy.short.maxGrossPctOfEquity});}catch{use=null;}
+    let use=null;try{use=R.capUse({value:{low:this.shortCapBase(this.limitReading(bal,{side:'Sell',credit:{kind:'short'}}))},shorts:bal.shorts??[],waiting:require('./exposure.cjs').shortWaiting({openShorts:this.openShortOrders(),pending:[...this.pendingOrders(null,null).filter(o=>!o.yours),...this.outsideOpenShorts()],lagging:R.laggingShorts(this.orders(),bal)}),maxPct:policy.short.maxGrossPctOfEquity});}catch{use=null;}
     s.capUsedPct=use?.capUsedPct??null;s.capLeftPct=use?.capLeftPct??null;
     if(Array.isArray(credit.shorts))credit.shorts=credit.shorts.map(p=>{const lot=(bal.shorts??[]).find(x=>x.symbol===p.symbol&&x.loanDate===p.loanDate);return {...p,feePerDay:Number.isFinite(lot?.proceeds)?Math.round(lot.proceeds*policy.short.feePct/100/365):null};});
     const reads=this.lendReads??new Map();s.candidates=(value.quotes??[]).map(q=>q.symbol).filter(sym=>/^[0-9A-Z]{6}$/.test(String(sym))).map(sym=>{const r=reads.get(sym);return {symbol:sym,borrowable:r?r.borrowable:null,readAt:r?new Date(r.at).toISOString():null};});}
@@ -584,8 +588,16 @@ class LiveEngine {
     for(const o of tries)this.save({...o,status:'Uncertain',reason:'ORDER_UNCERTAIN',uncertainCause:'token-expired',kisCandidates:stray.slice(0,5).map(r=>({orderId:r.orderId,symbol:r.symbol,side:r.side,quantity:r.quantity??null,status:r.status??null,timestamp:r.timestamp??null}))});// fifth review: the rows themselves, shown when you decide
     throw Object.assign(new Error('RECONCILIATION_REQUIRED'),{detail:`KIS lists ${stray.length===1?'an order':'orders'} for ${order.symbol} the app did not send knowingly, placed after an order refused for an ended sign-in: that order is marked uncertain for you to link`});}
   openShortOrders(){const OPEN=['Ready','Submitting','Uncertain','Accepted','Partially filled','Cancellation uncertain'];return this.orders().filter(o=>o.side==='Sell'&&o.credit?.kind==='short'&&OPEN.includes(o.status)&&!(o.status==='Ready'&&o.expiresAt<Date.now())).map(o=>({id:o.id,credit:'short',notional:Math.max(0,(o.quantity??0)-(o.filled??0))*(Number(o.currentPrice??o.limitPrice)||0)}));}
-  exposureBase(balance,{buy=false}={}){if(!this.netEquityOf)return balance.reportedTotal;let v=null;try{v=this.netEquityOf(balance)??null;}catch{}
-    if(Number.isFinite(v?.low))return Math.min(balance.reportedTotal,v.low);if(buy)throw new Error('RISK_DATA_UNAVAILABLE');return balance.reportedTotal;}
+  // B3: the reading an order's limits are measured on while KIS settles a Korean reading (settlement-check.cjs limitReading);
+  // an order whose effect cannot be read counts as opening.
+  limitReading(balance,order){if(this.market!=='KR')return balance;let closing=false;try{closing=!require('./credit-paths.cjs').effectOf({side:order.side,credit:order.credit??null}).opening;}catch{}return SC.limitReading(balance,{closing});}
+  // The equity an armed buy's cap is a share of: the review's equity (context()), held to the same figure as every
+  // other opening limit while that equity is an estimate or could not be worked out.
+  capEquity(ctx){if(this.market!=='KR'||!ctx.equityUncertainty)return ctx.equity;const c=this.getConnection(),r=c.heldReading??c.snapshot;return SC.settling(r)?Math.min(ctx.equity,SC.limitReading(r).reportedTotal):ctx.equity;}
+  // While KIS settles a Korean reading a buy's base of 0 or less is unavailable too: a share of it would pass any order.
+  exposureBase(balance,{buy=false}={}){let v=null;if(this.netEquityOf){try{v=this.netEquityOf(balance)??null;}catch{}if(!Number.isFinite(v?.low)&&buy)throw new Error('RISK_DATA_UNAVAILABLE');}
+    const base=Number.isFinite(v?.low)?Math.min(balance.reportedTotal,v.low):balance.reportedTotal;
+    if(buy&&this.market==='KR'&&SC.settling(balance)&&!(base>0))throw Object.assign(new Error('RISK_DATA_UNAVAILABLE'),{detail:SC.LIMIT_BASE_REASON});return base;}
   // An app order brought up to date from KIS history, following revisions and cancellations (electron/order-chain.cjs).
   // A revision or cancellation the app did not make means you took the order over: tracking stops (handsOff).
   // keepClosed: an order the app already closed (expired at a session's end) takes a late fill but stays closed.
@@ -864,7 +876,7 @@ class LiveEngine {
     const turnover=this.orders().filter(row=>row.id!==order.id&&row.day===this.day()&&['Submitting','Uncertain','Accepted','Partially filled','Filled','Canceled',...(this.severalOpen?['Cancellation uncertain']:[])].includes(row.status)).reduce((sum,row)=>sum+row.notional,0);
     if(policy.maxDailyTurnoverKRW!=null&&turnover+notional>policy.maxDailyTurnoverKRW)return 'DAILY_TURNOVER_LIMIT';
     const current=this.getConnection().snapshot,balance=this.riskBalance?.accountKey===current?.accountKey?this.riskBalance:current;if(!balance)return 'KIS_NOT_CONNECTED';
-    let base;try{base=this.exposureBase(balance,{buy:true})+this.integratedFunding(balance);}catch(error){return error.message;}
+    let base;try{base=this.exposureBase(this.limitReading(balance,{side:'Buy',credit:order.credit}),{buy:true})+this.integratedFunding(balance);}catch(error){return error.message;}
     const held=balance.holdings?.find(row=>row.symbol===order.symbol)?.quantity??0;
     // D5 (several orders open): the held balance may be older than the app's fill counts, so the stock's other open buys
     // count at their full quantity, never their remainder: a fill newer than the balance can only overstate.

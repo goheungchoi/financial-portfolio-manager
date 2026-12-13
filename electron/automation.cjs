@@ -1510,7 +1510,7 @@ class Automation {
       // B(2), 2026-11-19: a failure from a KIS request names its code, KIS's own code and the request, whatever the review's
       // code shows (01:22 read only "REVIEW_FAILED · Stage: Account data"). App codes only; no reply text.
       // Order-rule audit item 13: a STOP code from the order path says why, in words (activity-today.cjs).
-      if(typeof error?.kisOperation!=='string'&&require('./order-outcomes.cjs').classOf(error?.message)==='stop')this.lastErrorDetail=`${error.message}: ${require('./activity-today.cjs').reasonText(error.message)}. `+(this.lastErrorDetail??'');
+      if(typeof error?.kisOperation!=='string'&&require('./order-outcomes.cjs').classOf(error?.message)==='stop')this.lastErrorDetail=`${error.message}: ${require('./activity-today.cjs').reasonText(error.message,error.message==='RISK_DATA_UNAVAILABLE'?error.detail:null)}. `+(this.lastErrorDetail??'');
       if(typeof error?.kisOperation==='string'&&/^[A-Z][A-Z0-9_]{2,63}$/.test(error.message??''))this.lastErrorDetail=`KIS ${error.message}${/^[A-Z0-9_-]{1,24}$/.test(error.brokerCode??'')?` (KIS ${error.brokerCode})`:''} on ${error.kisOperation}. `+this.lastErrorDetail;
       // M-5 (e): a batch that failed on an error the app does not know: its record keeps what became of each order (the
       // first order's proposal id was written when it was made; the further orders here).
@@ -2456,7 +2456,7 @@ class Automation {
         if(isStop&&quantity<wanted)restQuantity=Math.max(0,Math.min(wanted-quantity,cashHeld-quantity));}
       const notional=quantity*limit;
       if(order.side==='Buy'){
-        const cap=ctx.equity*this.config.conditionalMaxOrderPct/100;if(!(notional<=cap))return note('rejected',`Order value ${Math.round(notional)} is above ${this.config.conditionalMaxOrderPct}% of equity (${Math.round(cap)}).`,{results:check.results});
+        const capBase=engine.capEquity?.(ctx)??ctx.equity,cap=capBase*this.config.conditionalMaxOrderPct/100;if(!(notional<=cap))return note('rejected',`Order value ${Math.round(notional)} is above ${this.config.conditionalMaxOrderPct}% of ${capBase<ctx.equity?'the account value the limits use while KIS is updating last night\'s trades':'equity'} (${Math.round(cap)}).`,{results:check.results});
         if(!(ctx.cash>=notional*1.005))return note('rejected','Not enough cash for the order and fees.',{results:check.results});
         // The same rule as a review's Buy: blocked only in the market whose daily loss limit is reached.
         const emergency=order.credit?{}:this.emergencyState();if((emergency.activeMarkets??(emergency.active?[market]:[])).includes(market)&&this.config.lossAction!=='review')return note('rejected','New buys are blocked after the daily loss limit.',{results:check.results});
@@ -2543,6 +2543,7 @@ class Automation {
       if(f.kind==='uncertain'||!unsent)return note('submitted',`The broker's reply was unclear (${f.code}): not confirmed as accepted or filled. New orders on this account wait until KIS order history confirms it; it is not retried.`,{proposalId:proposal?.id??null,brokerStatus:at,unconfirmed:true,failure:f});
       if(f.kind==='broker')return note('rejected',`The broker rejected it (${f.code}${f.brokerCode?`, KIS ${f.brokerCode}${f.brokerMessage?`: ${f.brokerMessage}`:''}`:''}).${left}`,{failure:f});
       if(['BUYBACK_BLOCKED','BUYBACK_UNKNOWN'].includes(error?.message)&&typeof error.detail==='string')return note('rejected',`${error.detail}${left}`,{failure:f});
+      if(error?.message==='RISK_DATA_UNAVAILABLE'&&error.detail===require('./settlement-check.cjs').LIMIT_BASE_REASON)return note('rejected',`Not sent: ${error.detail}.${left}`,{failure:f});
       return note('rejected',`An app order check refused it (${f.code}).${left}`,{failure:f});}
   }
   // Settles an automatic-order slot from the engine's record of the order (1.5.48 audit, A6): released only when it shows
