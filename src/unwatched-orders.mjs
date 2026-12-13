@@ -41,6 +41,12 @@ export function signInStopsLine(state){const s=(state?.desk?.signInStops??[]).fi
 // Review of item 9 (N3): hit stops that have been waiting 5 minutes on end, with the reason of that moment. Red status line.
 export function hitWaitsLine(state){const s=(state?.desk?.hitWaits??[]).filter(x=>typeof x?.symbol==='string');if(!s.length)return null;
   const one=x=>`The stop for ${x.symbol} was hit and is waiting: ${String(x.why??'').slice(0,160)}.`;return s.length===1?one(s[0]):`${one(s[0])} (+${s.length-1} more)`;}
+// S1: a market whose trading day is not opened because KIS is still settling: the app can send no order there, whatever the
+// loss limit. The market's own panel always says it; Home says it in red while the market is open or an armed order there
+// waits (unopenedNow). Only stops and sales are promised to wait: a Korean buy with a loss limit set is rejected.
+export const dayUnopenedText=market=>`The app can't send ${market==='US'?'U.S.':'Korean'} orders yet, stops included: KIS ${market==='US'?'is still settling a U.S. trade':'has not finished updating last night\'s trades'}. Stops and sales that are hit stay armed and wait. Stopping and starting auto trading opens the day now; armed orders may not be watched while it is stopped.`;
+export function dayUnopenedLine(state){const m=(state?.unopenedNow??[]).filter(x=>x==='KR'||x==='US');return m.length?m.map(dayUnopenedText).join(' '):null;}
+export const buysWaitForKis=state=>(state?.emergency?.waitingMarkets??[]).some(m=>!(state?.unopenedMarkets??[]).includes(m));
 // Item 8 stage (c): Home's one line, the scout's groups held of planned, then cash, in the scout's order ("Plan by time: Core
 // 35% of 40% · Swing 6% of 20% · Cash 41% of 30%."). Absent when the plan states no groups.
 export function planByTimeLine(state){const b=state?.scout?.planOverview?.block;if(!b||!Array.isArray(b.groups)||!b.groups.length)return null;

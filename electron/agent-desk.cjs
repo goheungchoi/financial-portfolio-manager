@@ -44,7 +44,7 @@ class AgentDesk {
   // Expired triggers and orders are closed before anything reads them.
   expire(scope){const now=this.clock();
     // An order interrupted while firing (app closed, auto trading switched off) goes back to armed after two minutes.
-    for(const item of this.rows('conditional_orders',scope,'firing'))if(now-(item.firingAt??0)>120000)this.write('conditional_orders',{...item,status:'armed',waiting:'interrupted; checking again'});for(const [table,live] of [['agent_triggers','active'],['conditional_orders','armed']])for(const item of this.rows(table,scope,live))if(item.expiresAt<=now)this.write(table,{...item,status:'expired',closedAt:now});
+    for(const item of this.rows('conditional_orders',scope,'firing'))if(now-(item.firingAt??0)>120000)this.write('conditional_orders',{...item,status:'armed',waiting:'interrupted; checking again'});for(const [table,live] of [['agent_triggers','active'],['conditional_orders','armed']])for(const item of this.rows(table,scope,live))if(item.expiresAt<=now){this.write(table,{...item,status:'expired',closedAt:now});if(item.dayWait&&!item.dayWait.unmet)try{this.onDayWaitExpired?.(item);}catch{}}
     this.db.prepare('DELETE FROM agent_notes WHERE scope=? AND json_extract(payload,\'$.expiresAt\')<=?').run(scope,now);}
   // Triggers
   triggers(scope){this.expire(scope);return this.rows('agent_triggers',scope,'active');}
@@ -250,7 +250,7 @@ class AgentDesk {
     const {outcome:_o,closedAt:_c,proposalId:_p,orderId:_i,brokerStatus:_b,results:_r,unconfirmed:_u,failure:_f,waiting:_w,firingAt:_fa,retries:_re,lastCheck:_l,stopRetries:_s,stopRetrySince:_ss,stopRetryLastAt:_sl,freeCap:_fc,signInSince:_si,signInNoticeAt:_sn,heldSince:_h,lastHoldWhy:_lh,acknowledgedAt:_a,...keep}=order;
     // Not checked at once: the first part's sale is still open then (it waits behind it, automation; second rerun, A).
     // A rest starts clean (review of item 9, F3): no episode, no take-back of its parent.
-    const {stopEpisodeSince:_es,stopEpisodeTries:_et,stopUnmetSince:_us,takeBack:_tb,hitWaitSince:_hw,hitWaitNoticeAt:_hn,...fresh}=keep;
+    const {stopEpisodeSince:_es,stopEpisodeTries:_et,stopUnmetSince:_us,takeBack:_tb,hitWaitSince:_hw,hitWaitNoticeAt:_hn,dayWait:_dw,...fresh}=keep;
     return this.write('conditional_orders',{...fresh,id:'C-'+randomUUID().slice(0,6),status:'armed',quantity,restOf:order.id,createdAt:now,nextCheckAt:now+30000});}
   // Item 3c: a holding whose stops cover fewer shares than are held, dismissed by the user at the counts seen ("held|covered");
   // listed again once either count changes.

@@ -1210,8 +1210,21 @@ determined here.
 - **What is sent while waiting.** With the day opened: sales, stops and covers as usual; automatic openings wait. With the
   day not opened (`unopened`: the app has run past midnight and KIS has not finished), every Korean order is refused at the
   send, yours and stops included (`DAILY_SESSION_SETUP_REQUIRED`, as before this rule), until a consistent reading or a
-  Start opens the day; this holds with the limit `off` too. An armed order that fires then, a stop included, is closed as
-  rejected, not tried again (known behaviour).
+  Start opens the day; this holds with the limit `off` too. With the limit `off`, a
+  Start in this state leaves the review's risk baseline empty until KIS has finished. The three hours before Home names a
+  long wait count again after an app restart, unless a Start recorded the wait.
+- **An armed order that is hit while the day is not opened** (both markets, whatever the limit; `dayWait`,
+  `dayWaitOrders`, `syncDayWaits`, automation.cjs; `dayNotSet`, `dayUnopened`, live-engine.cjs). The send is refused before
+  anything reaches KIS, and the order, of any kind (stop, trailing or linked stop, take-profit, exit, cover, entry buy),
+  stays armed: "the trading day is not opened yet". It was closed as rejected before. It is checked again in full every 30
+  seconds (a fresh read, its condition, the shares held), with no new proposal while the day stays unopened, and at once
+  (within 5 seconds) when the day opens; a condition no longer met leaves it armed and unsent, as at any check. Expiry and
+  cancel apply as usual. While it waits a stop takes back none of the app's own sales. One Activity line per order and day,
+  one when it expires waiting; one notice (desktop and phone) per market and day, however many orders wait, also across a
+  restart; the five-minute "hit and waiting" notice is not said on top. An entry buy the loss check refuses first
+  (`waiting`, a limit set, Korea) is still rejected. A stop that expires while waiting also gets a notice. A cancel already
+  sent to KIS for a stop is still followed: once confirmed, the shares are covered by neither order at KIS until the day
+  opens. The AI's review context does not say that an order is waiting.
 - With the limit `off`, none of the restrictions below applies, waiting included (`:369`, `:379`, `:404`).
 
 **Responses** — setting `lossAction` (Engine settings → Guardrails; `guardrails.cjs:3`; default `review`;
