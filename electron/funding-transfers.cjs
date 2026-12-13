@@ -106,7 +106,7 @@ class FundingTransfers {
     // K1 step: a split group still reported carries its U.S. part with the 'us' groups and its KRW part in Korea.
     const split=rows.filter(r=>Number.isFinite(r.usShare)&&REPORTED.has(r.state));
     return {krwKRW:won(rows.filter(r=>r.state==='krw'||r.state==='kr-paid').reduce((n,r)=>n+krPartKRW(r),0)),krwUnpaidKRW:won(rows.filter(r=>UNPAID.has(r.state)).reduce((n,r)=>n+krPartKRW(r),0)),usReportedKRW:won(us.reduce((n,r)=>n+r.reportedKRW,0)+split.reduce((n,r)=>n+usPartKRW(r),0)),usUSD:usd(us.reduce((n,r)=>n+r.usd,0)+split.reduce((n,r)=>n+usPart(r),0)),usOrders:us.length+split.length,
-      provisionalKRW:won(Math.max(0,m?.provisionalKRW??0)),reportedKRW:won(m?.reportedKRW??0),explained:{KR:won(m?.explainedKR??0),US:usd(m?.explainedUS??0)},
+      provisionalKRW:won(Math.max(0,m?.provisionalKRW??0)),attributedKRW:won(m?.attributedKRW??0),reportedKRW:won(m?.reportedKRW??0),explained:{KR:won(m?.explainedKR??0),US:usd(m?.explainedUS??0)},
       // F-d1: the KRW of K1 groups KIS has settled from Korea (its report no longer carries them) not yet seen leaving
       // Korean cash: the Korean value deducts it, as the loss value does through krwUnpaidKRW. A partial reversal leaves
       // only the reported KRW less the USD KIS took (at the rate of its settlement).
@@ -151,9 +151,22 @@ class FundingTransfers {
     try{this.readUS(account,input);const m=this.meta(account),n=m?.lastNet;if(n&&n.at===this.clock())out={settledKRW:n.settledKRW,newKRW:n.newKRW};}
     finally{this.db.exec('ROLLBACK TO funding_peek');this.db.exec('RELEASE funding_peek');this.log=log;this.peeking=false;}
     return out;}
+  // Early reports (V1): whether a group would carry the last of input.attached (the tracker asks before it closes a buy
+  // against an earlier report). The reading is run and rolled back, as in peekNet.
+  peekAttach(account,input){if(typeof account!=='string'||!account||!this.meta(account))return false;const log=this.log,ids=(input.attached?.at(-1)?.orders??[]).map(String);if(!ids.length)return false;this.log=null;this.peeking=true;
+    this.db.exec('SAVEPOINT funding_peek');
+    try{this.readUS(account,input);return this.rows(account).some(r=>r.early&&ids.every(id=>r.orders?.includes(id)));}
+    finally{this.db.exec('ROLLBACK TO funding_peek');this.db.exec('RELEASE funding_peek');this.log=log;this.peeking=false;}}
+  // The U.S. amount of the matched reports (attached) no group here carries yet: this recorder's reading was lost, for example
+  // at a restart between the tracker's record and this one. The buy is then in neither figure the flow detector takes off U.S.
+  // cash, so its caller takes this off until a group carries it, and no rise is ever seen.
+  unfinishedUSD(account,attached=[]){if(!attached?.length)return 0;const state=new Map(this.rows(account).flatMap(r=>(r.orders??[]).map(id=>[String(id),r.state])));
+    return usd(attached.filter(a=>(a.orders??[]).some(id=>(state.get(String(id))??'filled')==='filled')).reduce((n,a)=>n+(Number(a.usd)||0),0));}
+  // attached (V1): [{orders, krw, usd}], the earlier reports the tracker matched to buys (InFlight.attached). Each not yet in a
+  // group takes its KRW out of the provisional amount as a group, before this reading's own change is read.
   // reportedOpenIds (M-1.6c1): of openOrderIds, the buys the settlement tracker flags as possibly in KIS's report; only the
   // batch path may take them (a unique set never does, as before).
-  readUS(account,{us,orders=[],fx=null,openOrderIds=new Set(),openBuysUSD=0,reportedOpenIds=new Set()}){
+  readUS(account,{us,orders=[],fx=null,openOrderIds=new Set(),openBuysUSD=0,reportedOpenIds=new Set(),attached=[]}){
     if(typeof account!=='string'||!account||!us)return this.current(account);
     const now=this.clock(),day=seoulDate(now),R=won(Math.max(0,Number(us.unsettled?.buyKRW)||0)),cash=Number(us.cash)||0,pending=Number(us.pendingSaleProceeds)||0;
     // F3: only sales move U.S. cash plus pending at their fill (the proceeds); KIS takes a buy's cash at settlement, so a
@@ -192,6 +205,43 @@ class FundingTransfers {
     const prevFx=m?.effects??{},fillMove=Object.entries(effects).reduce((n,[id,e])=>n+e-(prevFx[id]??0),0);
     const cashMove=m?cash+pending-(m.cash??0)-(m.pending??0)-fillMove:0;
     let live=[...rows.values()];let event=false;
+    // A set of filled buys KIS reports at KRW becomes a group (a report in this reading, or an earlier one matched now).
+    // usMoney: the U.S. cash and pending proceeds to pay it from.
+    const report=(set,KRW,usMoney,extra={})=>{const key=keyOf(set.flatMap(r=>r.orders)),total=usd(set.reduce((n,r)=>n+r.usd,0));for(const r of set)this.db.prepare('DELETE FROM funding_transfers WHERE account=? AND key=?').run(account,r.key);
+        // K1 step: the U.S. money this set can use, USD first (KIS settles by trade date and takes U.S. cash first): cash and
+        // pending proceeds less what settles before or with it: the U.S. parts of the groups reported earlier, the awaiting
+        // shortfalls, the U.S.-owed provisional parts, and the buys in flight no group holds filled no later than the set's
+        // latest fill. Not its own pieces, and not buys filled after it. u of it is owed in the U.S.; the rest s is KRW.
+        const fills=set.map(r=>r.filledAt).filter(Number.isFinite),latest=fills.length?Math.max(...fills):Infinity;
+        const inflight=live.filter(r=>r.state==='filled'&&!set.includes(r)&&r.orders.some(id=>openOrderIds.has(id))&&!(Number.isFinite(r.filledAt)&&r.filledAt>latest)).reduce((n,r)=>n+r.usd,0);
+        const claims=inflight+live.filter(r=>!set.includes(r)).reduce((n,r)=>n+(r.state==='us'?r.usd:REPORTED.has(r.state)?usPart(r):r.state==='awaiting-krw'&&!r.deferred?(r.shortfallUSD??0):0),0)+(meta.provOwedUS??[]).reduce((n,e)=>n+(e.usd??0),0);
+        // The KRW part is what is left of KIS's KRW after the U.S. part at this reading's rate; within the band of KIS's
+        // amount it is all U.S. (as before: a batch's own band is not a KRW part).
+        const money=usMoney-claims,u=usd(Math.min(total,Math.max(0,money))),kr=won(KRW-u*fx),s=usd(kr/fx);
+        if(u>0.005&&kr>BAND*KRW){// K1 step: part U.S., part KRW. The pair is for the KRW part only, at KIS's KRW.
+          const filled=set.map(r=>r.filledAt).filter(Number.isFinite),usShare=(KRW-kr)/KRW;
+          this.put(account,key,{state:'krw',orders:set.flatMap(r=>r.orders).sort(),usd:total,usShare,usOwedUSD:u,krUSD:s,krBookedKRW:kr,reportedKRW:KRW,reportedAt:now,via:'report',...extra,...(filled.length?{filledAt:Math.min(...filled)}:{})});
+          this.book(account,key,'out',{market:'KR',amount:-kr,day,at:now,after:window.KR,note:'Transfer between markets: KRW paying the part of a U.S. buy U.S. money cannot pay (KIS reported it awaiting settlement).'});
+          this.book(account,key,'in',{market:'US',amount:s,day,at:now,after:window.US,note:'Transfer between markets: into the U.S. account, paying part of a U.S. buy with KRW.'});
+          meta.explainedKR-=kr;meta.explainedUS+=s;}
+        else if(money<=0.005){// K1: nothing in U.S. money could pay it: all of it is KRW.
+          // S3a-2: the group keeps its earliest fill time, for the guard on its Korean payment (readKR).
+          const filled=set.map(r=>r.filledAt).filter(Number.isFinite);
+          this.put(account,key,{state:'krw',orders:set.flatMap(r=>r.orders).sort(),usd:total,reportedKRW:KRW,reportedAt:now,via:'report',...extra,...(filled.length?{filledAt:Math.min(...filled)}:{})});
+          this.book(account,key,'out',{market:'KR',amount:-KRW,day,at:now,after:window.KR,note:'Transfer between markets: KRW paying a U.S. buy (KIS reported it awaiting settlement; no U.S. cash could pay it).'});
+          this.book(account,key,'in',{market:'US',amount:total,day,at:now,after:window.US,note:'Transfer between markets: into the U.S. account, paying a U.S. buy with KRW.'});
+          meta.explainedKR-=KRW;meta.explainedUS+=total;}
+        else this.put(account,key,{state:'us',orders:set.flatMap(r=>r.orders).sort(),usd:total,reportedKRW:KRW,reportedAt:now,...extra});};
+    // V1: an earlier report the tracker matched to its buys. Its KRW is taken from the provisional amount: all of that when
+    // the two agree within the band (KIS revalues it daily), else the report's own. What cannot be taken stays provisional.
+    // Each order at all it has filled (its row keeps the part first listed). At a fall (the matched report's reading was
+    // missed, say after a restart) the money is the last reading's, before KIS took its payment.
+    let provisional0=Math.max(0,m?.provisionalKRW??0);
+    if(m&&fx>0)for(const a of attached){const ids=[...new Set((a.orders??[]).map(String))],set=live.filter(r=>r.state==='filled'&&r.orders.every(id=>ids.includes(id)));
+      if(!ids.length||set.flatMap(r=>r.orders).length!==ids.length)continue;
+      const krw=Math.abs(provisional0-a.krw)<=BAND*a.krw?provisional0:provisional0>a.krw?won(a.krw):0;for(const r of set){const o=buys.find(o=>String(o.id)===r.orders[0]);if(o)r.usd=usd(netUSD(o));}
+      if(!(krw>0)||Math.abs(set.reduce((n,r)=>n+r.usd,0)*fx-krw)>BAND*krw)continue;
+      report(set,krw,dR<0?(m.cash??0)+(m.pending??0):cash+pending,{early:true});provisional0-=krw;meta.attributedKRW=(meta.attributedKRW??0)+krw;live=this.rows(account);rows.clear();for(const r of live)rows.set(r.key,r);}
     // M-1.6c2: KIS's late debit of a deferred group (its report gone, U.S. cash still holding it): a U.S. cash fall
     // within the band of its shortfall, oldest first. Booked by usd; what it took is not a settlement payment again below.
     let lateDebit=0,groupsCash=0;
@@ -289,31 +339,7 @@ class FundingTransfers {
       const unique=fx>0?uniqueSet(cands,dR,r=>r.usd*fx):null,batch=!unique&&fx>0?batchSet(batchCands,dR,r=>r.usd*fx):null,set=unique??batch;
       // A batch keeps each order's USD and fill time (parts), so a settlement in parts can be split from it (M-1.6b).
       const extra=batch?{via:'batch',parts:batch.flatMap(r=>r.orders.map(id=>({id,usd:r.usd/r.orders.length,filledAt:r.filledAt??null})))}:{};
-      if(set){event=true;const key=keyOf(set.flatMap(r=>r.orders)),total=usd(set.reduce((n,r)=>n+r.usd,0));for(const r of set)this.db.prepare('DELETE FROM funding_transfers WHERE account=? AND key=?').run(account,r.key);
-        // K1 step: the U.S. money this set can use, USD first (KIS settles by trade date and takes U.S. cash first): cash and
-        // pending proceeds less what settles before or with it: the U.S. parts of the groups reported earlier, the awaiting
-        // shortfalls, the U.S.-owed provisional parts, and the buys in flight no group holds filled no later than the set's
-        // latest fill. Not its own pieces, and not buys filled after it. u of it is owed in the U.S.; the rest s is KRW.
-        const fills=set.map(r=>r.filledAt).filter(Number.isFinite),latest=fills.length?Math.max(...fills):Infinity;
-        const inflight=live.filter(r=>r.state==='filled'&&!set.includes(r)&&r.orders.some(id=>openOrderIds.has(id))&&!(Number.isFinite(r.filledAt)&&r.filledAt>latest)).reduce((n,r)=>n+r.usd,0);
-        const claims=inflight+live.filter(r=>!set.includes(r)).reduce((n,r)=>n+(r.state==='us'?r.usd:REPORTED.has(r.state)?usPart(r):r.state==='awaiting-krw'&&!r.deferred?(r.shortfallUSD??0):0),0)+(meta.provOwedUS??[]).reduce((n,e)=>n+(e.usd??0),0);
-        // The KRW part is what is left of KIS's KRW after the U.S. part at this reading's rate; within the band of KIS's
-        // amount it is all U.S. (as before: a batch's own band is not a KRW part).
-        const money=cash+pending-claims,u=usd(Math.min(total,Math.max(0,money))),kr=won(dR-u*fx),s=usd(kr/fx);
-        if(u>0.005&&kr>BAND*dR){// K1 step: part U.S., part KRW. The pair is for the KRW part only, at KIS's KRW.
-          const filled=set.map(r=>r.filledAt).filter(Number.isFinite),usShare=(dR-kr)/dR;
-          this.put(account,key,{state:'krw',orders:set.flatMap(r=>r.orders).sort(),usd:total,usShare,usOwedUSD:u,krUSD:s,krBookedKRW:kr,reportedKRW:dR,reportedAt:now,via:'report',...extra,...(filled.length?{filledAt:Math.min(...filled)}:{})});
-          this.book(account,key,'out',{market:'KR',amount:-kr,day,at:now,after:window.KR,note:'Transfer between markets: KRW paying the part of a U.S. buy U.S. money cannot pay (KIS reported it awaiting settlement).'});
-          this.book(account,key,'in',{market:'US',amount:s,day,at:now,after:window.US,note:'Transfer between markets: into the U.S. account, paying part of a U.S. buy with KRW.'});
-          meta.explainedKR-=kr;meta.explainedUS+=s;}
-        else if(money<=0.005){// K1: nothing in U.S. money could pay it: all of it is KRW.
-          // S3a-2: the group keeps its earliest fill time, for the guard on its Korean payment (readKR).
-          const filled=set.map(r=>r.filledAt).filter(Number.isFinite);
-          this.put(account,key,{state:'krw',orders:set.flatMap(r=>r.orders).sort(),usd:total,reportedKRW:dR,reportedAt:now,via:'report',...extra,...(filled.length?{filledAt:Math.min(...filled)}:{})});
-          this.book(account,key,'out',{market:'KR',amount:-dR,day,at:now,after:window.KR,note:'Transfer between markets: KRW paying a U.S. buy (KIS reported it awaiting settlement; no U.S. cash could pay it).'});
-          this.book(account,key,'in',{market:'US',amount:total,day,at:now,after:window.US,note:'Transfer between markets: into the U.S. account, paying a U.S. buy with KRW.'});
-          meta.explainedKR-=dR;meta.explainedUS+=total;}
-        else this.put(account,key,{state:'us',orders:set.flatMap(r=>r.orders).sort(),usd:total,reportedKRW:dR,reportedAt:now,...extra});}
+      if(set){event=true;report(set,dR,cash+pending,extra);}
 }
     else if(dR<0){const F=-dR,groups=live.filter(r=>REPORTED.has(r.state));const set=uniqueSet(groups,F,r=>r.reportedKRW)??oldestPrefix(groups,F,r=>r.reportedKRW)??this.splitBatch(account,groups,F);
       const paid0=Math.max(0,-(cashMove+lateDebit)),used=set?settle(set,paid0):0;groupsCash+=used;
@@ -330,14 +356,14 @@ class FundingTransfers {
     // no tracked buy explains (purchases outside the app, or a report the rule could not attribute).
     // KIS revalues the KRW it reports at each day's rate: with no buy reported or settled in this reading, a change within
     // the band rescales the groups and the provisional amount together, so the split keeps summing to what KIS reports.
-    let groups=this.rows(account).filter(r=>REPORTED.has(r.state));const before=groups.reduce((n,r)=>n+r.reportedKRW,0)+(m?.provisionalKRW??0);
+    let groups=this.rows(account).filter(r=>REPORTED.has(r.state));const before=groups.reduce((n,r)=>n+r.reportedKRW,0)+provisional0;
     let rescaled=false;
     if(!event&&dR!==0&&before>0&&R>0&&Math.abs(R-before)<=BAND*before){rescaled=true;const k=R/before;for(const r of groups)this.put(account,r.key,{...r,reportedKRW:won(r.reportedKRW*k)});groups=this.rows(account).filter(r=>REPORTED.has(r.state));}
     const tracked=groups.reduce((n,r)=>n+r.reportedKRW,0);meta.provisionalKRW=Math.max(0,R-tracked);
     // P1 (planner-cleared, m1/p1-design.md): provisional KRW KIS settled in this reading (its total fell, no revaluation) and
     // U.S. cash did not pay (USD first: z, the fall the groups did not take). By USD first again (C1), the part U.S. cash
     // still holds is owed in the U.S. (KIS has not finished taking USD); the rest is Korean, deducted until its fall.
-    {const dP=Math.max(0,m?.provisionalKRW??0)-meta.provisionalKRW;
+    {const dP=provisional0-meta.provisionalKRW;
       if(m&&dR<0&&!rescaled&&dP>0&&fx>0){const z=Math.max(0,-(cashMove+lateDebit)-groupsCash),k=Math.max(0,dP-z*fx);
         // F1 (planner): the U.S. money that can still pay it is K1's (cash + pending less the in-flight buys and the 'us'
         // groups), less what earlier U.S.-owed parts and awaiting shortfalls already claim; the rest is Korean.

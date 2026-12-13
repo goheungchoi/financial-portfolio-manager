@@ -740,7 +740,7 @@ value, the record and the graph keep the hold's rules (settlement-check.cjs D4).
 2. Stopped between admission and sending (`release`, `:163`).
 3. Start-up: a reservation whose order is still `Ready` ("reserved but never sent", `init`, `:81-89`).
 4. **Settled filled part.** U.S.: when the settlement tracker closes a fill by KIS evidence or by age
-   (`releaseSettled`, `:101-105`; called from `main.cjs:477`). Korea: by age, 3 Korean business days after the trade
+   (`releaseSettled`, `:101-105`; called from `main.cjs:477`). A buy matched to a report KIS made before its fill was listed (early report, 4-data-platform.md) keeps its commitment until KIS's reported buys fall by that report or to zero, which can be a reading before the payment shows (as for an ordinary buy), or the age rule (`RELEASE_AT_ATTACH` false in `valuation.cjs`; true would release it at the match). Korea: by age, 3 Korean business days after the trade
    day, at each balance reading (`releaseAgedKR`, `:110-119`; called from `main.cjs:504`; `business-days.cjs:35-40`).
    Each release is an append-only row in `funding_releases`.
 4b. **Korean filled part, by KIS's evidence** (item B, the user, 2026-12-01: "Fix the double count"; `releaseEvidenceKR`;

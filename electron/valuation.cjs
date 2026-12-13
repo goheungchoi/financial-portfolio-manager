@@ -248,11 +248,15 @@ const placedTime=o=>{const t=Number.isFinite(o.createdAt)?o.createdAt:Date.parse
 const fillTime=o=>Number.isFinite(o.filledObservedAt)?o.filledObservedAt:Number.isFinite(o.createdAt)?o.createdAt:Date.parse(o.createdAt??'');
 // Why a fill may already be covered by what KIS reports awaiting settlement.
 const REPORTED=['reported before seen','reported total moved by an unmatched amount'];
+// Early reports (V1): whether an order's funding commitment is released when its early report is matched to it (as when the
+// report follows the fill), or only once KIS's report of it is gone or the age rule is reached. The release lets the app
+// buy again sooner, so it is kept apart from the match itself.
+const RELEASE_AT_ATTACH=false;
 const cents=v=>Math.round(v*100);
 class InFlight {
   // settleDays: business days after which an open piece is settled by age (S1a; 3). null turns the age rule off: for tests
   // that need pieces kept open across days (the app never passes it). feeBound:false: see take() below.
-  constructor(db,clock=Date.now,{settleDays=require('./business-days.cjs').SETTLE_DAYS,feeBound=true}={}){this.settleDays=settleDays;this.feeBoundOn=feeBound!==false;this.db=db;this.clock=clock;db.exec('CREATE TABLE IF NOT EXISTS inflight_settlement(account TEXT PRIMARY KEY,payload TEXT NOT NULL)');this.evidence=new (require('./settlement-evidence.cjs').SettlementEvidence)(db,clock);}
+  constructor(db,clock=Date.now,{settleDays=require('./business-days.cjs').SETTLE_DAYS,feeBound=true,releaseAtAttach=RELEASE_AT_ATTACH}={}){this.settleDays=settleDays;this.releaseAtAttach=releaseAtAttach===true;this.feeBoundOn=feeBound!==false;this.db=db;this.clock=clock;db.exec('CREATE TABLE IF NOT EXISTS inflight_settlement(account TEXT PRIMARY KEY,payload TEXT NOT NULL)');this.evidence=new (require('./settlement-evidence.cjs').SettlementEvidence)(db,clock);}
   save(account,st){this.db.prepare('INSERT INTO inflight_settlement VALUES(?,?) ON CONFLICT(account) DO UPDATE SET payload=excluded.payload').run(account,JSON.stringify(st));}
   state(account){const r=this.db.prepare('SELECT payload FROM inflight_settlement WHERE account=?').get(account);return r?JSON.parse(r.payload):{basis:null,seen:{},open:[],evidence:[]};}
   // An order's cumulative execution amount in cents and its basis: KIS net cash when known (fees included), otherwise gross.
@@ -279,7 +283,7 @@ class InFlight {
   // netting (same-reading netting, funding-transfers.cjs peekNet): KIS's reported buys moved by a net amount that is a
   // settlement of settledKRW and a new report of newKRW: the reported fall below reads the settlement, the reported rise
   // the new report (each its own ledger field), not the net.
-  read(account,{us,orders=[],fx=null,krwGroups=null,netting=null}){
+  read(account,{us,orders=[],fx=null,krwGroups=null,netting=null,attachable=null}){
     if(typeof account!=='string'||!account||!us)return {...InFlight.totals({open:[]}),notes:[]};
     const now=this.clock(),st=this.state(account),notes=[];
     // M-1.6c2: unallocated paired credit per side (R4; and C3 for sales), in cents, consumed as flagged pieces close.
@@ -497,6 +501,10 @@ class InFlight {
       const run=InFlight.candidates(fresh.filter(f=>f.side===e.side&&st.open.includes(f)&&!f.unresolved),e.amount);if(!run.length)continue;
       flag(run,'reported before seen',{evidence:e.id});e.flagged=run.map(f=>f.id);
       notes.push(`${e.side} ${e.flagged.join(', ')}: KIS reported $${e.amount.toFixed(2)} awaiting settlement before the app saw this fill; whether it is this fill is unresolved, so it stays in flight`);}
+    // 3b. Early reports (V1): KIS reported a buy before the app listed its fill. Until they are matched the buy is deducted
+    // twice: as the report no buy explains and as the fill in flight. The report closes the one set of whole orders it fits,
+    // as it does when it follows the fill, if the funding recorder can carry that set (attachable: its dry run).
+    if(attachable)this.attachEarly(account,st,{now,orders,notes,live,settled,attachable,dropped:Boolean(net)||delta('Buy')<-Math.max(1,0.05*(st.observed?.buys??0))});
     // 4. Evidence through one channel: it settles the oldest open fills of its side it matches, unless it pairs with an
     // allocation through the other channel; then the fills it would match stay in flight, marked unresolved.
     const allocate=(channel,side,amount,extra={})=>{const p=partner(channel,side,amount);
@@ -527,7 +535,8 @@ class InFlight {
     // H1: a remainder from before the fee bound, already within it, closes now as the same fee difference.
     for(const f of st.open)if(!settled.has(f)&&f.unresolved?.why==='evidence short'&&cents(f.usd)>0&&cents(f.usd)<=feeBound(f)){f.feeUSD=f.usd;settled.add(f);notes.push(`${f.side} ${f.id}: the $${f.usd.toFixed(2)} left after its evidence is within the fee bound, so it is settled (a fee or conversion difference)`);}
     st.open=st.open.filter(f=>!settled.has(f));for(const f of settled)ledger.event(account,'piece-closed',{pieceId:f.pid,orderId:f.id,side:f.side,why:f.closeWhy??'evidence',...(f.zeroClose?{zeroClose:f.zeroClose}:{}),...(Number.isFinite(f.freeUSD)?{freeUSD:f.freeUSD}:{}),...(Number.isFinite(f.feeUSD)?{feeUSD:f.feeUSD}:{})});
-    const closedBy=new Map();for(const f of settled)closedBy.set(String(f.id),closedBy.get(String(f.id))??'evidence');
+    const closedBy=new Map();for(const f of settled)if(!f.attachedTo||this.releaseAtAttach)closedBy.set(String(f.id),closedBy.get(String(f.id))??'evidence');
+    this.keptReleases(st,{now,fall:Math.max(0,-delta('Buy')),zero:reported.buys<=0.005,closedBy,settled});
     // A KIS settled-trade row linked with certainty to an order whose pieces evidence resolved contradicts the allocation
     // when it is more than a cent away (design v3 §3, T13). Every version is reconciled against what the conflict already
     // holds, in both directions, kept apart (review of 4b534c1, P1):
@@ -585,6 +594,51 @@ class InFlight {
     if(aged.length){const gone=new Set(aged);st.open=st.open.filter(f=>!gone.has(f));for(const f of aged)closedBy.set(String(f.id),'age');
 }
     return aged;}
+  // Early reports (V1). Whole orders only: every piece of an order is open, unmarked or marked as possibly reported, and
+  // they sum to all it has filled, so an order listed in parts counts once, at its full amount. The order was placed before
+  // the report was read (an order KIS reported was at KIS by then). Exactly one set fits, and no other unmatched report of
+  // the last MAX_DAYS fits any order of it (both by the 5% tolerance). The two must then agree within the fee bound evidence
+  // closes a piece with (the larger of $1 and 0.5%), at the report's own rate: a report further off would close the buy while
+  // part of it is counted nowhere until KIS reports the rest. A set of two or more orders must be of one U.S. trade date
+  // (placed and listed, every piece): KIS settles each date on its own day, and the recorder's group settles only whole. One
+  // order has one trade date, however late it is listed. Not in a reading whose reported buys fell (a settlement: its own rules act),
+  // nor while a paired credit stands (it stands for unnamed buys of the same kind).
+  // The ledger takes the report's amount, never more; a small difference from the orders' amount (KIS's rate) moves nothing,
+  // since the recorder's group carries the orders at their own amount, so it is kept as shortUSD, not as a fee change.
+  attachEarly(account,st,{now,orders,notes,live,settled,attachable,dropped}){
+    if(dropped||InFlight.creditCents(st,'Buy')>0)return;
+    const reports=st.evidence.filter(e=>e.kind==='unmatched'&&e.channel==='reported'&&e.side==='Buy'&&e.evidenceId&&!e.pairedWith&&Number(e.krw)>0&&now-e.at<=MAX_DAYS*86400000);if(!reports.length)return;
+    const whole=()=>{const by=new Map();for(const f of live('Buy'))by.set(f.id,[...(by.get(f.id)??[]),f]);
+      return [...by].filter(([id,p])=>p.every(f=>!f.pretracking&&!f.conflict&&!f.zeroReported&&Number.isFinite(f.placedAt)&&(!f.unresolved||REPORTED.includes(f.unresolved.why)))&&p.reduce((n,f)=>n+cents(f.usd),0)===st.seen[id]?.cents)
+        .map(([id,pieces])=>({id,pieces,usd:st.seen[id].cents/100,placedAt:Math.max(...pieces.map(f=>f.placedAt))}));};
+    const fitsOf=(e,list)=>InFlight.sets(list.filter(o=>o.placedAt<=e.at),e.amount);
+    for(const e of reports){if(e.kind!=='unmatched')continue;const list=whole(),{sets,over}=fitsOf(e,list);if(over||sets.length!==1)continue;
+      const set=sets[0],ids=set.map(o=>o.id),total=set.reduce((n,o)=>n+cents(o.usd),0);if(Math.abs(cents(e.amount)-total)>Math.max(100,Math.round(total*0.005)))continue;
+      const dateIn=require('./business-days.cjs').dateIn;if(set.length>1&&new Set(set.flatMap(o=>o.pieces.flatMap(f=>[dateIn('US',f.placedAt),dateIn('US',Number.isFinite(f.filledAt)?f.filledAt:f.at)]))).size!==1)continue;
+      if(reports.some(x=>{if(x===e||x.kind!=='unmatched')return false;const o=fitsOf(x,list);return o.over||o.sets.some(s=>s.some(y=>ids.includes(y.id)));}))continue;
+      const pieces=set.flatMap(o=>o.pieces),rest=st.open.filter(f=>f.side==='Buy'&&!settled.has(f)&&!pieces.includes(f)),attached={orders:ids,krw:e.krw,usd:total/100,at:now};
+      let ok=false;try{ok=attachable({attached:[...InFlight.attachedOf(st,now),attached],openOrderIds:new Set(rest.map(f=>String(f.id))),openBuysUSD:rest.reduce((n,f)=>n+cents(f.usd),0)/100,reportedOpenIds:reportedOpenIds({open:rest})})===true;}catch{ok=false;}
+      if(!ok)continue;
+      let left=cents(e.amount);const allocated=[];
+      for(const f of pieces){const a=Math.min(cents(f.usd),left);left-=a;if(a>0){this.evidence.allocate({account,evidenceId:e.evidenceId,pieceId:f.pid,orderId:f.id,cents:a,pieceCents:f.cents0,rule:'reported before seen: matched'});allocated.push({id:f.id,pid:f.pid,usd:a/100});}
+        f.attachedTo=e.id;settled.add(f);}
+      const short=total-allocated.reduce((n,a)=>n+cents(a.usd),0);
+      Object.assign(e,{kind:'settled',attached,allocated,pairable:true,...(left>0?{unallocated:left/100}:{}),...(short>0?{shortUSD:short/100}:{})});
+      this.evidence.event(account,'attached',{evidence:e.id,evidenceId:e.evidenceId,orders:ids,pieces:pieces.map(f=>f.pid),krw:e.krw,...(short>0?{shortUSD:short/100}:{})});
+      if(!this.releaseAtAttach)st.keptReleases=[...(st.keptReleases??[]),...set.map(o=>({orderId:o.id,usd:o.usd,filledAt:Math.max(...o.pieces.map(f=>Number.isFinite(f.filledAt)?f.filledAt:f.at)),report:e.id}))];
+      notes.push(`Buy ${ids.join(', ')}: KIS reported $${e.amount.toFixed(2)} awaiting settlement before the app saw this fill, and no other fill or report fits, so the report is this buy's and it is deducted once`);}}
+  // The matched early reports the funding recorder may still have to take up (it skips the ones it has).
+  static attachedOf(st,now){return (st.evidence??[]).filter(e=>e.attached&&now-e.attached.at<=MAX_DAYS*86400000).map(e=>e.attached);}
+  attached(account){return InFlight.attachedOf(this.state(account),this.clock());}
+  // Commitments kept at a match (releaseAtAttach off) are released when the buy would have closed without it: KIS's reported
+  // buys fall by a set of the reports only one way fits, or to zero, or the age rule is reached.
+  keptReleases(st,{now,fall,zero,closedBy,settled}){const kept=st.keptReleases??[];if(!kept.length)return;const B=require('./business-days.cjs'),gone=new Map();
+    const now0=new Set([...settled].filter(f=>f.attachedTo).map(f=>f.attachedTo)),old=kept.filter(k=>!now0.has(k.report)),by=new Map();for(const k of old)by.set(k.report,(by.get(k.report)??0)+cents(k.usd));
+    const reports=[...by].map(([id,c])=>({id,usd:c/100})),out=zero&&fall>0.005?reports:fall>0.005?InFlight.match(reports,fall):[];
+    for(const k of old)if(out.some(r=>r.id===k.report))gone.set(k,'evidence');
+      else if(Number.isInteger(this.settleDays)&&this.settleDays>0&&B.agedOut('US',{fillAt:k.filledAt,now,n:this.settleDays}).aged)gone.set(k,'age');
+    for(const [k,why] of gone)if(!closedBy.has(k.orderId))closedBy.set(k.orderId,why);
+    st.keptReleases=kept.filter(k=>!gone.has(k));if(!st.keptReleases.length)delete st.keptReleases;}
   // M-1.6c2: the paired credit of a side, in cents (R4, C3).
   static creditCents(st,side){return (st.credit?.[side]??[]).reduce((n,c)=>n+c.cents,0);}
   static totals(st){const sum=(side,only=()=>true)=>st.open.filter(f=>f.side===side&&only(f)).reduce((n,f)=>n+cents(f.usd),0)/100;

@@ -45,15 +45,15 @@ function appHarness({mock,severalOpen=true,db=new DatabaseSync(':memory:'),clock
   h.order=(market,id)=>h.engine(market).orders().find(o=>o.id===id);
   // One reading through main.cjs's path, in READING_ORDER; detected flows are collected.
   const steps={
-    'inFlight.observe':s=>{const t=h.inFlight.current('acct');const netting=s.us.settlementProvisional?null:h.rec.peekNet('acct',{us:s.us,orders:h.us.orders(),fx:h.rate(),openOrderIds:new Set(t.open.filter(p=>p.side==='Buy').map(p=>String(p.id))),openBuysUSD:t.buysUSD,reportedOpenIds:reportedOpenIds(t)});
-      h.inFlight.observe('acct',{us:s.us,orders:h.us.orders(),fx:h.rate(),netting,krwGroups:h.rec.current('acct').krwRouteGroups});},
-    'fundingTransfers.observeUS':s=>{if(s.us.settlementProvisional)return;const t=h.inFlight.current('acct');h.rec.observeUS('acct',{us:s.us,orders:h.us.orders(),fx:h.rate(),openOrderIds:new Set(t.open.filter(p=>p.side==='Buy').map(p=>String(p.id))),openBuysUSD:t.buysUSD,reportedOpenIds:reportedOpenIds(t)});},
+    'inFlight.observe':s=>{const t=h.inFlight.current('acct');const netting=s.us.settlementProvisional?null:h.rec.peekNet('acct',{attached:h.inFlight.attached('acct'),us:s.us,orders:h.us.orders(),fx:h.rate(),openOrderIds:new Set(t.open.filter(p=>p.side==='Buy').map(p=>String(p.id))),openBuysUSD:t.buysUSD,reportedOpenIds:reportedOpenIds(t)});
+      h.inFlight.observe('acct',{us:s.us,orders:h.us.orders(),fx:h.rate(),netting,krwGroups:h.rec.current('acct').krwRouteGroups,attachable:s.us.settlementProvisional?null:x=>h.rec.peekAttach('acct',{us:s.us,orders:h.us.orders(),fx:h.rate(),...x})});},
+    'fundingTransfers.observeUS':s=>{if(s.us.settlementProvisional)return;const t=h.inFlight.current('acct');h.rec.observeUS('acct',{attached:h.inFlight.attached('acct'),us:s.us,orders:h.us.orders(),fx:h.rate(),openOrderIds:new Set(t.open.filter(p=>p.side==='Buy').map(p=>String(p.id))),openBuysUSD:t.buysUSD,reportedOpenIds:reportedOpenIds(t)});},
     'fundingTransfers.observeKR':s=>{h.rec.observeKR('acct',{korea:s.kr,orders:h.kr.orders()});},
     'fundingLedger.releaseAgedKR':()=>{h.ledger.releaseAgedKR('acct');},
     'flowDetector.observe':s=>{const route=h.rec.current('acct'),f=settlement(s.us),t=h.inFlight.current('acct'),fx=h.rate();
       const c=splitContext(s.us,t,route,fx),kr=(Number.isFinite(s.kr.settledCash)?s.kr.settledCash:s.kr.cash)-(route.krwUnpaidKRW??route.krwKRW);
-      for(const flow of h.fd.observe('acct',{usExplained:range=>h.inFlight.explained('acct',range),krCash:kr,provisionalKRW:route.provisionalKRW,provisionalOutsideKRW:Math.max(0,route.provisionalKRW-(c?.reportedInFlightUSD??0)*fx),unsettledKRW:f.unsettledKRW,
-        usCash:s.us.cash+(s.us.pendingSaleProceeds??0)-Math.max(0,(t.buysUSD??0)-coveredInFlight(t,route,fx))+(t.sellsUSD??0)-(route.usUSD??0),funding:route.explained,fx,orders:[...h.kr.orders(),...h.us.orders()]}))if(flow.detected)h.flows.push(flow);}};
+      for(const flow of h.fd.observe('acct',{usExplained:range=>h.inFlight.explained('acct',range),krCash:kr,attributedKRW:route.attributedKRW,provisionalKRW:route.provisionalKRW,provisionalOutsideKRW:Math.max(0,route.provisionalKRW-(c?.reportedInFlightUSD??0)*fx),unsettledKRW:f.unsettledKRW,
+        usCash:s.us.cash+(s.us.pendingSaleProceeds??0)-Math.max(0,(t.buysUSD??0)-coveredInFlight(t,route,fx))+(t.sellsUSD??0)-(route.usUSD??0)-h.rec.unfinishedUSD('acct',h.inFlight.attached('acct')),funding:route.explained,fx,orders:[...h.kr.orders(),...h.us.orders()]}))if(flow.detected)h.flows.push(flow);}};
   // Readings a test makes back to back are at least 2 ms apart from what follows them (a fill counted in the same
   // millisecond as the reading before would read as counted then; the app's readings are seconds apart).
   h.reading=()=>{const s=refresh();for(const name of READING_ORDER)steps[name](s);const t=Date.now();while(Date.now()<t+2){}return h;};

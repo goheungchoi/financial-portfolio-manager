@@ -172,9 +172,15 @@ class FlowDetector {
   // that later explains it is not counted again (recordedForFill). The app's own removals never mark it.
   noteRemoved(account,id){const row=this.db.prepare('SELECT payload FROM flow_watch WHERE account=?').get(account);if(!row)return;const w=JSON.parse(row.payload);
     if(!(w.recorded??[]).some(x=>x.id===id))return;w.recorded=w.recorded.map(x=>x.id===id?{...x,removedBy:'you'}:x);this.db.prepare('UPDATE flow_watch SET payload=? WHERE account=?').run(JSON.stringify(w),account);}
-  observeReading(account,{krCash,usCash=null,fx=null,orders=[],provisionalKRW=0,provisionalOutsideKRW=null,unsettledKRW=0,usExplained=null,funding=null,readAt=null,krwUnpaid=0,outside=null,ordersThrough=undefined,krProvisional=false}){
+  observeReading(account,{krCash,usCash=null,fx=null,orders=[],provisionalKRW=0,provisionalOutsideKRW=null,unsettledKRW=0,usExplained=null,funding=null,readAt=null,krwUnpaid=0,outside=null,ordersThrough=undefined,krProvisional=false,attributedKRW=null}){
     if(typeof account!=='string'||!account||!Number.isFinite(krCash))return [];
     const row=this.db.prepare('SELECT payload FROM flow_watch WHERE account=?').get(account);let prev=row?JSON.parse(row.payload):null;
+    // V1 (early reports): unknown funding the recorder matched to its buy since the last reading is neither new nor settled, only
+    // named, and what it moved between the figures is explained (funding). It comes off the last reading's amount, so the two
+    // readings are compared and a deposit or withdrawal in this one is seen. It is a running total: a reading without it (null,
+    // the recorder not read) keeps the last one, so the next reading never takes the whole total off again.
+    const attributed=attributedKRW==null?prev?.attributedKRW??0:Math.round(Number(attributedKRW)||0),named=prev?Math.max(0,attributed-(prev.attributedKRW??0)):0;
+    if(named>0){const left=Math.max(0,(prev.provisionalKRW??0)-named);prev={...prev,attributedKRW:attributed,provisionalKRW:left,...(Number.isFinite(prev.provOut)?{provOut:Math.min(prev.provOut,left)}:{})};}
     // A reading that is not compared (notCompared) as the first one after provisional readings is taken as one of them, so the
     // Korean change of the whole pause is not dropped with it: the next compared reading finds it.
     const paused=krProvisional===true||Boolean(prev?.krPaused)&&notCompared(prev,{provisionalKRW:Math.round(Number(provisionalKRW)||0),unsettledKRW:Math.round(Number(unsettledKRW)||0)},fx);
@@ -192,7 +198,7 @@ class FlowDetector {
     // Fills of orders missing from this reading (for example U.S. orders before the U.S. account loads) are kept as last seen.
     // The tracker's explained change since the previous reading; the reading keeps the last ledger event it covers.
     let usAdjust=0,usPretracking={},usPaid=[],usEvent=prev?.usEvent??null;if(usExplained){try{const x=usExplained(prev?{afterId:prev.usEvent??null,since:prev.at,from:prev.at,separatePaidBeforeSeen:true}:{afterId:Number.MAX_SAFE_INTEGER,separatePaidBeforeSeen:true});if(prev){usAdjust=Number(x?.usd)||0;usPretracking=x?.pretracking??{};usPaid=(Array.isArray(x?.paidBeforeSeen)?x.paidBeforeSeen:[]).filter(p=>Number.isFinite(p?.usd)&&p.usd);}if(Number.isFinite(x?.through))usEvent=x.through;}catch{usAdjust=0;usPaid=[];}}
-    const now={at:this.clock(),krCash,usCash:Number.isFinite(usCash)?usCash:null,basis:BASIS,provisionalKRW:Math.round(Number(provisionalKRW)||0),provOut:Math.round(Number.isFinite(provisionalOutsideKRW)?provisionalOutsideKRW:Number(provisionalKRW)||0),unsettledKRW:Math.round(Number(unsettledKRW)||0),fills:{...Object.fromEntries(Object.entries(prev?.fills??{}).filter(([k])=>metaKept(k,this.clock()))),...fillsOf(orders)},usEvent,...(funding?{funding:{KR:Number(funding.KR)||0,US:Number(funding.US)||0}}:{}),
+    const now={at:this.clock(),...(attributed?{attributedKRW:attributed}:{}),krCash,usCash:Number.isFinite(usCash)?usCash:null,basis:BASIS,provisionalKRW:Math.round(Number(provisionalKRW)||0),provOut:Math.round(Number.isFinite(provisionalOutsideKRW)?provisionalOutsideKRW:Number(provisionalKRW)||0),unsettledKRW:Math.round(Number(unsettledKRW)||0),fills:{...Object.fromEntries(Object.entries(prev?.fills??{}).filter(([k])=>metaKept(k,this.clock()))),...fillsOf(orders)},usEvent,...(funding?{funding:{KR:Number(funding.KR)||0,US:Number(funding.US)||0}}:{}),
       // Item 9: the snapshots' read times, unpaid KRW of the route, and whether a U.S. balance was ever read for this account.
       ...(readAt&&typeof readAt==='object'?{readAt:{KR:Number.isFinite(readAt.KR)?readAt.KR:null,US:Number.isFinite(readAt.US)?readAt.US:null}}:{}),krwUnpaid:Math.round(Number(krwUnpaid)||0),
       usEver:Boolean(prev?.usEver||prev?.usCash!=null||Number.isFinite(usCash)),
