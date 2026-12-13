@@ -341,3 +341,4 @@ tests/flow-provisional-kr.test.cjs
 tests/provisional-figures.test.cjs
 tests/unopened-day-orders.test.cjs
 tests/settling-order-limits.test.cjs
+tests/corrected-day-range.test.cjs

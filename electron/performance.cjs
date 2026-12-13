@@ -20,6 +20,17 @@ function bounds(valuation,prev){const c=valuation.combined;if(!c||c.low==null)re
   for(const [k,f] of Object.entries(SCOPES)){const e=f(valuation),width=e&&Number.isFinite(e.low)&&Number.isFinite(e.high)?e.high-e.low:null;const last=prev?.ranges?.[k]?.last??null;const before=same?prev.ranges?.[k]:null;
     const change=width!=null&&last!=null?width-last:0;range[k]={last:width,narrowed:(before?.narrowed??0)+(change<-1?-change:0),widened:(before?.widened??0)+(change>1?change:0)};}
   return {version:valuation.version,low:c.low,high:c.high,exact:c.exact,complete:c.complete,scope:c.scope,reasons:c.reasons.slice(0,6),at:{KR:valuation.markets.KR.at??null,US:valuation.markets.US.at??null,fx:valuation.fx?.at??null},ranges:range};}
+// The U.S. buys a valuation correction settled in a day's range, in U.S. dollars: the day's last reading held them unresolved
+// (deducted in the headline, perhaps already in KIS's figures) and the correction gives their amount back, so the part of
+// the range they made is a fact for that day. Taken only when a correction raises the day's value by one order's unresolved
+// buys, or by all of them, to the cent (in won: that amount at the day's rate, to the won). Any other correction, or a
+// piece still open, leaves the range as recorded.
+function settledByCorrection(row,adjustments){
+  const last=row.valuation?.ranges?.USD?.last,pieces=(row.settlement?.last?.pieces??[]).filter(p=>p?.side==='Buy'&&p.why&&p.usd>0);if(!pieces.length||!(last>0))return 0;
+  const orders=new Map();for(const p of pieces){const k=p.orderId??p.pid;orders.set(k,(orders.get(k)??0)+p.usd);}
+  const amounts=[...orders.values(),pieces.reduce((n,p)=>n+p.usd,0)].filter(v=>v<=last+0.01);
+  for(const a of adjustments)if(a.day===row.day){const hit=amounts.find(v=>a.market==='US'?Math.abs(a.amount-v)<0.01:a.market==='KR'&&row.fx>0&&Math.abs(a.amount-v*row.fx)<=1);if(hit)return hit;}
+  return 0;}
 // A stored record that parses to an object with its day (R1, release gate 1.5.52), or null.
 const readable=payload=>{let p=null;try{p=JSON.parse(payload);}catch{}return p&&typeof p==='object'&&!Array.isArray(p)&&typeof p.day==='string'?p:null;};
 class PerformanceHistory {
@@ -134,7 +145,7 @@ class PerformanceHistory {
     const history=this.history(account),flows=[...this.flows(account).filter(f=>unresolved==='include'||!f.detected),
       // Held parts that count, each on the Seoul day of its `by` (where its detected flow will fall), so the headline does
       // not move when the change is recorded or confirmed.
-      ...(unresolved==='include'?this.heldCounted(account):[])];let previous=null,index=1,lastFx=null;const points=[];
+      ...(unresolved==='include'?this.heldCounted(account):[])];let previous=null,index=1,lastFx=null,settledBefore=0;const points=[];
     // Settlement simplification S2b: a day's return is its P/L over a base that leaves out the corrections still open in
     // the previous day's value (openUSD, from the settlement ledger: a pre-tracking buy opened as a correction lowers the
     // recorded value until it closes), in U.S. dollars, converted at the previous day's rate in the combined series. A base
@@ -152,7 +163,10 @@ class PerformanceHistory {
       // Flows recorded on days without a valuation are folded into the next valued day.
       const skipped=previous?flows.filter(f=>f.day>previous.day&&f.day<row.day&&(kind==='COMBINED'?!f.transfer:f.currency===kind)).reduce((sum,f)=>sum+(kind==='COMBINED'&&f.currency==='USD'?(lastFx==null?NaN:f.amount*lastFx):f.amount),0):0;
       // The valuation range narrowing or widening that day (bounds above): P/L is a range, never an inferred flow.
-      const range=row.valuation?.ranges?.[kind]??null,narrowed=range?.narrowed??0,widened=range?.widened??0;
+      // What a correction settled of the range (settledByCorrection) is taken out of the widening on the day it starts and out
+      // of the narrowing on the day it ends. The range of a U.S. buy is in the U.S. and combined series, never the Korean one.
+      const range=row.valuation?.ranges?.[kind]??null,settled=kind==='KRW'?0:settledByCorrection(row,adjustments)*(kind==='COMBINED'?row.fx:1),step=settled-settledBefore;settledBefore=settled;
+      const left=(v,cut)=>cut>0?(v-cut<(kind==='USD'?0.01:1)?0:v-cut):v,narrowed=left(range?.narrowed??0,-step),widened=left(range?.widened??0,step);
       const netFlow=flow+skipped,base=previous?previous.value+netFlow:null;
       // The day's correction in the series' currency (U.S. dollars at the day's rate in the combined series).
       const cx=previous?corrections.get(row.day):null,rate=kind==='COMBINED'?lastFx:1,conv=v=>v*(rate??NaN);
