@@ -77,7 +77,7 @@ test('the notice\'s switch sentence is the confirmation\'s, and main wires it: l
   const main=fs.readFileSync(path.join(__dirname,'..','electron','main.cjs'),'utf8');
   // Stage 4: Home reads the record only (listed); the reading records it (noteShortsLive, live accounts only).
   assert.match(main,/const account=kisState\.snapshot\?\.environment==='live'\?kisState\.snapshot\.accountKey:null;/);assert.match(main,/if\(shortsLiveNotice\.listed\(account,p\?\.enabled===true\)\)\{/);
-  assert.match(main,/noteShortsLive=snapshot=>\{try\{if\(snapshot\?\.environment!=='live'\|\|!snapshot\.accountKey\)return;/);assert.match(main,/live\?\.observeBalance\(snapshot\);noteShortsLive\(snapshot\);/);
+  assert.match(main,/noteShortsLive=snapshot=>\{try\{if\(snapshot\?\.environment!=='live'\|\|!snapshot\.accountKey\)return;/);assert.match(main,/live\?\.observeBalance\(kisState\.heldReading\?\?kisState\.snapshot\);noteShortsLive\(snapshot\);/);
   assert.match(main,/'Short selling can now be sent',require\('\.\/shorts-live-notice\.cjs'\)\.ACTIVITY_WORDS/);
   assert.match(main,/noticeText\(\{auto:p\.auto===true,coverStops:automation\.coverStopsNow\(\)\}\);items\.push\(\{id:'shorts-live',tone:'warning'/);
   assert.match(main,/else if\(id==='shorts-live'\)\{const a=kisState\.snapshot\?\.accountKey;if\(a\)try\{shortsLiveNotice\.note\(a,'dismissed'\);\}catch\{\}\}/);

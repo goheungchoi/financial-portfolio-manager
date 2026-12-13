@@ -338,3 +338,4 @@ tests/index-candles.test.cjs
 tests/index-candles-ui.test.mjs
 tests/early-report.test.cjs
 tests/flow-provisional-kr.test.cjs
+tests/provisional-figures.test.cjs

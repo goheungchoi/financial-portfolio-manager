@@ -1,4 +1,5 @@
 const {randomUUID}=require('node:crypto');const {seoulDate}=require('./kis-activity.cjs');
+const SC=require('./settlement-check.cjs');
 const {validateLoss,lossStatus}=require('./loss-policy.cjs');const {FundingLedger}=require('./funding-ledger.cjs');
 // The cash rule every U.S. buy is checked against, as the reviews and the scout read it (2026-11-19, decision.md step 3:
 // the model sizes from the figure that will be applied). R17 is buyingPower.usd; R3 is the shared ledger under the
@@ -53,7 +54,7 @@ class LiveEngine {
     // A valuation that cannot be read leaves the day pending (1.5.48 review, R1); a day already pending stays so, or
     // takes a late basis, labelled as such, when the valuation reads again. Neither is ever KIS's total.
     const existing=this.policy(),today=this.day(),same=existing?.day===today&&Number.isFinite(existing.baseline);
-    const basis=same?Object.fromEntries(Object.entries(existing).filter(([k])=>!LIMIT_FIELDS.has(k))):this.basisFrom(this.riskBalance?.accountKey===key?this.riskBalance:connection.snapshot,existing?.day===today?existing.baselinePending??null:null);
+    const basis=same?Object.fromEntries(Object.entries(existing).filter(([k])=>!LIMIT_FIELDS.has(k))):this.basisFrom(this.riskBalance?.accountKey===key?this.riskBalance:connection.snapshot,existing?.day===today?existing.baselinePending??null:null,existing?.day===today?existing.baselineWaiting??null:null);
     const baseline=basis.baseline,known=Number.isFinite(baseline);const policy={...basis,...value,...caps,anyStock:value.symbols.length===0,lossLimit,maxDailyLossKRW:lossLimit.mode==='off'?null:lossLimit.mode==='percent'&&!known?null:Math.max(1,Math.round(lossLimit.mode==='percent'?(baseline+this.integratedFunding(connection.snapshot))*lossLimit.value/100:lossLimit.value)),day:today,baseline,dayPeakEquity:basis.dayPeakEquity??baseline};
     if(!value.lossLimit&&value.maxDailyLossKRW==null)delete policy.maxDailyLossKRW;
     this.writePolicy(key,policy);if(!same&&known)this.takeBaseline(key,policy);this.enabled=true;return this.getState();
@@ -89,17 +90,17 @@ class LiveEngine {
   getState(){let policy=null;try{policy=this.policy();}catch{}const connection=this.getConnection().snapshot;const snapshot=this.riskBalance?.accountKey===connection?.accountKey?this.riskBalance:connection;// Seventh review: what will be true after "KIS never took it" for one of this market's Uncertain orders (decided by
     // automation from the permit rule, not from the present permit, which the unclear reply revoked).
     let notTakenOutlook=null;if(this.notTakenOutlook&&this.orders().some(o=>o.status==='Uncertain')){try{notTakenOutlook=this.notTakenOutlook();}catch{notTakenOutlook='unknown';}}
-    return {...(this.conditionalPermit&&this.permitHolds()?{watchPermit:{auto:this.conditionalPermit.auto}}:{}),...(notTakenOutlook?{notTakenOutlook}:{}),httpStatus:this.httpStatus??null,brokerCode:this.brokerCode??null,refreshError:this.refreshError??null,warnings:this.refreshWarnings??[],market:this.market,currency:this.market==='US'?'USD':'KRW',portfolio:this.market==='US'?connection:null,enabled:this.enabled,autoEnabled:this.autoEnabled,busy:this.busy,environment:connection?.environment??null,policy,loss:policy&&snapshot&&policy.day===this.day()?this.lossOf(policy,snapshot):null,orders:this.orders().map(({accountKey,...order})=>order),reconcileHealth:this.reconcileHealth??null,...(()=>{if(!this.settlingFills)return {};try{const n=this.settlingFills();return Number.isInteger(n)?{settlingFills:n}:{};}catch{return {};}})()};}
+    return {...(this.conditionalPermit&&this.permitHolds()?{watchPermit:{auto:this.conditionalPermit.auto}}:{}),...(notTakenOutlook?{notTakenOutlook}:{}),httpStatus:this.httpStatus??null,brokerCode:this.brokerCode??null,refreshError:this.refreshError??null,warnings:this.refreshWarnings??[],market:this.market,currency:this.market==='US'?'USD':'KRW',portfolio:this.market==='US'?connection:null,enabled:this.enabled,autoEnabled:this.autoEnabled,busy:this.busy,environment:connection?.environment??null,policy,loss:this.lossNow(policy,snapshot),orders:this.orders().map(({accountKey,...order})=>order),reconcileHealth:this.reconcileHealth??null,...(()=>{if(!this.settlingFills)return {};try{const n=this.settlingFills();return Number.isInteger(n)?{settlingFills:n}:{};}catch{return {};}})()};}
   // A new day takes its basis from the valuation, or is pending when it cannot be read (1.5.48 review, R1). A pending day
   // takes a late basis at the first reading that succeeds; a known day's peak moves only on readings of its own version.
   // D4: a Korean reading in the overnight settlement state (settlement-check.cjs) sets nothing: no baseline, no day's peak,
-  // no risk balance; the last consistent reading stays in use.
+  // no risk balance; the last consistent reading stays in use. Its worked-out cash (settlementEstimated) changes none of this.
   // S3a (G2): nor does a U.S. reading the settlement hold marks (main.cjs useUs): settlementHeld (the last consistent
   // reading standing in for one KIS is moving a settlement in) or settlementProvisional (used after the hold's bound).
   observeBalance(snapshot){if(snapshot.accountKey!==this.identity())return;if(snapshot.settlementCheck?.overnight||snapshot.settlementHeld||snapshot.settlementProvisional)return;this.annotateBalance?.(snapshot);this.riskBalance=snapshot;if(this.market==='KR')this.tieShorts(snapshot);const policy=this.policy();if(!policy)return;const today=this.day(),key=this.identity();
     const write=next=>this.db.prepare('UPDATE live_policy SET payload=? WHERE accountKey=?').run(JSON.stringify(next),key);
-    const {baselineSnapshot:_s,baselinePending:pending,baselineLate:_l,...carried}=policy;
-    if(policy.day!==today||!Number.isFinite(policy.baseline)){const basis=this.basisFrom(snapshot,policy.day===today?pending??{since:Date.now(),reason:'the day\'s opening value was not recorded'}:null);
+    const {baselineSnapshot:_s,baselinePending:pending,baselineLate:_l,baselineWaiting:waiting,...carried}=policy;
+    if(policy.day!==today||!Number.isFinite(policy.baseline)){const basis=this.basisFrom(snapshot,policy.day===today&&!waiting?pending??{since:Date.now(),reason:'the day\'s opening value was not recorded'}:null);
       const next={...carried,...basis};write(next);
       // Stage 2b.4: the settlement tracker's pieces are saved with a day's baseline (electron/settlement-baseline.cjs).
       if(Number.isFinite(next.baseline))this.takeBaseline(key,next);return;}
@@ -113,11 +114,15 @@ class LiveEngine {
     // S3a (G2): a reading read here passes through the settlement hold once (acceptReading, U.S.); a supplied one
     // (automation.refreshUS) has already been accepted. The review sees the accepted reading, without the hold's marks.
     if(!supplied&&this.acceptReading)value={...value,balance:this.acceptReading(value.balance)};
+    // Korea: one acceptance, as for the U.S.; while held the new reading is observed, which sets nothing.
+    let held=null;if(this.balanceHold){const use=this.balanceHold.accept(value.balance);if(use.held)held=use.balance;else value={...value,balance:use.balance};}
     this.observeBalance(value.balance);
+    // B1: a single-market review reads that its equity is an estimate; a combined one gets it from the account valuation.
+    const estimate=this.market==='KR'&&!held&&value.balance.settlementProvisional?{equityUncertainty:(e=>({...(e&&e.high>e.low?{understatedUpToKRW:Math.round(e.high-e.low)}:{}),reasons:[e?SC.ESTIMATE_REASON:SC.UNESTIMATED_REASON]}))(value.balance.settlementEstimated)}:{};
     if(value.balance.settlementHeld||value.balance.settlementProvisional){const {settlementHeld:_h,settlementProvisional:_p,...shown}=value.balance;value={...value,balance:shown};}
     // D4: the review sees the last consistent Korean reading while KIS moves last night's settlement (settlement-check.cjs).
-    if(this.balanceHold){const use=this.balanceHold.accept(value.balance);if(use.held)value={...value,balance:use.balance};}
-    return {...(this.market==='US'&&this.buyingPower?{buyingPower:{...this.buyingPower(value.balance),...this.wonRule(value.balance)}}:{}),...(this.market==='KR'&&this.fundingHold?(h=>h?{buyingPower:h}:{})((()=>{try{return this.fundingHold();}catch{return null;}})()):{}),...(this.market==='US'?(s=>({unsettledKRW:s.unsettledKRW,...(s.uncertainKRW?{unsettledUncertainKRW:s.uncertainKRW}:{})}))(require('./integrated-settlement.cjs').settlement(value.balance)):{}),environment:'kis',executionEnabled:executionEnabled&&this.enabled,automaticExecutionEnabled:this.autoEnabled,market:this.market,currency:this.market==='US'?'USD':'KRW',marketSession:value.marketSession??{open:false,status:'unverified'},equity:value.balance.reportedTotal,cash:Number.isFinite(value.balance.settledCash)?value.balance.settledCash:value.balance.cash,depositCash:value.balance.cash,...(value.balance.pendingSaleProceeds>0?{pendingSaleProceeds:value.balance.pendingSaleProceeds}:{}),positions:Object.fromEntries(value.balance.holdings.map(row=>[row.symbol,{quantity:row.quantity,costTotal:row.cost*row.quantity}])),universe:value.quotes.map(quote=>({symbol:quote.symbol,name:value.balance.holdings.find(row=>row.symbol===quote.symbol)?.name??this.nameOf?.(quote.symbol)??quote.symbol,price:quote.price})),quotes:value.quotes.map(quote=>({...quote,timestamp:quote.retrievedAt,stale:value.marketSession?.open!==true})),orders:this.orders().filter(row=>['Accepted','Uncertain','Submitting','Partially filled'].includes(row.status)).map(({symbol,side,quantity,filled,status,brokerOrderId,createdAt,reconciledAt})=>({symbol,side,quantity,filled,status,orderId:brokerOrderId??null,placedAt:createdAt?new Date(createdAt).toISOString():null,lastConfirmedAt:reconciledAt?new Date(reconciledAt).toISOString():null})),...(this.orderReconciliation()?{orderReconciliation:this.orderReconciliation()}:{}),risk:(policy=>policy?{...policy,baseline:this.adjustedBaseline(policy),...(this.adjustedBaseline(policy)!==policy.baseline?{baselineIncludesFlows:this.adjustedBaseline(policy)-policy.baseline}:{})}:null)(this.policy())??{symbols:[],anyStock:true,maxOrderKRW:null,maxDailyTurnoverKRW:null,maxCompanyPct:null,baseline:value.balance.reportedTotal,dayPeakEquity:value.balance.reportedTotal,lossLimit:{mode:'off',value:0},readOnly:true},...this.productRisk(value)};
+    if(held)value={...value,balance:held};
+    return {...(this.market==='US'&&this.buyingPower?{buyingPower:{...this.buyingPower(value.balance),...this.wonRule(value.balance)}}:{}),...(this.market==='KR'&&this.fundingHold?(h=>h?{buyingPower:h}:{})((()=>{try{return this.fundingHold();}catch{return null;}})()):{}),...(this.market==='US'?(s=>({unsettledKRW:s.unsettledKRW,...(s.uncertainKRW?{unsettledUncertainKRW:s.uncertainKRW}:{})}))(require('./integrated-settlement.cjs').settlement(value.balance)):{}),environment:'kis',executionEnabled:executionEnabled&&this.enabled,automaticExecutionEnabled:this.autoEnabled,market:this.market,currency:this.market==='US'?'USD':'KRW',marketSession:value.marketSession??{open:false,status:'unverified'},equity:value.balance.reportedTotal,...estimate,cash:Number.isFinite(value.balance.settledCash)?value.balance.settledCash:value.balance.cash,depositCash:value.balance.cash,...(value.balance.pendingSaleProceeds>0?{pendingSaleProceeds:value.balance.pendingSaleProceeds}:{}),positions:Object.fromEntries(value.balance.holdings.map(row=>[row.symbol,{quantity:row.quantity,costTotal:row.cost*row.quantity}])),universe:value.quotes.map(quote=>({symbol:quote.symbol,name:value.balance.holdings.find(row=>row.symbol===quote.symbol)?.name??this.nameOf?.(quote.symbol)??quote.symbol,price:quote.price})),quotes:value.quotes.map(quote=>({...quote,timestamp:quote.retrievedAt,stale:value.marketSession?.open!==true})),orders:this.orders().filter(row=>['Accepted','Uncertain','Submitting','Partially filled'].includes(row.status)).map(({symbol,side,quantity,filled,status,brokerOrderId,createdAt,reconciledAt})=>({symbol,side,quantity,filled,status,orderId:brokerOrderId??null,placedAt:createdAt?new Date(createdAt).toISOString():null,lastConfirmedAt:reconciledAt?new Date(reconciledAt).toISOString():null})),...(this.orderReconciliation()?{orderReconciliation:this.orderReconciliation()}:{}),risk:(policy=>policy?{...policy,baseline:this.adjustedBaseline(policy),...(this.adjustedBaseline(policy)!==policy.baseline?{baselineIncludesFlows:this.adjustedBaseline(policy)-policy.baseline}:{})}:null)(this.policy())??{symbols:[],anyStock:true,maxOrderKRW:null,maxDailyTurnoverKRW:null,maxCompanyPct:null,baseline:value.balance.reportedTotal,dayPeakEquity:value.balance.reportedTotal,lossLimit:{mode:'off',value:0},readOnly:true},...this.productRisk(value)};
   }
   // First app purchase of a held symbol, for holding-period warnings on daily-reset products.
   firstBought(symbol){const buys=this.orders().filter(o=>o.symbol===symbol&&o.side==='Buy'&&o.filled>0).map(o=>o.createdAt);return buys.length?Math.min(...buys):null;}
@@ -395,7 +400,7 @@ class LiveEngine {
   // held. A known breach is automation's, under your loss-limit response. Synchronous.
   lossRestriction(order){let opening=true;try{opening=require('./credit-paths.cjs').effectOf({side:order.side,credit:order.credit??null}).opening;}catch{}
     if(!opening)return null;let l;try{l=this.currentLoss();}catch{return 'DAILY_LOSS_RESTRICTED';}
-    if(!l)return 'DAILY_LOSS_RESTRICTED';return l.unavailable||l.restrictedForDay?'DAILY_LOSS_RESTRICTED':null;}
+    if(!l)return 'DAILY_LOSS_RESTRICTED';return l.unavailable||l.waiting||l.restrictedForDay?'DAILY_LOSS_RESTRICTED':null;}
   // Keeps an automatic order Ready for your approval, with why, and stops this submission. Nothing has been sent.
   holdForApproval(order,{why,product}){const {session:_,...rest}=order;
     this.writeOrder({...rest,requiresApproval:true,approvalReason:why,...(product&&product.kind!=='standard'?{product}:{}),reason:'APPROVAL_REQUIRED'});
@@ -444,7 +449,11 @@ class LiveEngine {
   // A day's loss basis from a valuation reading. Unreadable: the day is pending (baseline null, with the reason and when
   // it began), never KIS's total. A basis taken after the day's first reading failed is late: it is labelled with when the
   // opening failed, and the loss is measured from it, not from the day's opening (lossOf).
-  basisFrom(snapshot,pending=null){const v=this.lossValue(snapshot),day=this.day();
+  // Korea (B2): a reading KIS is still settling is no basis: the day waits for the first consistent one,
+  // which is then an ordinary baseline. A day already pending stays pending.
+  basisFrom(snapshot,pending=null,waiting=null){const day=this.day();
+    if(this.market==='KR'&&SC.settling(snapshot))return {day,baseline:null,baselineHigh:null,valuation:null,baselineAt:null,dayPeakEquity:null,...(pending?{baselinePending:pending}:{baselineWaiting:{since:waiting?.since??Date.now()}})};
+    const v=this.lossValue(snapshot);
     if(v.unavailable)return {day,baseline:null,baselineHigh:null,valuation:null,baselineAt:null,dayPeakEquity:null,baselinePending:{since:pending?.since??Date.now(),reason:v.unavailable}};
     return {day,baseline:v.low,baselineHigh:v.high,valuation:v.version,baselineAt:Date.now(),dayPeakEquity:v.low,...(pending?{baselineLate:{openingFailedAt:pending.since,reason:pending.reason}}:{})};}
   // The day's loss under each defensible scenario: the low bounds, the high bounds, and with unresolved money changes
@@ -466,7 +475,20 @@ class LiveEngine {
     return a;}
   // Today's daily-loss check on the balance the engine holds (as getState shows it), or null before the day's baseline.
   currentLoss(){const policy=this.policy(),connection=this.getConnection().snapshot,snapshot=this.riskBalance?.accountKey===connection?.accountKey?this.riskBalance:connection;
-    return policy&&snapshot&&policy.day===this.day()?this.lossOf(policy,snapshot):null;}
+    return this.lossNow(policy,snapshot);}
+  // B2 (artifacts/reviews/2026-12-14-value-step/design-b.md), Korea only: a reading KIS is still settling never decides the
+  // loss, worked out or not (estimateKr's assumption is not proven). While the only figure is such a reading, or a new day has
+  // had none but such readings (held ones included), the check waits: no breach is claimed, automatic openings are restricted
+  // (a limit set), and the first consistent reading gives an ordinary baseline, not a late one.
+  lossNow(policy,snapshot){if(!policy||!snapshot)return null;const today=policy.day===this.day();if(this.market!=='KR')return today?this.lossOf(policy,snapshot):null;
+    const c=this.getConnection();if(!today)return c?.heldReading||SC.settling(snapshot)||SC.settling(c?.snapshot)?this.lossWaiting(policy,null,true):null;
+    if(!Number.isFinite(policy.baseline))return policy.baselineWaiting?this.lossWaiting(policy,null):this.lossOf(policy,snapshot);
+    return SC.settling(snapshot)?this.lossWaiting(policy,policy.baseline):this.lossOf(policy,snapshot);}
+  // unopened: the policy's day is still an earlier one, so the app sends no order in this market, a stop's sale included
+  // (DAILY_SESSION_SETUP_REQUIRED), until a consistent reading or a Start opens the day.
+  lossWaiting(policy,baseline,unopened=false){const limit=policy.lossLimit??{mode:'amount',value:policy.maxDailyLossKRW},on=limit.mode!=='off';
+    return {policy:limit,baseline,equity:null,loss:null,lossPct:null,limitKRW:limit.mode==='amount'?limit.value:on&&Number.isFinite(baseline)?baseline*limit.value/100:null,breached:false,ambiguous:false,waiting:on,...(unopened?{unopened:true}:{}),version:null,
+      reasons:[`${on?'the daily loss cannot be checked yet':'no daily loss is measured yet'}: KIS has not finished settling last night's trades`,...(unopened?['no Korean order can be sent by the app, stops included, until it has or trading is started again']:on?['automatic new buys wait until it has; sales are sent as usual']:[])]};}
   lossOf(policy,snapshot){
     const limit=policy.lossLimit??{mode:'amount',value:policy.maxDailyLossKRW};
     // A pending day has no basis to measure from (1.5.48 review, R1): unavailable, with why, and new buys are restricted.

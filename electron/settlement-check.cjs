@@ -13,7 +13,8 @@
 // While a reading is in the narrow state the app holds the last consistent reading of the same account for the account
 // value (display, the day's record, reviews, the loss check) and takes no baseline, peak, high, low or graph point from
 // it. A reading with a trade today ends the hold at once. With no earlier reading, or after 3 hours, the reading is
-// used (marked provisional) but still never for the baseline, peak, high, low or graph. An order is prepared from a fresh
+// used, marked provisional and valued from KIS's own parts where they give a figure (B1, estimateKr), but still never for
+// the baseline, peak, high, low or graph. An order is prepared from a fresh
 // balance and KIS's orderable quantity (kis-client.cjs prepareOrder); the funding check read the held value until item A
 // (it refused every buy as stale) and now reads the fresh reading with the smallest cash figure (holdCash, below).
 
@@ -43,7 +44,8 @@ const won=n=>'₩'+Math.round(Math.abs(n)).toLocaleString('en-US');
  * Decides which Korean reading the app uses. accept(snapshot) returns {balance, held, provisional, reason}:
  * - held: balance is the last consistent reading (the new one is in the overnight state);
  * - provisional: balance is the new reading, in the overnight state, used because there is no earlier one or the hold
- *   reached its bound; it must not set the baseline, the day's peak, high or low, or a graph point.
+ *   reached its bound, with its cash worked out where it can be (estimateKr) and marked settlementProvisional; it must
+ *   not set the baseline, the day's peak, high or low, or a graph point.
  * log(title, body) receives one line per state, not one per reading.
  */
 class BalanceHold {
@@ -62,9 +64,33 @@ class BalanceHold {
       this.once(`hold|${this.heldSince}`,'KIS balance reading held',`${reason}. Using the reading of ${previous.timestamp??'earlier'} until KIS updates it.`);
       return {balance:previous,held:true,provisional:false,reason};}
     this.once(`provisional|${this.heldSince}|${previous?'bound':'none'}`,'KIS balance reading used provisionally',`${reason}. ${previous?'Held for 3 hours; the reading is now shown':'No earlier reading to hold; the reading is shown'}, but the day's baseline, peak, high, low and graph do not take it.`);
-    return {balance:snapshot,held:false,provisional:true,reason};
+    return {balance:{...snapshot,...(estimateKr(snapshot)??{}),settlementProvisional:reason},held:false,provisional:true,reason};
   }
 }
+// B1 (artifacts/reviews/2026-12-14-value-step/design-b.md): a provisional Korean reading is valued from KIS's own parts, so
+// every reader of the accepted reading gets one corrected, marked figure. settlementEstimated {low, high} is the settled
+// cash once KIS has netted the listed trades; settledCash and reportedTotal (holdings plus that cash) carry the low end.
+// - A sale listed: the own-parts figure, low and high alike (found in live use to be the figure KIS then shows).
+// - A purchase listed: whether KIS has already taken it from that night's deposit is not known, so a range: low as if it
+//   has not, high as if it has (a sale listed beside it is owed either way; the fees are left out of the high).
+// Both take the deposit to hold every earlier settlement already, which is not proven for trades on consecutive days, so
+// the figure values the account, marked, and never decides the loss check or the day's baseline (live-engine.cjs lossNow).
+// Null, so the reading stays as KIS gave it (unestimated): a trade or fee figure missing, not a number or negative, or an
+// account with a margin loan or a short, which is valued from KIS's net assets. The raw fields and the deposit are never changed, and KIS's own
+// two figures are kept as reported (the Connections page shows them as KIS's).
+const ESTIMATE_REASON='KIS has not netted last night\'s settlement yet; Korean cash is worked out from KIS\'s own figures';
+const UNESTIMATED_REASON='KIS has not netted last night\'s settlement yet, so Korean cash may be off by a whole trade';
+const PARTS=['bfdy_buy_amt','thdt_buy_amt','bfdy_sll_amt','thdt_sll_amt','bfdy_tlex_amt','thdt_tlex_amt'];
+function estimateKr(s){
+  const low=expectedCash(s?.raw);if(low==null||!Array.isArray(s.holdings))return null;
+  if(PARTS.some(k=>!num(s.raw[k])||s.raw[k]<0))return null;
+  if(s.loanTotal||s.shortProceeds||s.shorts?.length||s.holdings.some(h=>h.loans?.length))return null;
+  const stocks=s.holdings.reduce((n,h)=>n+(num(h.marketValue)?h.marketValue:h.quantity*h.price),0);if(!num(stocks))return null;
+  const high=s.raw.bfdy_buy_amt>0?s.raw.dnca_tot_amt+s.raw.bfdy_sll_amt:low;
+  return {settledCash:low,reportedTotal:low+stocks,settlementEstimated:{low,high,reported:{settledCash:s.settledCash??null,reportedTotal:s.reportedTotal}}};
+}
+// Whether KIS is still settling a Korean reading (held, provisional or as read): B2, no baseline and no loss check on it.
+const settling=s=>Boolean(s?.settlementProvisional||s?.settlementCheck?.overnight);
 // Item A (the user, 2026-12-01: "Allow on the smallest figure." and "Buys are held to the smallest cash figure.";
 // artifacts/reviews/2026-12-01-phone-and-live-issues/itemA-design.md): while a Korean reading is in the overnight state
 // (held, or used provisionally after the bound or with none earlier), the funding check uses the smallest of the fresh
@@ -134,4 +160,4 @@ class UsBalanceHold {
     return {balance:snapshot,held:false,provisional:true,reason};
   }
 }
-module.exports={krCheck,BalanceHold,BOUND_MS,CORE,FIELDS,HOLD_BASIS,LOWER_BASIS,MOCK_BASIS,MISSING_BASIS,expectedCash,holdCash,fundingReading,usDebit,UsBalanceHold};
+module.exports={estimateKr,settling,ESTIMATE_REASON,UNESTIMATED_REASON,krCheck,BalanceHold,BOUND_MS,CORE,FIELDS,HOLD_BASIS,LOWER_BASIS,MOCK_BASIS,MISSING_BASIS,expectedCash,holdCash,fundingReading,usDebit,UsBalanceHold};

@@ -41,7 +41,9 @@ export function Connections({kis,kisBusy,onImport,onRefresh,onDisconnect,onNavig
   const providerCount=providers?[providers.aiConnected,providers.dartConnected,providers.pushConnected].filter(Boolean).length:0;
   const providerTone=providerFile?.error?'error':providerFile?.status==='connecting'?'warn':providerCount?'ok':'off';
   const holdingsAtKis=data?data.holdings.reduce((sum,row)=>sum+row.marketValue,0):0;
-  const kisCash=data?data.reportedTotal-holdingsAtKis:0;const settled=data?.settledCash??null;const unsettled=data?data.cash-(settled??kisCash):0;
+  // While KIS settles last night's trades the app works Korean cash out itself; KIS's own total stays KIS's here.
+  const kisTotal=data?.settlementEstimated?.reported.reportedTotal??data?.reportedTotal??0;
+  const kisCash=data?kisTotal-holdingsAtKis:0;const settled=data?.settledCash??null;const unsettled=data?data.cash-(settled??kisCash):0;
 
   const keyRow=(name:string,loaded:boolean|undefined,missing='Not set',hint?:string)=><Row block title={name} hint={hint}><StatusPill tone={loaded?'ok':'off'}>{loaded?'Loaded':missing}</StatusPill></Row>;
   return <div className="engine-settings">
@@ -53,14 +55,14 @@ export function Connections({kis,kisBusy,onImport,onRefresh,onDisconnect,onNavig
         {kis.error&&<div role="alert" className="notice error">{kisErrors[kis.error]??'Unable to query the account.'}{data?' The previous snapshot is retained; it may be stale.':''}</div>}
         {kisFile?.error&&!kis.error&&<div role="alert" className="notice error">{kisFile.error}</div>}
         <Row block title="Credential file" hint={kisFile?.name??'None imported'}><button className={data?'':'primary'} disabled={kisBusy} onClick={onImport}>{kisBusy?'Connecting…':data?'Import different credentials':'Import credentials and connect'}</button></Row>
-        {data&&<Row block title="Balance" hint={`${money(data.reportedTotal)} reported by KIS · ${data.holdings.length} Korean positions · checked ${new Date(data.timestamp).toLocaleTimeString('en-GB',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit'})} KST`}><span className="control-pair"><button disabled={kisBusy||!data} onClick={onRefresh}>Refresh balance</button><button className="link-button" onClick={()=>onNavigate('Holdings')}>View holdings →</button></span></Row>}
+        {data&&<Row block title="Balance" hint={`${money(kisTotal)} reported by KIS · ${data.holdings.length} Korean positions · checked ${new Date(data.timestamp).toLocaleTimeString('en-GB',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit'})} KST`}><span className="control-pair"><button disabled={kisBusy||!data} onClick={onRefresh}>Refresh balance</button><button className="link-button" onClick={()=>onNavigate('Holdings')}>View holdings →</button></span></Row>}
         <Row block title="At launch" hint={kisFile?.remembered?'Reconnects automatically':'Stays disconnected'}><span className="control-pair"><button disabled={busy||kisBusy||!kisFile?.remembered||kisFile.status==='connecting'} onClick={()=>void fileAction('kis','reconnect')}>Reconnect</button><button disabled={kisBusy||!data} onClick={onDisconnect} title="End this session. The remembered file still reconnects at the next launch.">Disconnect</button><button className="danger" disabled={busy||!kisFile?.remembered||kisFile.status==='connecting'} onClick={()=>void fileAction('kis','forget')} title="Disconnect and stop reconnecting at launch">Forget &amp; disconnect</button></span></Row>
         {data?<details className="inline-help reconciliation"><summary>Settled cash and why totals differ from Home</summary>
           <table><tbody>
             <tr><td>Korean holdings at KIS prices</td><td>{money(holdingsAtKis)}</td></tr>
             <tr><td>Cash counted by KIS (reported total − holdings)</td><td>{money(kisCash)}</td></tr>
-            <tr><th>KIS reported total</th><th>{money(data.reportedTotal)}</th></tr>
-            <tr><td>Settled (D+2) cash used by Home</td><td>{settled==null?'Not reported':money(settled)}</td></tr>
+            <tr><th>KIS reported total</th><th>{money(kisTotal)}</th></tr>
+            <tr><td>{data.settlementEstimated?'Settled cash worked out by the app while KIS updates last night\'s trades':'Settled (D+2) cash used by Home'}</td><td>{settled==null?'Not reported':money(settled)}</td></tr>
             <tr><td>Total deposit balance</td><td>{money(data.cash)}</td></tr>
             <tr><td>Still settling (deposit − settled cash)</td><td className={Math.abs(unsettled)>0?'warning-text':''}>{money(unsettled)}</td></tr>
           </tbody></table>

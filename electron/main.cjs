@@ -57,9 +57,10 @@ kisService.onQuote=quote=>{
 let kisState = {status:'disconnected',snapshot:null,error:null};
 // D4 (settlement-check.cjs): which Korean reading is used while KIS moves last night's settlement. heldReading is the new
 // KIS reading when the last consistent one is held in its place; settlementProvisional marks an overnight reading used
-// because none is held (it never sets the record's high or low, or a graph point).
+// because none is held (it never sets the record's high or low, or a graph point), with Korean cash worked out from KIS's
+// own parts (B1). The engine gets the reading used, or the new one while another is held, which sets nothing.
 let balanceHold=null;
-const useKr=snapshot=>{if(!balanceHold)return {snapshot};const r=balanceHold.accept(snapshot);return {snapshot:r.provisional?{...r.balance,settlementProvisional:r.reason}:r.balance,...(r.held?{heldReading:snapshot}:{})};};
+const useKr=snapshot=>{if(!balanceHold)return {snapshot};const r=balanceHold.accept(snapshot);return {snapshot:r.balance,...(r.held?{heldReading:snapshot}:{})};};
 // C1d-1 (W6): the same for U.S. readings while KIS moves a KRW-funded U.S. settlement (negative U.S. cash before the
 // exchange). usHeldReading is the new reading while the last consistent one is used: it is still stored as evidence,
 // and the settlement tracker, the loss check, the flow detector, the record and the graph never take it.
@@ -185,7 +186,7 @@ async function refreshKisBalance() {
   kisBusy=true;const generation=kisGeneration;
   try {
     const snapshot=await kisService.request('refresh');
-    if(generation===kisGeneration){kisState={status:'connected',...useKr(snapshot),error:null};live?.observeBalance(snapshot);noteShortsLive(snapshot);detectFlows();kisQuotes=new Map([...kisQuotes].filter(([symbol])=>snapshot.holdings.some(h=>h.symbol===symbol)));broadcastMarket();}
+    if(generation===kisGeneration){kisState={status:'connected',...useKr(snapshot),error:null};live?.observeBalance(kisState.heldReading??kisState.snapshot);noteShortsLive(snapshot);detectFlows();kisQuotes=new Map([...kisQuotes].filter(([symbol])=>snapshot.holdings.some(h=>h.symbol===symbol)));broadcastMarket();}
   } catch(error){if(generation===kisGeneration){kisState={...kisState,status:'error',error:kisErrorCode(error),...failedRequest('balance',error)};broadcastMarket();}}
   finally {kisBusy=false;}
   return kisState;
@@ -905,6 +906,7 @@ app.whenReady().then(async () => {
     try{if(automation.guardrails.state(automation.config).trippedToday)items.push({id:'guardrail',tone:'warning',title:'A guardrail stopped auto trading today',detail:'Check the guardrail event before starting again.',tab:'Engine settings',action:'View guardrails'});}catch{}
     try{const emergency=automation.emergencyState();if(emergency.active)items.push({id:'emergency',tone:'warning',title:'Daily loss limit reached',detail:'Emergency loss-reduction reviews are active.',tab:'Engine settings',action:'Open engine'});
       if(emergency.unavailableMarkets?.length)items.push({id:'loss-unavailable',tone:'warning',title:'Daily loss check unavailable: new buys restricted',detail:`${emergency.unavailableMarkets.map(m=>m==='US'?'U.S.':'Korea').join(' and ')}: the data the check needs could not be read. Sales and covers are not held back.`,tab:'Engine settings',action:'Open engine'});
+      for(const w of automation.lossWaits())items.push({id:'loss-waiting-'+w.market,tone:'warning',title:'Daily loss check is still waiting for KIS',detail:`${w.market==='US'?'U.S.':'Korea'}: KIS has not finished updating last night's trades${w.open?' and the market is open':''}, waiting since ${new Date(w.since).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit',timeZone:'Asia/Seoul'})} KST. A loss limit reached meanwhile would not be noticed. ${w.unopened?'The app cannot send Korean orders until KIS finishes or you stop and start auto trading; a stop hit meanwhile is refused and not tried again.':'Automatic new buys wait; sales and stops are sent as usual.'}`,tab:'KIS trading',action:'Open KIS trading'});
       if(emergency.lateMarkets?.length)items.push({id:'loss-late',tone:'warning',title:'Automatic new buys restricted for today',detail:`${emergency.lateMarkets.map(m=>m==='US'?'U.S.':'Korea').join(' and ')}: today's opening value could not be read, so an earlier loss cannot be ruled out. The loss since the value was read is still checked. Sales and covers are not held back.`,tab:'Engine settings',action:'Open engine'});}catch{}
     try{const b=automation.reviewBackoffState();if(b)items.push({id:'review-backoff',tone:'warning',title:'Automatic reviews paused after repeated failures',detail:`Until ${new Date(b.until).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit',timeZone:'Asia/Seoul'})} KST. ${b.lastRule??''} Your own reviews still run; order tracking continues.`,tab:'AI console',action:'See details'});}catch{}
     // The provider wait (OpenAI refusal fix R3): one item per waiting provider, with the next try; details behind More.

@@ -31,12 +31,16 @@ test('the console shows standalone notices such as a detected deposit as a Notic
 // was shown as a gain. Invented amounts, through the real reading hold and the real totals.
 test('a restart during KIS\'s overnight state: the corrected value is a new base, not a move',()=>{
   const {BalanceHold,krCheck}=require('../electron/settlement-check.cjs');const {combinePortfolio}=require('../electron/portfolio-view.cjs');
-  const reading=(projected,price=1000)=>{const raw={dnca_tot_amt:5000000,nxdy_excc_amt:projected,prvs_rcdl_excc_amt:projected,bfdy_buy_amt:0,thdt_buy_amt:0,bfdy_sll_amt:2000000,thdt_sll_amt:0,bfdy_tlex_amt:0,thdt_tlex_amt:0};const check=krCheck(raw);
+  const reading=(projected,price=1000,{sale=2000000,purchase=0}={})=>{const raw={dnca_tot_amt:5000000,nxdy_excc_amt:projected,prvs_rcdl_excc_amt:projected,bfdy_buy_amt:purchase,thdt_buy_amt:0,bfdy_sll_amt:sale,thdt_sll_amt:0,bfdy_tlex_amt:0,thdt_tlex_amt:0};const check=krCheck(raw);
     return {accountKey:'a',environment:'live',timestamp:new Date().toISOString(),raw,cash:5000000,settledCash:projected,holdings:[{symbol:'000001',name:'X',quantity:100,price,cost:1000}],...(check?{settlementCheck:check}:{})};};
-  const hold=new BalanceHold();let state=null;const seen=[];
+  let hold=new BalanceHold(),state=null;const seen=[];
   const show=snapshot=>{const r=hold.accept(snapshot);const value=combinePortfolio(r.balance,null,null).totals.KRW;const next=nextChange(state,value,'KR',provisionalFor({KR:r.provisional,US:false}));state=next.state;seen.push([value,r.provisional,next.delta]);};
   show(reading(5000000));show(reading(5000000,1010));show(reading(7000000,1010));show(reading(7000000,1010));show(reading(7000000,1020));
-  assert.deepEqual(seen,[[5100000,true,null],[5101000,true,null],[7101000,false,null],[7101000,false,0],[7102000,false,1000]]);
+  // The sale's cash is worked out from KIS's own parts (B1), so the value is right at once; still no move until KIS has netted it.
+  assert.deepEqual(seen.splice(0),[[7100000,true,null],[7101000,true,null],[7101000,false,null],[7101000,false,0],[7102000,false,1000]]);
+  // A purchase KIS had already taken from the deposit: the value was the low end, and the correction is not a move.
+  hold=new BalanceHold();state=null;show(reading(5000000,1000,{sale:0,purchase:2000000}));show(reading(5000000,1000,{sale:0}));show(reading(5000000,1010,{sale:0}));
+  assert.deepEqual(seen,[[3100000,true,null],[5100000,false,null],[5101000,false,1000]]);
 });
 test('a value that turns provisional shows no move either way, even at an unchanged value',()=>{
   let s=nextChange({value:100,basis:'b'},80,'b',true);assert.equal(s.delta,null,'into');

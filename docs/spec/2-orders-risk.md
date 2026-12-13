@@ -732,7 +732,11 @@ else is unchanged: account and environment, the U.S. reading's and the rate's fr
 losing shorts. A Korean reading that reaches the check on its own (an engine's prepared balance for a Korean buy) gets the same figure through the ledger's `krHold` (paired with the last consistent reading of the account), so Korean buys take the same rule. The U.S. buying power (`buyingPower.usd`, `fromKRWUSD`) also reads Korean cash this way. The reviews read the same figure: the U.S. `wonRule.roomUSD` is worked from it and carries `cashBasis`
 ("KIS is netting last night's settlement: the smallest of the deposit, the cash expected once KIS has netted it, and the
 last reading before"); the Korean context gets `buyingPower: {fundingCashKRW, cashBasis}` while it applies. The account
-value, the record and the graph keep the hold's rules (settlement-check.cjs D4). Limits: with no earlier reading the figure is min(deposit, expected cash); whether KIS has already debited a settling buy from that night's deposit is not known (not seen in a live reading), so the expected cash, which subtracts the listed buys from the deposit, is the bound that matters then. A reading that is not netted but not in the narrow overnight state (only the relation off, a trade today, or a CORE field missing) is not covered: it funds buys from the reported figures as before (the user is asked separately). The Korean review context's cash stays the engine's figure (the account value; also used for sizing and planGap) beside buyingPower.fundingCashKRW while the state lasts.
+value, the record and the graph keep the hold's rules (settlement-check.cjs D4).
+
+**The account value in that state** (found in live use; `estimateKr`, applied where the reading is accepted, `BalanceHold.accept`). With no earlier reading to hold (the app restarted or reconnected), or after 3 hours, the reading in use is provisional (`settlementProvisional`) and its Korean cash is worked out from its own parts (the expected D+2 cash above): `settledCash` and `reportedTotal` (holdings plus that cash) carry it, and every reader (the value, the reviews, the scout, the loss check, the order proposal's base) reads the same figure. With a sale listed it is one figure. With a purchase listed whether KIS has already taken it from the deposit is not known, so it is a range (`settlementEstimated`): the low end as if it had not, which every reader of a single figure gets, the high end as if it had. It is not worked out (the reading is used as KIS gave it, marked) when a trade or fee figure is missing, not a number or negative, or the account has a margin loan or a short, which is valued from KIS's net assets. The valuation built on any provisional Korean reading is not exact and says why. KIS's raw fields, the deposit and KIS's own two figures (`settlementEstimated.reported`, which the Connections page shows as KIS's) are kept, and the stored broker readings are unchanged. The funding check, the won room, the U.S. buying power, the daily record, the graph and the flow detector keep their own rules. Not covered: the fresh reading an order's send checks use, and the U.S. settlement debit first seen after a restart.
+
+**Limits of the funding check in that state.** With no earlier reading the figure is min(deposit, expected cash); whether KIS has already debited a settling buy from that night's deposit is not known (not seen in a live reading), so the expected cash, which subtracts the listed buys from the deposit, is the bound that matters then. A reading that is not netted but not in the narrow overnight state (only the relation off, a trade today, or a CORE field missing) is not covered: it funds buys from the reported figures as before (the user is asked separately). The Korean review context's cash stays the engine's figure (the account value; also used for sizing and planGap) beside buyingPower.fundingCashKRW while the state lasts.
 
 **Releases** — what frees a commitment:
 
@@ -1189,8 +1193,26 @@ determined here.
   `flows`, `:309-325`) and, for the U.S., for cash-free settlement corrections (`settlement`, `:354-361`).
 - `lossOf` (`:365-407`) evaluates the loss under several scenarios (low bounds, high bounds, uncertain money changes
   counted). Result: `breached` (every scenario), `ambiguous` (some), `unavailable` (something could not be read),
-  `late` + `restrictedForDay` (the baseline was taken after the day's first reading failed, with a limit set).
-- With the limit `off`, none of the restrictions below applies (`:369`, `:379`, `:404`).
+  `late` + `restrictedForDay` (the baseline was taken after the day's first reading failed, with a limit set),
+  `waiting` (KIS has not finished settling last night's trades, below), with `unopened` while the engine's day is still
+  an earlier one.
+- **While KIS settles last night's trades** (Korea only; found in live use; `settlement-check.cjs` `estimateKr`,
+  `settling`; `live-engine.cjs` `lossNow`, `lossWaiting`, `basisFrom`). The loss check and the day's baseline take
+  consistent readings only. A provisional reading, its cash worked out or not, never decides either: the worked-out figure
+  takes the deposit to hold every earlier settlement already, which is not proven for trades on consecutive days. While the
+  only figure is such a reading, or a new day has had none but such readings (held ones included), the check waits: no
+  breach is claimed, so it never stops auto trading or refuses Start. Start then opens the day without a baseline
+  (`baselineWaiting`), and the first consistent reading gives an ordinary baseline: not late, nothing restricted
+  afterwards. A loss between midnight and that reading is not measured, and a limit reached while waiting is not noticed
+  until then; a wait of 3 hours, or in the market's session, is put on Home's attention list. A day already pending (its
+  opening could not be read) stays pending and then late. A baseline an earlier version took from such a reading is left as
+  it is; it lasts that one trading day.
+- **What is sent while waiting.** With the day opened: sales, stops and covers as usual; automatic openings wait. With the
+  day not opened (`unopened`: the app has run past midnight and KIS has not finished), every Korean order is refused at the
+  send, yours and stops included (`DAILY_SESSION_SETUP_REQUIRED`, as before this rule), until a consistent reading or a
+  Start opens the day; this holds with the limit `off` too. An armed order that fires then, a stop included, is closed as
+  rejected, not tried again (known behaviour).
+- With the limit `off`, none of the restrictions below applies, waiting included (`:369`, `:379`, `:404`).
 
 **Responses** — setting `lossAction` (Engine settings → Guardrails; `guardrails.cjs:3`; default `review`;
 `src/Guardrails.tsx:11`):
@@ -1200,6 +1222,7 @@ determined here.
 | Breached | Emergency mode: reviews every 60 s (`automation.cjs:274`, `:1984`). Orders are **not** blocked | Same, plus AI opening orders are recorded but not proposed: "Guardrail: new buys are blocked…" (`:1140`); conditional buys rejected (`:1499`) | Auto trading stops for the day (`:1934` → `trip('auto-stopped')` → `auto-launch.stop`); Start refuses to restart (`auto-launch.cjs:13`) |
 | Ambiguous | no restriction | openings restricted (`:1143`, `:1500`) | openings restricted |
 | Unavailable | **openings restricted whatever the response** (`:1142`, `:1501`; engine `DAILY_LOSS_RESTRICTED`, `live-engine.cjs:218`) | same | same |
+| Waiting (KIS is settling) | **openings restricted whatever the response** ("Guardrail: KIS has not finished settling…"; engine `DAILY_LOSS_RESTRICTED`), only until KIS has finished. An armed buy that triggers is rejected; the switch `ARMED_BUY_WAITS_FOR_KIS` (automation.cjs, off) would keep it armed and check again every 5 minutes | same | same |
 | Late baseline | **automatic openings restricted for the rest of the day** (`:1141`, `:1502`) | same | same |
 
 Sales, repayments and covers are never held back. The user's own manual submissions are not held by

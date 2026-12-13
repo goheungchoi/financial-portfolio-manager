@@ -21,6 +21,7 @@
 // 2026-11-05: in-flight U.S. fills are no longer netted against KIS's aggregates (fix review of 34474f7).
 const VERSION='net-equity 2026-11-05';
 const STALE_MS=15*60000;
+const SC=require('./settlement-check.cjs');
 const sum=(rows,f)=>rows.reduce((n,r)=>n+f(r),0);
 const finite=v=>typeof v==='number'&&Number.isFinite(v);
 const at=s=>{const t=Date.parse(s?.timestamp??'');return Number.isFinite(t)?t:null;};
@@ -31,8 +32,12 @@ function equityOf(components){return {low:sum(components,c=>c.low),high:sum(comp
 function korea(k,{us,now,funding=null,inFlight=null,rate=null}){
   if(!k)return {currency:'KRW',available:false,reasons:['Korean balance not loaded']};
   const reasons=[],components=[];const long=k.holdings??[];
+  // B1: a reading KIS is still settling is never exact; its cash is worked out from KIS's own parts where they give it, as a
+  // range when a purchase is listed (settlement-check.cjs estimateKr).
+  const est=k.settlementEstimated??null;if(k.settlementProvisional)reasons.push(est?SC.ESTIMATE_REASON:SC.UNESTIMATED_REASON);
   const settled=finite(k.settledCash)?k.settledCash:null;
-  if(settled!=null)components.push(part('cash',settled,'observed','KIS projected settled cash (prvs_rcdl_excc_amt), Korean settlements netted'));
+  if(est)components.push(part('cash',est.low,'derived','Korean cash once KIS nets the listed trades: deposit less buys and fees, plus sales',{low:est.low,high:est.high,...(est.high>est.low?{note:'KIS may already have taken the listed purchase from the deposit'}:{})}));
+  else if(settled!=null)components.push(part('cash',settled,'observed','KIS projected settled cash (prvs_rcdl_excc_amt), Korean settlements netted'));
   else{components.push(part('cash',k.cash,'observed','KIS deposit cash (dnca_tot_amt); Korean trades awaiting settlement are not netted'));reasons.push('projected settled cash was not reported, so Korean trades awaiting settlement are not netted');}
   components.push(part('long',sum(long,h=>h.quantity*h.price),'observed','Korean holdings at their latest prices'));
   // U.S. buys awaiting settlement through integrated margin (electron/integrated-settlement.cjs).
@@ -81,7 +86,7 @@ function korea(k,{us,now,funding=null,inFlight=null,rate=null}){
     reasons.push('credit field meanings are not yet verified against the KIS contract (Stage 3), and accrued financing is not reported');
     return finish('KRW',k,components,reasons,{credit:{loanTotal:k.loanTotal??null,shortProceeds:k.shortProceeds??null,shortLiability,computedNet:computed,brokerNet},unverified:true},now,{reportedTotal:k.reportedTotal,grossTotal:k.grossTotal??null});
   }
-  return finish('KRW',k,components,reasons,{},now,{reportedTotal:k.reportedTotal,bridge:bridge(k,components)});
+  return finish('KRW',k,components,reasons,{},now,{reportedTotal:est?est.reported.reportedTotal:k.reportedTotal,bridge:bridge(k,components)});
 }
 // The Korean value against KIS's own total (tot_evlu_amt, projected cash plus holdings at the broker price), part by
 // part: holdings at the latest prices against the broker's prices, the cash in the broker's total against projected
@@ -166,7 +171,7 @@ function finish(currency,s,components,reasons,extra,now,broker){
   const missing=components.filter(c=>!finite(c.low)||!finite(c.high));if(missing.length)reasons.push(`not a number: ${missing.map(c=>c.name).join(', ')}`);
   const equity=missing.length?{low:null,high:null}:equityOf(components);
   const complete=!missing.length&&!reasons.some(r=>/not reported|not netted|not a number/.test(r));
-  return {currency,available:true,at:t,stale,complete,exact:complete&&!extra.unverified&&equity.high-equity.low<0.005,components,equity,broker,reasons,...extra};
+  return {currency,available:true,at:t,stale,complete,exact:complete&&!extra.unverified&&!(currency==='KRW'&&s.settlementProvisional)&&equity.high-equity.low<0.005,components,equity,broker,reasons,...extra};
 }
 // korea, us: the broker snapshots as the app holds them (holdings priced at the latest quotes); fx: {usdKRW, source,
 // timestamp}; inFlight: {buysUSD, sellsUSD} from fills KIS may not report yet. Returns both markets and the combined
