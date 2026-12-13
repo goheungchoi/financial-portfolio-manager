@@ -12,6 +12,9 @@ export function nextChange(previous,value,basis='',provisional=false){
 // Whether a market's total is built on a provisional reading (state.provisional, electron/main.cjs). The U.S. total uses
 // the U.S. reading only; the Korean one also deducts KRW the U.S. reading reports, so it and the sum use both.
 export function provisionalFor(provisional,market='all'){return Boolean(provisional&&(provisional.US||market!=='US'&&provisional.KR));}
+// The line under a total built on a provisional reading (Home, Portfolio); the phone uses the same words
+// (PROVISIONAL_NOTE, electron/phone-snapshot.cjs).
+export const PROVISIONAL_NOTE='KIS is still updating recent trades, so this value may be off for now.';
 // The source basis for the Home totals: which markets are included and how each holding is priced.
 export function priceBasis(rows,{krLoaded,withUS}){
   return `${krLoaded?'KR':''}${withUS?'+US':''}|`+rows.map(r=>`${r.symbol}:${r.priceSource??''}`).sort().join(',');

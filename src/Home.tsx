@@ -1,4 +1,4 @@
-import {priceBasis,provisionalFor} from './live-change.mjs';
+import {priceBasis,provisionalFor,PROVISIONAL_NOTE} from './live-change.mjs';
 import {useEffect,useState} from 'react';
 import {subscribeRuntime} from './runtimeFeed';
 import type {PortfolioState,PortfolioRow} from './UnifiedPortfolio';
@@ -46,6 +46,7 @@ export function HomeMetrics({state}:{state:PortfolioState}){
   return <div className="home-metrics">
     <section className="metric-card" aria-label="Combined equity"><small className={!both?'negative':undefined}>{title}</small><strong>{equity==null?'—':<LiveValue value={equity} format={krw} basis={basis} provisional={provisional}/>}</strong>
       <div className="metric-foot">{equity!=null&&<TickDelta value={equity} sample={sample} basis={basis} provisional={provisional}/>}<span title="Korea and U.S. account totals in their own currencies">{both?`${state.totals.KRW!=null?compact(state.totals.KRW):'—'} · ${state.totals.USD!=null?native(state.totals.USD,'USD'):'—'}`:'U.S. not loaded'}</span></div>
+      {equity!=null&&provisional&&<div className="metric-foot" aria-label="Value not final"><span>{PROVISIONAL_NOTE}</span></div>}
       {ranged&&v&&v.high!=null&&<div className="metric-foot" aria-label="Value range"><span>{krw(v.low!)} – {krw(v.high)}</span></div>}
       {ranged&&v&&v.high!=null&&<div className="metric-foot"><span>{plain(v.reasons)}</span></div>}
       {estimate&&v&&v.high!=null&&<details className="inline-help metric-details"><summary>Details</summary>{immaterial&&<p className="muted">{plain(v.reasons)}</p>}{v.high>v.low!&&<p className="muted">Range {krw(v.low!)} – {krw(v.high)}; the value shown is the low end.</p>}<ul className="muted">{v.reasons.map(r=><li key={r}>{r}</li>)}</ul></details>}

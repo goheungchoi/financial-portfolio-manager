@@ -209,6 +209,7 @@ tests/dry-run.test.cjs
 tests/note-staleness.test.cjs
 tests/schedule-observer.test.cjs
 tests/live-change.test.mjs
+tests/provisional-note.test.cjs
 tests/integrated-settlement.test.cjs
 tests/plan-correction.test.cjs
 tests/earnings-release.test.cjs

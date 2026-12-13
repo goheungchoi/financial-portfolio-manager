@@ -2021,7 +2021,8 @@ Stage P1, the command core (`electron/phone-core.cjs` `PhoneCore`, no network; a
     connects to Discord and no phone command can run.
   - Status (`statusText`): running or stopped (`autoTradingRuns`), the scope and whether the account is live or mock;
     the account value only with "Show amounts in snapshots" on (`config.phoneAmounts`; the combined value, else
-    Korea's); the last review (`lastRun`) and the next (`nextReviewAt`, "not while stopped" when stopped); the armed
+    Korea's), followed by "KIS is still updating recent trades, so this value may be off for now." only while it is
+    built on a provisional KIS reading; the last review (`lastRun`) and the next (`nextReviewAt`, "not while stopped" when stopped); the armed
     orders and whether they are watched (running: watched; stopped: `auto-launch.cjs watchedWords` while kept working,
     else "not watched until you start auto trading"); orders waiting for approval (status Ready and still inside their approval time, as Home counts them; an
     expired proposal stays Ready in the record but is not counted, found in live use) and with a lost KIS

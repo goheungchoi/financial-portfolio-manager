@@ -16,6 +16,10 @@ const won=v=>(v<0?'-':'')+'₩'+Math.round(Math.abs(v)).toLocaleString('en-US');
 const pct=v=>v==null||!Number.isFinite(v)?'n/a':(v>0?'+':'')+v.toFixed(2)+'%';
 const clip=(s,n)=>{s=String(s??'').replace(/[ \t]+/g,' ').trim();return s.length>n?s.slice(0,n-1)+'…':s;};
 const seoulTime=t=>new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(t);
+// Said with the account value while it is built on a reading KIS is still settling (portfolio.provisional, main.cjs); the
+// same words as on Home (PROVISIONAL_NOTE, src/live-change.mjs).
+const PROVISIONAL_NOTE='KIS is still updating recent trades, so this value may be off for now.';
+const isProvisional=p=>Boolean(p?.provisional?.KR||p?.provisional?.US);
 // Account figures shared by review and scout posts. daily: performance series points; intraday: today's samples.
 function portfolioFigures({portfolio,daily=[],intraday=[],previousClose=()=>null,amounts=true,today=seoulDate()}){
   // A value covering one market only is labelled so, never shown as the portfolio.
@@ -28,7 +32,7 @@ function portfolioFigures({portfolio,daily=[],intraday=[],previousClose=()=>null
   // Stage 3.4: when today's recorded day is settlement-affected (an accounting correction, or no return),
   // the change is labelled a value change, not performance.
   const affected=(daily.find(p=>p.day===today)?.settlement??[]).length>0;
-  const fields=[{name:partial?'Portfolio (Korea only)':estimate?'Portfolio (estimate)':'Portfolio',value:equity==null?'n/a':(amounts?won(equity)+' · ':'')+pct(todayPct)+(affected?' value change today (settlement-affected, not a return)':' today'),inline:true},
+  const fields=[{name:partial?'Portfolio (Korea only)':estimate?'Portfolio (estimate)':'Portfolio',value:equity==null?'n/a':(amounts?won(equity)+' · ':'')+pct(todayPct)+(affected?' value change today (settlement-affected, not a return)':' today')+(equity!=null&&isProvisional(portfolio)?'\n'+PROVISIONAL_NOTE:''),inline:true},
     {name:'Cash',value:equity>0?(amounts?won(cash)+' · ':'')+(cash/equity*100).toFixed(1)+'%':'n/a',inline:true}];
   if(movers.length)fields.push({name:'Holdings',value:movers.map(m=>`${clip(m.name,22)} ${m.day!=null?pct(m.day)+' today':pct(m.total)+' total'}${m.weight!=null?` · ${m.weight.toFixed(0)}%`:''}`).join('\n'),inline:false});
   // Chart lines: won values, or percent from the first point when amounts are hidden.
@@ -71,4 +75,4 @@ function pushRequest(url,data){
   }
   return {discord,body:JSON.stringify(discord?{content:text,allowed_mentions:{parse:[]}}:{content:text,text}),headers:{'content-type':'application/json'}};
 }
-module.exports={pushRequest,IntradayValues,portfolioFigures,tradeSnapshot,testSnapshot,discordEmbed};
+module.exports={PROVISIONAL_NOTE,isProvisional,pushRequest,IntradayValues,portfolioFigures,tradeSnapshot,testSnapshot,discordEmbed};

@@ -7,7 +7,7 @@
 // start(automation, token): the function the desktop's Start calls (main.cjs runtime:start), with every refusal in its own
 // words. The lost-order commands (P5): /orders lists the orders whose KIS reply was lost; /link and /nottaken, after the
 // PIN, run the desktop's linkUncertain and markNotTaken on one of them.
-const L=require('./auto-launch.cjs');
+const L=require('./auto-launch.cjs');const {PROVISIONAL_NOTE}=require('./phone-snapshot.cjs');
 const MODEL_NAMES={'gpt-6-luna':'GPT-6 Luna','gpt-6-sol':'GPT-6 Sol','gpt-6-astra':'GPT-6 Astra','claude-opus-5-5':'Claude Opus 5.5','claude-haiku-5-5':'Claude Haiku 5.5'};
 const CHANGED='Settings or account changed. Check the updated account label and try again.';
 const START_CONFIRM='Confirm below, then enter your PIN. This request ends in 2 minutes.';
@@ -16,11 +16,12 @@ const at=t=>Number.isFinite(t)&&t>0?new Date(t).toLocaleTimeString('en-GB',{hour
 const SCOPE={kis:'Korea',us:'U.S.',both:'Korea and U.S.',paper:'Paper'};
 const won=n=>'₩'+Math.round(n).toLocaleString('en-US');
 const plural=(n,one,many)=>`${n} ${n===1?one:many}`;
-// automation: the app's Automation. equity(): the account value in KRW, or null (for Status with amounts shown).
+// automation: the app's Automation. equity(): the account value in KRW, or null (for Status with amounts shown);
+// provisional(): whether that value is built on a reading KIS is still settling (phone-snapshot.cjs isProvisional).
 // Each line is read on its own: a getter that throws or gives an odd shape drops that line, never the reply (P3 review, 6).
 // A value that could not be read says so ("not known"), never a guess; with nothing read the reply is the last-resort
 // sentence (P3 follow-up B).
-function statusText(automation,{equity=()=>null}={}){if(!automation||typeof automation!=='object')return 'Status could not be read.';
+function statusText(automation,{equity=()=>null,provisional=()=>false}={}){if(!automation||typeof automation!=='object')return 'Status could not be read.';
   const a=automation;let c={};try{c=a.config&&typeof a.config==='object'?a.config:{};}catch{c={};}const lines=[];let known=0;
   const line=fn=>{try{const v=fn();if(typeof v==='string'&&v){lines.push(v);return true;}}catch{}return false;};
   const fact=fn=>{if(line(fn))known++;};
@@ -28,7 +29,8 @@ function statusText(automation,{equity=()=>null}={}){if(!automation||typeof auto
   if(running===null)line(()=>'Auto trading: not known.');
   else fact(()=>{let env=null;try{env=a.live?.getConnection?.()?.snapshot?.environment??null;}catch{}const kind=env==='live'?' (live account)':env==='mock'?' (mock account)':'';
     return `Auto trading: ${running?'running':'stopped'} · ${SCOPE[c.scope]??'—'}${kind}.`;});
-  if(c.phoneAmounts)fact(()=>{const v=equity();return Number.isFinite(v)?`Account value: ${won(v)}.`:null;});
+  if(c.phoneAmounts)fact(()=>{const v=equity();if(!Number.isFinite(v))return null;let p=false;try{p=provisional()===true;}catch{}
+    return `Account value: ${won(v)}.${p?' '+PROVISIONAL_NOTE:''}`;});
   if(running!==null)fact(()=>{let next=null;try{next=Number(a.nextReviewAt?.())||null;}catch{next=null;}const nextText=next?at(next):running?'none scheduled':'not while stopped';
     return `Last review: ${at(Number(a.lastRun))??'none yet'}. Next review: ${nextText}.`;});
   // Armed orders and whether they are watched now, in the words Home and Stop use.
@@ -221,7 +223,7 @@ const periodOf=t=>Number.isInteger(t?.horizonDays)&&t.horizonDays>0?`${t.horizon
 // Item 8 stage (c): "(was N days)" when the run before stated another period for the same stock (prev: that run's targets).
 const wasMark=(t,prev)=>{const o=(prev??[]).find(x=>x&&x.symbol===t.symbol);return o&&Number.isInteger(o.horizonDays)&&o.horizonDays>0&&o.horizonDays!==t.horizonDays?` (was ${o.horizonDays} days)`:'';};
 const targetLine=(t,prev=null)=>`${str(t.role,20)??'target'} · ${str(t.symbol,24)??'?'} ${str(t.name,60)??''}`.trim()+(periodOf(t)?` · ${periodOf(t)}${wasMark(t,prev)}`:'')+carriedMark(t);
-function createExecutor({automation,equity=()=>null,launch=L}){
+function createExecutor({automation,equity=()=>null,provisional=()=>false,launch=L}){
   const handling=new Set();// orders a /link or /nottaken is working on now: a second one waits its turn by refusing
   return {
     // The first step of a PIN command. /link and /nottaken: the order and what KIS showed, held by its id with the lines
@@ -232,7 +234,7 @@ function createExecutor({automation,equity=()=>null,launch=L}){
       try{const s=startSummary(automation);if(s.state.running||s.state.starting)return {ok:false,text:'Auto trading is already running.'};return {ok:true,text:s.text,held:{token:s.token,fingerprint:s.fingerprint}};}
       catch{return {ok:false,text:'What Start would start could not be read. Try again from the PC.'};}},
     async run(act){
-      if(act.command==='status')return statusText(automation,{equity});
+      if(act.command==='status')return statusText(automation,{equity,provisional});
       if(act.command==='orders'){try{return lostOrdersText(automation);}catch{return 'The orders could not be read. Try again, or check on the PC.';}}
       // Read-only: nothing changes, no alert.
       try{if(act.command==='decisions')return decisionsText(automation);if(act.command==='decision')return decisionText(automation,act.options?.n);

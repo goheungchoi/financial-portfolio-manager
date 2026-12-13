@@ -1069,7 +1069,8 @@ app.whenReady().then(async () => {
       log:(title,body)=>{try{automation.log(require('node:crypto').randomUUID(),'System',title,body);}catch{}},onPinChange:()=>phonePinView.drop(),
       // The outbox ignores a repeated id: the command and a counter beside the time keep two alerts in one millisecond apart.
       notify:(text,command)=>{try{automation.notify?.('phone-'+String(command)+'-'+Date.now()+'-'+(++phoneAlertSeq),text);}catch{}},
-      executor:require('./phone-commands.cjs').createExecutor({automation,equity:()=>{try{const t=portfolioState()?.totals;return Number.isFinite(t?.equityKRW)?t.equityKRW:Number.isFinite(t?.KRW)?t.KRW:null;}catch{return null;}}})});
+      executor:require('./phone-commands.cjs').createExecutor({automation,equity:()=>{try{const t=portfolioState()?.totals;return Number.isFinite(t?.equityKRW)?t.equityKRW:Number.isFinite(t?.KRW)?t.KRW:null;}catch{return null;}},
+        provisional:()=>require('./phone-snapshot.cjs').isProvisional(portfolioState())})});
     phoneControl.start(providers,path.join(app.getPath('userData'),'phone-state.json'));};
   phoneSync();
   // P6: the PIN is set, changed and unlocked on the desktop only. Each handler authorizes as the others do and takes
