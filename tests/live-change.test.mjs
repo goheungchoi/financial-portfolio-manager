@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
-import {nextChange,priceBasis} from '../src/live-change.mjs';
+import {nextChange,priceBasis,provisionalFor} from '../src/live-change.mjs';
 const require=createRequire(import.meta.url);
 test('opening the app: a holding moving from its balance price to a live quote settles silently; later moves still show',()=>{
   // The balance prices a holding at ₩57,900, the live quote a second later at ₩57,400.
@@ -26,4 +26,29 @@ test('the console shows a finished dry run as a dry run, not in progress',async(
 test('the console shows standalone notices such as a detected deposit as a Notice, not in progress',async()=>{
   const fs=await import('node:fs');const src=fs.readFileSync(new URL('../src/AiConsole.tsx',import.meta.url),'utf8');
   assert.match(src,/const notice=!dry&&!events\.some\(e=>\['Program','Agent','Context'\]\.includes\(e\.kind\)/);assert.match(src,/notice\?'Notice'/);assert.match(src,/dry\|\|notice\|\|standalone\?'done'/);
+});
+// Found in live use: the app was restarted while KIS had not yet netted a Korean sale, and the correction that followed
+// was shown as a gain. Invented amounts, through the real reading hold and the real totals.
+test('a restart during KIS\'s overnight state: the corrected value is a new base, not a move',()=>{
+  const {BalanceHold,krCheck}=require('../electron/settlement-check.cjs');const {combinePortfolio}=require('../electron/portfolio-view.cjs');
+  const reading=(projected,price=1000)=>{const raw={dnca_tot_amt:5000000,nxdy_excc_amt:projected,prvs_rcdl_excc_amt:projected,bfdy_buy_amt:0,thdt_buy_amt:0,bfdy_sll_amt:2000000,thdt_sll_amt:0,bfdy_tlex_amt:0,thdt_tlex_amt:0};const check=krCheck(raw);
+    return {accountKey:'a',environment:'live',timestamp:new Date().toISOString(),raw,cash:5000000,settledCash:projected,holdings:[{symbol:'000001',name:'X',quantity:100,price,cost:1000}],...(check?{settlementCheck:check}:{})};};
+  const hold=new BalanceHold();let state=null;const seen=[];
+  const show=snapshot=>{const r=hold.accept(snapshot);const value=combinePortfolio(r.balance,null,null).totals.KRW;const next=nextChange(state,value,'KR',provisionalFor({KR:r.provisional,US:false}));state=next.state;seen.push([value,r.provisional,next.delta]);};
+  show(reading(5000000));show(reading(5000000,1010));show(reading(7000000,1010));show(reading(7000000,1010));show(reading(7000000,1020));
+  assert.deepEqual(seen,[[5100000,true,null],[5101000,true,null],[7101000,false,null],[7101000,false,0],[7102000,false,1000]]);
+});
+test('a value that turns provisional shows no move either way, even at an unchanged value',()=>{
+  let s=nextChange({value:100,basis:'b'},80,'b',true);assert.equal(s.delta,null,'into');
+  s=nextChange(s.state,85,'b',true);assert.equal(s.delta,null,'within');
+  s=nextChange(s.state,85,'b',false);assert.equal(s.delta,null);assert.equal(s.state.provisional,undefined,'the mark ends with the reading');
+  s=nextChange(s.state,90,'b',false);assert.equal(s.delta,5,'the next real move shows');
+});
+test('which totals a provisional reading touches, and every live account total passes it',async()=>{
+  assert.deepEqual(['all','KR','US'].map(m=>provisionalFor({KR:true,US:false},m)),[true,true,false]);
+  assert.deepEqual(['all','KR','US'].map(m=>provisionalFor({KR:false,US:true},m)),[true,true,true]);
+  assert.equal(provisionalFor({KR:false,US:false}),false);assert.equal(provisionalFor(undefined),false,'an older state without the field');
+  const fs=await import('node:fs');const read=f=>fs.readFileSync(new URL('../'+f,import.meta.url),'utf8');
+  for(const f of ['src/Home.tsx','src/UnifiedPortfolio.tsx','src/LiveTrading.tsx'])for(const tag of read(f).match(/<(?:TickDelta|LiveValue)\b[^>]*>/g))assert.match(tag,/ provisional=/,f+': '+tag);
+  assert.match(read('electron/main.cjs'),/provisional:\{KR:Boolean\(kisState\.snapshot\?\.settlementProvisional\),US:Boolean\(usSnapshot\?\.settlementProvisional\)\}/);
 });
