@@ -155,6 +155,11 @@ class PerformanceHistory {
     // A correction read that fails is never taken as "no corrections" (stage 3.1 review, P2): every day of the U.S. and
     // combined series then has no return and no P/L, with the reason.
     let corrections=new Map(),failed=null;if(kind!=='KRW'&&this.corrections)try{corrections=this.corrections(account,history);if(!(corrections instanceof Map))throw new Error('CORRECTIONS_INVALID');}catch(e){corrections=new Map();failed=`settlement corrections could not be read (${String(e?.message??e).slice(0,80)})`;}
+    // R2 (2026-12-16): a day's stored count of open funding routes is checked against the recorder now: the day stays an
+    // estimate while a group open on it is still open (reported at or before the day's last reading), and is plain once
+    // they all settled. An unmatched group (its payment never fully found) marks every day from its report to its end with
+    // its own reason, with or without a stored count. No recorder, or an unreadable one: the stored count, as before.
+    let routes=null;if(kind!=='COMBINED'&&this.fundingRoutes)try{const r=this.fundingRoutes(account);if(r&&Array.isArray(r.open)&&Array.isArray(r.unmatched))routes=r;}catch{}
     for(const row of history){
       lastFx=row.fx??lastFx;const recorded=kind==='KRW'?row.KRW?.equity:kind==='USD'?row.USD?.equity:row.equityKRW;if(!Number.isFinite(recorded))continue;
       // The valuation corrections in force for the day (S4a: historical restatements are gone).
@@ -194,9 +199,11 @@ class PerformanceHistory {
       // pending (stage 3.4 review, CN5): U.S. buys awaiting settlement evidence during the day; a payment made meanwhile is
       // counted twice until it is matched or reconciled, so the day's return is shown but not verified.
       // C1d-2 (M8): a day with a U.S. buy whose funding route KIS had not shown is an estimate in the market series.
-      const routeOpen=kind!=='COMBINED'&&Boolean(row.fundingRoute?.open)&&Boolean(previous);
-      const settlement=[...(previous&&cx?.pending||routeOpen?['pending']:[]),...(cx?.items?.length?['corrected']:[]),...(lost||blocked.length?['unavailable']:[])];
-      points.push({day:row.day,value,...(adj?{recorded,adjustment:adj}:{}),...(settlement.length?{settlement}:{}),...(previous&&cx?.pending?{pendingObligation:cx.pending}:{}),...(routeOpen?{fundingRouteOpen:true}:{}),flow:netFlow,...(cx?.items?.length?{correction,correctionItems:cx.items,correctionLabel:'accounting correction, not investment return'}:{}),
+      const routeDay=kind!=='COMBINED'&&Boolean(row.fundingRoute?.open)&&Boolean(previous),seen=g=>!(g.reportedAt>row.at);
+      const routeUnknown=kind!=='COMBINED'&&Boolean(previous)&&Boolean(routes?.unmatched.some(g=>seen(g)&&(!Number.isFinite(g.endedAt)||seoulDate(g.endedAt)>=row.day)));
+      const routeOpen=routeDay&&(!routes||routes.open.some(seen));
+      const settlement=[...(previous&&cx?.pending||routeOpen?['pending']:[]),...(routeUnknown?['routeUnknown']:[]),...(cx?.items?.length?['corrected']:[]),...(lost||blocked.length?['unavailable']:[])];
+      points.push({day:row.day,value,...(adj?{recorded,adjustment:adj}:{}),...(settlement.length?{settlement}:{}),...(previous&&cx?.pending?{pendingObligation:cx.pending}:{}),...(routeOpen||routeUnknown?{fundingRouteOpen:true}:{}),flow:netFlow,...(cx?.items?.length?{correction,correctionItems:cx.items,correctionLabel:'accounting correction, not investment return'}:{}),
         ...(lost||blocked.length?{unavailable:[...(lost?[failed]:[]),...blocked]}:{}),
         ...(noBase?{returnOnly:true}:{}),...(offset?{returnBase}:{}),dailyReturn,index,pnl,...(lost||(blocked.length&&!noBase)?{}:ranged),high:Number.isFinite(high)?high:value,low:Number.isFinite(low)?low:value,...(bandAdj?{bandCorrected:bandAdj.version??true,...(bandAdj.band.estimated?{bandEstimated:true}:{})}:{}),cash,unrealized,positions});
       if(previous&&cx?.items?.length&&Number.isFinite(cx.usd))netUSD+=cx.usd;previous={day:row.day,value,openUSD:kind==='KRW'?0:corrections.get(row.day)?.openUSD??0,fx:lastFx};
@@ -240,7 +247,7 @@ class PerformanceHistory {
 }
 // Stage 3.4: the days of a window the settlement treatment touched, by kind; null when none.
 // S2b (c): corrections count only while they have not netted to zero (correctionOpen).
-function affected(days){const n=k=>days.filter(p=>(p.settlement??[]).includes(k)&&(k!=='corrected'||p.correctionOpen)).length;const out={pending:n('pending'),corrected:n('corrected'),unavailable:n('unavailable')};return Object.values(out).some(Boolean)?out:null;}
+function affected(days){const n=k=>days.filter(p=>(p.settlement??[]).includes(k)&&(k!=='corrected'||p.correctionOpen)).length;const out={pending:n('pending'),corrected:n('corrected'),unavailable:n('unavailable'),...(n('routeUnknown')?{routeUnknown:n('routeUnknown')}:{})};return Object.values(out).some(Boolean)?out:null;}
 // Risk and attribution for the points from a start day: peak, trough, drawdowns, volatility, best and worst days,
 // daily P/L and the change in each holding's unrealized P/L.
 // Stage 3.4: an unavailable day breaks the time-weighted chain. The
@@ -359,6 +366,7 @@ function returnReliability({unconfirmed=[],checking=[],uncertainKRW=0,settlement
     ...(uncertainKRW>0?[`funding of ₩${Math.round(uncertainKRW).toLocaleString('en-US')} of unsettled U.S. buys is not yet known, so Korean value may be understated`]:[]),
     ...(settlement?.unavailable?[`${settlement.unavailable} recorded day${settlement.unavailable>1?'s have':' has'} no return (the account or the settlement tracker could not be read then); returns spanning ${settlement.unavailable>1?'them':'it'} are unavailable, not zero`]:[]),
     ...(settlement?.pending?[`${settlement.pending} day${settlement.pending>1?'s have':' has'} a U.S. buy still awaiting settlement: ${settlement.pending>1?'those returns are estimates':'that return is an estimate'} until it settles, by KIS evidence or after 3 business days`]:[]),
+    ...(settlement?.routeUnknown?[`${settlement.routeUnknown} day${settlement.routeUnknown>1?'s have':' has'} a U.S. buy whose payment KIS never fully showed: ${settlement.routeUnknown>1?'those returns stay estimates':'that return stays an estimate'}`]:[]),
     ...(settlement?.corrected?[`${settlement.corrected} day${settlement.corrected>1?'s include':' includes'} accounting corrections, kept out of returns`]:[])];
   return reasons.length?{reliable:false,reasons}:{reliable:true};
 }

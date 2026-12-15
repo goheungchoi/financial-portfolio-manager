@@ -343,6 +343,7 @@ tests/unopened-day-orders.test.cjs
 tests/settling-order-limits.test.cjs
 tests/corrected-day-range.test.cjs
 tests/review-totals-kept.test.cjs
+tests/route-estimate.test.cjs
 tests/grouped-fills.test.cjs
 tests/previous-review-time.test.cjs
 tests/etp-trail-tick.test.cjs

@@ -679,6 +679,8 @@ app.whenReady().then(async () => {
   performance.settlement=account=>inFlight.snapshot(account);
   // Item 9 section 4 (A): the held cash changes for the headline series.
   performance.held=account=>flowDetector.heldParts(account);
+  // R2: a day marked for an open U.S. funding route stays an estimate only while that route is open (funding-transfers.cjs routes).
+  performance.fundingRoutes=account=>fundingTransfers.routes(account);
   // S4a: historical restatements (stage 3.3/3.4: discovery, preview, approval) are gone.
   // Item B: a Korean buy's funding released by KIS's evidence (funding-ledger.cjs releaseEvidenceKR), from the Korean
   // reading in use (never a held or provisional one; the ledger also requires it consistent, of a Korean business day and

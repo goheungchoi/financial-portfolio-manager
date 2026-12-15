@@ -91,6 +91,13 @@ class FundingTransfers {
     if(!found)return null;const {g,head,tail}=found,hu=usd(head.reduce((n,p)=>n+p.usd,0));
     const a={...g,key:keyOf(head.map(p=>p.id)),orders:head.map(p=>p.id),usd:hu,reportedKRW:F,parts:head,splitFrom:g.key},b={...g,key:keyOf(tail.map(p=>p.id)),orders:tail.map(p=>p.id),usd:usd(g.usd-hu),reportedKRW:won(g.reportedKRW-F),parts:tail,splitFrom:g.key};
     this.db.prepare('DELETE FROM funding_transfers WHERE account=? AND key=?').run(account,g.key);this.put(account,a.key,a);this.put(account,b.key,b);return [a];}
+  // R2 (2026-12-16): for the performance series, the groups whose funding route is open now, with the time each was
+  // reported: those current() counts for the valuation's split (usOrders: 'us' groups and split groups KIS still reports),
+  // and those KIS settled before its payment was seen (awaiting-krw, awaiting-reversal: the route is still unknown; not
+  // awaiting-kr, whose route is known); and the unmatched ones (their payment was never fully found), with when they ended.
+  routes(account){const rows=this.rows(account),at=r=>Number.isFinite(r.reportedAt)?r.reportedAt:-Infinity;
+    return {open:rows.filter(r=>r.state==='us'||Number.isFinite(r.usShare)&&REPORTED.has(r.state)||r.state==='awaiting-krw'||r.state==='awaiting-reversal').map(r=>({key:r.key,reportedAt:at(r)})),
+      unmatched:rows.filter(r=>r.state==='unmatched').map(r=>({key:r.key,reportedAt:at(r),endedAt:Number.isFinite(r.expiredAt)?r.expiredAt:Infinity}))};}
   rows(account){return this.db.prepare("SELECT key,payload FROM funding_transfers WHERE account=? AND key<>'#meta'").all(account).map(r=>({key:r.key,...JSON.parse(r.payload)}));}
   meta(account){const r=this.db.prepare("SELECT payload FROM funding_transfers WHERE account=? AND key='#meta'").get(account);return r?JSON.parse(r.payload):null;}
   put(account,key,v){const {key:_k,...rest}=v;this.db.prepare('INSERT INTO funding_transfers VALUES(?,?,?) ON CONFLICT(account,key) DO UPDATE SET payload=excluded.payload').run(account,key,JSON.stringify(rest));}

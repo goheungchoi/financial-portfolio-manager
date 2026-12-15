@@ -11,7 +11,7 @@ const A='acct',K=s=>Date.parse(s+'+09:00'),r2=v=>Math.round(v*100)/100;
 function world({old=false,db=new DatabaseSync(':memory:')}={}){let t=0;const clock=()=>t;
   const perf=new PerformanceHistory(db,clock),fd=new FlowDetector(db,perf,clock),ft=new FundingTracker(db,clock),hold=new UsBalanceHold({clock});
   let f=new InFlight(db,clock),rec=old?null:new FundingTransfers(db,{performance:perf,clock});
-  const sc=performanceCorrections(db,{inFlight:f});perf.corrections=(a,rows)=>sc.byDay(a,rows);perf.settlement=a=>f.snapshot(a);
+  const sc=performanceCorrections(db,{inFlight:f});perf.corrections=(a,rows)=>sc.byDay(a,rows);perf.settlement=a=>f.snapshot(a);if(rec)perf.fundingRoutes=a=>rec.routes(a);
   const notes=[],seen={us:[]};fd.onNote=(a,b)=>notes.push(a);let used=null,lastKR=null;const out=[];
   const step=r=>{t=r.at;const ts=new Date(t).toISOString();
     const raw={accountKey:A+':US',environment:'live',timestamp:ts,cash:r.us.cash,...(r.us.pending?{pendingSaleProceeds:r.us.pending}:{}),fx:{usdKRW:r.fx,timestamp:ts},holdings:r.us.holdings,unsettled:{buyKRW:r.us.buyKRW??0,sellKRW:0},raw:{}};
@@ -72,10 +72,13 @@ test('P2 (a) with an app start between fill and report: the same as dense (K1 ne
   assert.deepEqual(flowList(w),flowList(dense));for(const k of ['KRW','USD'])assert.deepEqual(pnl(w,k),pnl(dense,k),k);
   const old=run(P2A(false),{old:true});assert.notDeepEqual(pnl(old,'KRW'),pnl(w,'KRW'),'before this step the sparse case showed the funding as P/L');
 });
-test('P2 (b) USD-paid: no flow, no non-market P/L, the days marked as an estimate',()=>{
+test('P2 (b) USD-paid: no flow, no non-market P/L; the day is an estimate while the buy is open and plain once it settled (R2)',()=>{
   const w=run(P2B);assert.deepEqual(flowList(w),[]);
   for(const k of ['KRW','USD'])for(const [d,v] of Object.entries(pnl(w,k)))assert.ok(Math.abs(v)<0.01,`${k} ${d} ${v}`);
-  const day=w.series('USD').find(p=>p.day==='2026-10-26');assert.equal(day.fundingRouteOpen,true);assert.ok(day.settlement.includes('pending'),'an estimate');
+  // R2: the buy settled, so 10-26 is no longer an estimate (before R2 it stayed one for good); without the recorder the
+  // stored mark stands, as before.
+  const day=w.series('USD').find(p=>p.day==='2026-10-26');assert.equal(day.fundingRouteOpen,undefined);assert.equal(day.settlement,undefined,'settled: plain');
+  {const keep=w.perf.fundingRoutes;w.perf.fundingRoutes=null;const old=w.series('USD').find(p=>p.day==='2026-10-26');w.perf.fundingRoutes=keep;assert.equal(old.fundingRouteOpen,true);assert.ok(old.settlement.includes('pending'),'without the recorder: the stored mark');}
   assert.equal(w.series('USD').find(p=>p.day==='2026-10-27').fundingRouteOpen,undefined,'settled: no longer marked');
   const old=run(P2B,{old:true});assert.equal(pnl(old,'KRW')['10-26'],-126205,'W4 before this step');
 });
