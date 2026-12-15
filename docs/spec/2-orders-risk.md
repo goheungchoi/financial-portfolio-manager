@@ -1413,6 +1413,45 @@ A trailing stop is an armed cash-share Sell (`stop_loss` or `take_profit`) with 
 - **Catch-up** after a gap of over 2 minutes (the app was closed, auto trading was off): daily highs since tracking
   stopped are applied, never the arming or fill day's bar; unreadable bars → retry in 5 minutes; a Korean capital change
   filed in the gap → no catch-up, with the reason (`catchUp`, `:96-110`; `automation.cjs:1577-1591`).
+- **U.S. catch-up: completed days only** (R6, 2026-12-16). KIS's U.S. daily bar of the current New York day holds
+  pre-market and after-hours prices, so a U.S. catch-up uses only bars dated before that day, before the open, in the
+  session and after the close alike. The days of gap catch-ups (only U.S. trading days, `usSession`; not before
+  `catchUpFrom`) are stored as due, `catchUpDue` {day: the earliest, last: the latest}, and caught up at the first check
+  on a later New York day with no new gap needed (`due`, `trackTrailing`); a gap whose read fails marks its day at once.
+  With the earliest day's bar there, the days through yesterday are covered and only today stays due, except a later
+  trading day of the range whose bar is still missing, which stays due; without it the range is retried every 5
+  minutes and its earliest day dropped after 5 calendar days. A due catch-up does not make its own day due, except the
+  retry of one whose read failed; a restart while due still starts from the earliest day (`catchUpStart`). A
+  replacement with the same trail, active or not, carries the due days, an unfinished catch-up and the days counted by
+  their close (`carried`: those days count although they are before the new `catchUpFrom`; the old stop was armed on
+  them); a different trail starts afresh. Trailing switched off and on clears the due days, and a day before
+  `catchUpFrom` is not due unless carried. A stale research answer (the fresh read failed, the cache was kept) is not a
+  read: `dailyBars` gives null and the catch-up retries (`freshBars`, `main.cjs`). Korea changes in two ways only: a
+  stale answer is retried, and a stop whose fill had no price can start from a completed day's high at a catch-up.
+  Otherwise Korea is unchanged: its daily bars are KRX's (`FID_COND_MRKT_DIV_CODE` `J`, `kis-client.cjs` `getDailyHistory` → `dailyPage`),
+  without NXT prices. ATR(14) already leaves out today's bar (`trailAtr`; it can read a cached bar of yesterday that was
+  unfinished when read, six-hour cache: left as is). Effect: a U.S. trailing stop can sit slightly lower and sell later
+  than before; a high made while the app was closed counts from the next trading day; a stop armed outside the session
+  counts that day's own close once the day is complete.
+- **Arming a U.S. trail** (R6). The high starts at the review's quote when it is a regular-session price of the regular
+  venue by its own time (`regularPrice`: the app's session test, or within the 10 minutes before the close the test
+  leaves out). Otherwise (a KIS daytime-venue quote, or one from outside the session) it starts at the lower of that
+  price and the last completed day's close, read after that day ended (`trailLastClose`, the cache row's time;
+  `startedFrom` `close`): never above a regular close, never above the price, so it does not fire at once because of an
+  old close. Replacing an active trail with another distance: the lower of the price and the higher of the old high and
+  that close. From 16:00 to midnight New York the last completed close is the day before's, so the U.S. trading days
+  that close does not cover, through the arming day (at most 5), are kept (`closeDue` {days, cap: the arming price}):
+  once such a day is complete, the lower of the cap and that day's CLOSE may raise the high or start the trail, never
+  that day's high (it was before the arming); each day dropped after 5 calendar days, also when it is due for a gap.
+  Not for an activateAt trail or one waiting for its purchase. Before arming, the bars are read fresh when the cached
+  read is from an earlier New York day (`warmTrail`); if that read fails, the days the cached close does not cover are
+  kept the same way. With no such close it starts at the first accepted quote or completed day's high (`startOnQuote`; the level
+  is the floor until then; the review's `trail.notStarted`, the tool reply and the desk say so; position memory says "the
+  trail had not started; the floor applied" for any trail with no high, activateAt not reached included). Daily bars are
+  read before arming any U.S. trail (`warmTrail`). A replacement with the same trail keeps its carried high
+  and ignores a price from outside the session. The trail's checks (distance, activateAt) still use the quote's price.
+  A plan stop starting from its fill price is unchanged, also a fill in the daytime session (the price paid). A level
+  already raised by such a price stays (it never falls).
 - With `trailingStops` switched off later, existing ones stay armed at their current level as fixed stops
   (`trailView`, `agent-desk.cjs:28-33`).
 

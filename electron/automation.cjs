@@ -237,7 +237,7 @@ class Automation {
     // on again they resume from the next quotes (no catch-up of the off time). The two-check memory starts afresh.
     if(Boolean(next.trailingStops)!==Boolean(this.config.trailingStops)){this.trailMemory=new Map();this.trailSeen=new Map();
       // Switched on again (ruling 5): the off time is not caught up; daily bars count only from the next day.
-      if(next.trailingStops)try{const T=require('./trailing-stops.cjs'),now=Date.now();for(const o of this.desk.orders(this.watchScope()))if(o.trail&&!o.trail.awaitingFill){const day=T.dayOf(now,T.marketOf(o.symbol));this.desk.update(o,{trail:{...o.trail,watchedDay:day,watchedAt:now,catchUpFrom:[o.trail.catchUpFrom,T.nextDay(day)].filter(Boolean).sort().at(-1),resumedAt:now}});}}catch{}
+      if(next.trailingStops)try{const T=require('./trailing-stops.cjs'),now=Date.now();for(const o of this.desk.orders(this.watchScope()))if(o.trail&&!o.trail.awaitingFill){const day=T.dayOf(now,T.marketOf(o.symbol));this.desk.update(o,{trail:{...o.trail,watchedDay:day,watchedAt:now,catchUpFrom:[o.trail.catchUpFrom,T.nextDay(day)].filter(Boolean).sort().at(-1),resumedAt:now,...(o.trail.catchUpDue?{catchUpDue:null}:{})}});}}catch{}
       if(!next.trailingStops)try{const n=this.desk.orders(this.watchScope()).filter(o=>o.trail).length;if(n)this.log(randomUUID(),'System','Trailing stops paused',`${n} trailing ${n===1?'stop stays armed at its current level':'stops stay armed at their current levels'}.`);}catch{}}
     if(next.alertTrial!==this.config.alertTrial){if(next.alertTrial==='on'){this.alertTrial.start({scope:this.watchScope(),markets:require('./market-hours.cjs').marketsFor(next.scope)});this.log(randomUUID(),'System','Watchlist alert trial started','Price reviews now come from the selective watchlist rules; the current rule runs in shadow. Every other trigger and all protection are unchanged.');}
       else{const t=this.alertTrial.end('turned off');if(t)this.log(randomUUID(),'System','Watchlist alert trial stopped','Turned off. Price reviews come from the current rule again.');}}
@@ -2235,7 +2235,7 @@ class Automation {
         if(args?.action!=='cancel'&&args?.side==='Buy'){const sym=String(args.symbol??'').trim().toUpperCase();const refused=this.leveragedEntryRefusal(/:/.test(sym)?this.usLive:this.live,sym,'Buy');if(refused)return {status:'rejected',reason:refused};
           // The buy-back block: a conditional buy of a stock you sold outside the app is not armed.
           // Arming is refused only on a known block; while the list cannot be known, a fire waits at propose.
-          {const engine=/:/.test(sym)?this.usLive:this.live;const b=engine?require('./buyback.cjs').check(engine,sym,/:/.test(sym)?'US':'KR'):null;if(b&&!b.unknown)return {status:'rejected',reason:require('./buyback.cjs').refusal(b)};}}if(args?.trail?.atrMultiple!=null)await this.warmSeries([String(args.symbol??'')]);const reply=this.desk.setOrder(scope,args,{config:this.config,universe,quotes:context.quotes??[],reviewId,positions:context.positions??null,atr:sym=>this.trailAtr(sym),linkFilled:l=>this.linkedPurchase({symbol:args?.symbol,linkedBuy:l})?.filled??0,lot:args?.action!=='cancel'&&args?.credit?this.creditLot(args,{quantity:args.quantity}):null});if(reply.replaced)this.logStopReplaced(scope,reviewId,reply.replaced,reply.id);if(reply.status==='armed'){await this.warmSeries(this.desk.orders(scope).find(o=>o.id===reply.id).symbols);const o=this.desk.orders(scope).find(x=>x.id===reply.id);count(()=>use.item('conditionalOrder',reply.id,o?.conditions));const check=formula.checkConditions(o.conditions,o.combine,this.formulaData(context.quotes??[]));reply.currentValues=check.results.map(r=>({expr:r.expr,actual:r.actual,met:r.met,...(r.error?{error:r.error}:{})}));if(check.met)reply.warning='The conditions are already met; it will fire on the next check while auto trading is on and the market is open.';{const note=this.priceCheckNote(o);if(note)reply.priceChecks=note;}if(o.trail){reply.trail={level:o.trail.level,high:o.trail.high,active:o.trail.active,distance:o.trail.kind==='pct'?`${o.trail.pct}%`:o.trail.distance};if(!reply.renewed)this.log(o.id,'System',`Trailing stop armed · ${o.symbol}`,require('./trailing-stops.cjs').armedText(o));}}return reply;},
+          {const engine=/:/.test(sym)?this.usLive:this.live;const b=engine?require('./buyback.cjs').check(engine,sym,/:/.test(sym)?'US':'KR'):null;if(b&&!b.unknown)return {status:'rejected',reason:require('./buyback.cjs').refusal(b)};}}if(args?.trail!=null&&/:/.test(String(args.symbol??'')))await this.warmTrail(String(args.symbol));else if(args?.trail?.atrMultiple!=null)await this.warmSeries([String(args.symbol??'')]);const reply=this.desk.setOrder(scope,args,{config:this.config,universe,quotes:context.quotes??[],regular:this.trailRegular(),lastClose:(sym,at)=>this.trailLastClose(sym,at),reviewId,positions:context.positions??null,atr:sym=>this.trailAtr(sym),linkFilled:l=>this.linkedPurchase({symbol:args?.symbol,linkedBuy:l})?.filled??0,lot:args?.action!=='cancel'&&args?.credit?this.creditLot(args,{quantity:args.quantity}):null});if(reply.replaced)this.logStopReplaced(scope,reviewId,reply.replaced,reply.id);if(reply.status==='armed'){await this.warmSeries(this.desk.orders(scope).find(o=>o.id===reply.id).symbols);const o=this.desk.orders(scope).find(x=>x.id===reply.id);count(()=>use.item('conditionalOrder',reply.id,o?.conditions));const check=formula.checkConditions(o.conditions,o.combine,this.formulaData(context.quotes??[]));reply.currentValues=check.results.map(r=>({expr:r.expr,actual:r.actual,met:r.met,...(r.error?{error:r.error}:{})}));if(check.met)reply.warning='The conditions are already met; it will fire on the next check while auto trading is on and the market is open.';{const note=this.priceCheckNote(o);if(note)reply.priceChecks=note;}if(o.trail){reply.trail={level:o.trail.level,high:o.trail.high,active:o.trail.active,distance:o.trail.kind==='pct'?`${o.trail.pct}%`:o.trail.distance};if(!reply.renewed)this.log(o.id,'System',`Trailing stop armed · ${o.symbol}`,require('./trailing-stops.cjs').armedText(o));}}return reply;},
     };
   }
   // One console entry for a stop replaced in one step (step A-R): both ids and both levels. Never throws.
@@ -2554,6 +2554,16 @@ class Automation {
     this.guardrails.settleSlot(slot,unsent?'released':'used',{status:s,...(reason?{reason}:{})});}
   // ATR(14) for a trailing stop's distance (T2): completed daily bars only, so a bar of the exchange's current day is left
   // out. {value, date of the last bar used} or null.
+  // R6: the regular-session test the trailing high uses (trackTrailing), for the price a trail starts from at arming.
+  trailRegular(){const {regularOpen}=require('./market-hours.cjs');return (market,t)=>{const closed=new Set([...(this.closedDays??[]),...(this.officialClosedDays?.()??[])]);return regularOpen(market,t,closed);};}
+  // R6 review A: the last completed U.S. day's close, from a daily read made after that day ended (the cache row's time);
+  // null without one.
+  trailLastClose(symbol,now=Date.now()){try{const T=require('./trailing-stops.cjs'),c=this.series?.cached?.(symbol),bars=c?.value?.closes;if(!Array.isArray(bars)||!Number.isFinite(c?.at))return null;
+    const today=T.dayOf(now,'US'),readDay=T.dayOf(c.at,'US'),bar=bars.filter(b=>typeof b?.date==='string'&&b.date<today&&b.date<readDay&&b.close>0).at(-1);return bar?{close:Number(bar.close),date:bar.date}:null;}catch{return null;}}
+  // Round 2, point 2: before a U.S. trail is armed, the daily bars are read fresh when the cached read is from an earlier New
+  // York day (an evening read does not cover that day as complete); otherwise the usual warm-up.
+  async warmTrail(symbol){const T=require('./trailing-stops.cjs');if(!/:/.test(symbol))return this.warmSeries([symbol]);
+    try{const c=this.series?.cached?.(symbol);if(!Number.isFinite(c?.at)||T.dayOf(c.at,'US')<T.dayOf(Date.now(),'US'))await this.series?.ensure(symbol,true);else await this.series?.ensure(symbol);}catch{}}
   trailAtr(symbol){try{const T=require('./trailing-stops.cjs');const bars=this.series?.closes(symbol);if(!Array.isArray(bars))return null;const today=T.dayOf(Date.now(),T.marketOf(symbol));
     const done=bars.filter(b=>String(b?.date??'')<today);const v=require('./indicators.cjs').atr(done,14);return Number.isFinite(v)&&v>0?{value:Math.round(v*10000)/10000,date:done.at(-1)?.date??null}:null;}catch{return null;}}
   // One tracking step for every armed trailing stop (electron/trailing-stops.cjs, step T1): regular-session quotes only,
@@ -2569,8 +2579,9 @@ class Automation {
       const seen=this.trailSeen.get(o.id),gap=!seen||now-seen.stepAt>T.GAP_MS;const s={stepAt:now,acceptedAt:seen?.acceptedAt??null,regularSince:regular(now)?(seen?.regularSince??now):null};this.trailSeen.set(o.id,s);
       // After a gap (app started, auto trading resumed, a long pause), or a catch-up whose bars could not be read and whose
       // retry is due: the catch-up runs first; the order is not tracked until it is done.
-      const retry=o.trail.catchUp?.status==='unavailable'&&now>=(o.trail.catchUp.retryAt??0);
-      if((gap||retry)&&!this.trailCatching.has(o.id)){void this.catchUpTrail(o.id,{scope,from:gap?(seen?.stepAt??o.trail.watchedAt):null,now});continue;}
+      // R6: a U.S. day still due (its bar was unfinished at the last catch-up) is caught up at the first check on a later day.
+      const retry=o.trail.catchUp?.status==='unavailable'&&now>=(o.trail.catchUp.retryAt??0),due=T.due(o.trail,market,now);
+      if((gap||retry||due)&&!this.trailCatching.has(o.id)){void this.catchUpTrail(o.id,{scope,from:gap?(seen?.stepAt??o.trail.watchedAt):null,now});continue;}
       if(this.trailCatching.has(o.id))continue;
       const quote=quotes.find(q=>q.symbol===o.symbol),accepted=T.usable(quote,{market,now,regular});if(accepted)s.acceptedAt=now;
       const r=T.step(o,quote,{now,regular,memory:this.trailMemory,etp:this.desk.etp(o.symbol)});
@@ -2610,7 +2621,7 @@ class Automation {
       const blocked=this.capitalChange(o.symbol,start,T.dayOf(now,T.marketOf(o.symbol)));let bars=null;if(!blocked)try{bars=await this.dailyBars?.(o.symbol)??null;}catch{bars=null;}
       const fresh=this.desk.orders(scope).find(x=>x.id===id);if(!fresh?.trail)return;
       let price=null;try{price=this.liveQuotes().find(q=>q.symbol===fresh.symbol)?.price??null;}catch{}
-      const r=T.catchUp(fresh,bars,{now,from,price,blocked,etp:this.desk.etp(fresh.symbol)});this.desk.update(fresh,r.patch);for(const e of r.events)this.log(id,'System',e.title,e.body);}
+      const r=T.catchUp(fresh,bars,{now,from,price,blocked,etp:this.desk.etp(fresh.symbol),exchangeDay:T.usTradingDay});this.desk.update(fresh,r.patch);for(const e of r.events)this.log(id,'System',e.title,e.body);}
     catch{}finally{this.trailCatching.delete(id);}}
   // A known change in the share count of a Korean listing between two days (review D): a rights issue, bonus issue,
   // capital reduction, split or reverse split filed on OpenDART from 60 days before the gap. Daily highs are adjusted
@@ -2713,9 +2724,9 @@ class Automation {
       // The price the trail is checked against (found in live use): the review's own quote, then the price the
       // purchase was placed at, then the app's live quotes, which hold only stocks already held (main.cjs), so a stock
       // bought for the first time had none there and its trail was refused.
-      if(wants){let price=null;const own=Number((quotes??[]).find(q=>q?.symbol===decision.symbol&&!q.stale)?.price);
-        if(own>0)price=own;else if(Number(placedAt)>0)price=Number(placedAt);else try{price=this.formulaData(this.liveQuotes()).price(decision.symbol);}catch{}
-        stop=this.desk.setOrder(scope,{...args,trail:{pct:p.trailPct??null,atrMultiple:p.trailAtrMultiple??null,activateAt:null}},{...opts,quotes:price>0?[{symbol:decision.symbol,price}]:[],atr:sym=>this.trailAtr(sym)});
+      if(wants){let price=null,q0=null;const ownQ=(quotes??[]).find(q=>q?.symbol===decision.symbol&&!q.stale),own=Number(ownQ?.price);
+        if(own>0){price=own;q0=ownQ;}else if(Number(placedAt)>0)price=Number(placedAt);else try{price=this.formulaData(this.liveQuotes()).price(decision.symbol);}catch{}
+        stop=this.desk.setOrder(scope,{...args,trail:{pct:p.trailPct??null,atrMultiple:p.trailAtrMultiple??null,activateAt:null}},{...opts,quotes:price>0?[q0??{symbol:decision.symbol,price}]:[],atr:sym=>this.trailAtr(sym),regular:this.trailRegular(),lastClose:(sym,at)=>this.trailLastClose(sym,at)});
         if(stop.status!=='armed'){const fixed=this.desk.setOrder(scope,args,opts);if(fixed.status==='armed'){trailNotUsed=stop.reason??'the trail was refused';stop=fixed;}}}
       else stop=this.desk.setOrder(scope,args,opts);
       if(stop.status==='armed'){this.log(reviewId,'Tool','Stop-loss armed from the plan',JSON.stringify(stop));const o=this.desk.orders(scope).find(x=>x.id===stop.id);

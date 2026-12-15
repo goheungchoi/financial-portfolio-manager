@@ -30,7 +30,7 @@ const describe=e=>e?.code?`${e.code}${e.detail?`: ${e.detail}`:''}`:'INVALID';
 function trailView(o,config){const T=require('./trailing-stops.cjs'),t=o.trail,market=T.marketOf(o.symbol),iso=v=>Number.isFinite(v)?new Date(v).toISOString():null;
   const at=v=>`${T.dayOf(v,market)} ${new Intl.DateTimeFormat('en-GB',{timeZone:market==='US'?'America/New_York':'Asia/Seoul',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(v))}`;
   return {distance:t.kind==='pct'?`${t.pct}%`:`${t.distance} (${t.atrMultiple} x ATR14 ${t.atr} on ${t.atrDate})`,floor:t.floor,activateAt:t.activateAt,active:t.active,high:t.high,highAt:iso(t.highAt),level:t.level,
-    tracking:config?.trailingStops===true,untracked:(t.untracked??[]).map(u=>`${at(u.from)} to ${at(u.to)} ${market==='US'?'New York':'KST'}`),catchUp:t.catchUp??null,...(t.awaitingFill?{awaitingFill:true}:{}),...(t.notTrackedSince?{notTrackedSince:at(t.notTrackedSince)}:{}),...(t.highDay?{highDay:t.highDay}:{})};}
+    tracking:config?.trailingStops===true,untracked:(t.untracked??[]).map(u=>`${at(u.from)} to ${at(u.to)} ${market==='US'?'New York':'KST'}`),catchUp:t.catchUp??null,...(t.awaitingFill?{awaitingFill:true}:{}),...(t.startOnQuote&&!t.awaitingFill?{notStarted:'No regular-session price seen yet: the stop is the floor until one is.'}:{}),...(t.notTrackedSince?{notTrackedSince:at(t.notTrackedSince)}:{}),...(t.highDay?{highDay:t.highDay}:{})};}
 // An armed order as a review sees it (the scout reads the same view of a holding's orders: scoutAccount).
 function armedView(o,config){return {id:o.id,symbol:o.symbol,side:o.side,quantity:o.quantity,limitPrice:o.limitPrice,purpose:o.purpose,conditions:o.conditions,combine:o.combine,expires:new Date(o.expiresAt).toISOString(),...(o.linkedBuy&&!o.linkedBuy.settled?{protectsPurchase:o.linkedBuy.id}:{}),...(o.trail?{trail:trailView(o,config)}:{}),...(o.trailNotUsed?{trailNotUsed:o.trailNotUsed}:{})};}
 class AgentDesk {
@@ -108,7 +108,13 @@ class AgentDesk {
     if(activateAt!=null&&!(Number.isFinite(activateAt)&&activateAt>price&&activateAt>c[0].value))return {reason:'trail.activateAt must be above the current price and the floor, or null.'};
     return {spec:{pct,atrMultiple:mult,activateAt},floor:c[0].value,price,atr:a};}
   // linkFilled(link): the shares an open linked purchase has filled so far (they are in the holding already), or 0.
-  setOrder(scope,args,{config,universe,quotes,reviewId,lot=null,positions=null,link=null,atr=null,linkFilled=null}={}){
+  // regular(market, t) (R6): the regular-session test. With it, a U.S. trail starts its high from a regular-session quote of
+  // the regular venue (regularPrice); else from the lower of the quote and the last completed day's close (lastClose(symbol,
+  // now) -> {close, date}, a close read after its day ended), never above a regular close nor above the price; with no such
+  // close, at the first accepted quote or completed day (startOnQuote). Replacing an active trail with another distance:
+  // min(price, max(old high, that close)). The U.S. trading days that close did not cover, through today, count later by
+  // their close, capped at the price (closeDue; not for an activateAt trail or one waiting for its purchase).
+  setOrder(scope,args,{config,universe,quotes,reviewId,lot=null,positions=null,link=null,atr=null,linkFilled=null,regular=null,lastClose=null}={}){
     if(args?.action==='cancel'){const o=this.orders(scope).find(x=>x.id===args.id);if(!o)return fail('No armed order with that id.');this.write('conditional_orders',{...o,status:'cancelled',closedAt:this.clock(),closedBy:'agent'});return {status:'cancelled',id:o.id};}
     if(!config?.conditionalOrders)return fail('Conditional orders are turned off in Engine settings.');
     if(!isSymbol(args?.symbol)||universe&&!universe.includes(args.symbol))return fail('The symbol must be in the review universe.');
@@ -181,12 +187,24 @@ class AgentDesk {
     const now=this.clock();const o={id:'C-'+randomUUID().slice(0,6),scope,status:'armed',symbol:args.symbol,side:args.side,quantity:args.quantity,limitPrice:args.limitPrice,conditions:parsed.conditions.map(({ast,...c})=>c),symbols:parsed.symbols,combine:args.combine==='any'?'any':'all',purpose:args.purpose,reason:cut(args.reason,300),createdAt:now,expiresAt:now+hours*3600000,priceAtCreation:quote?.price??null,reviewId:reviewId??null,...(link?{linkedBuy:{id:String(link.id),market:link.market??null,quantity:linkTotal,v:2}}:{}),...(credit?{credit:{kind:credit.kind,loanDate:credit.loanDate,source:credit.source,account:lot.account??null}}:{}),...(replaced?{replaces:replaced.id}:{})};
     // A trailing stop (T2): the trail starts at the price. Replacing a trailing stop with the same kind, distance and
     // activateAt carries its high: the level is the highest of the new floor, the carried high's level and the old level.
-    if(trail){const T=require('./trailing-stops.cjs'),market=T.marketOf(args.symbol),prev=replaced?.trail;const carry=Boolean(prev?.active&&eq(prev.pct,trail.spec.pct)&&eq(prev.atrMultiple,trail.spec.atrMultiple)&&eq(prev.activateAt,trail.spec.activateAt));
-      const etp=this.etp(args.symbol);let t=T.create(trail.spec,{floor:trail.floor,price:trail.price,atr:trail.atr?.value??null,atrDate:trail.atr?.date??null,now,market,awaitingFill:Boolean(link),etp});
-      if(carry){const high=Math.max(prev.high,t.high??0);t={...t,active:true,high,highAt:high===prev.high?prev.highAt:now,untracked:prev.untracked??[],startedFrom:'carried'};t.level=Math.max(trail.floor,T.rawLevel(t,high,market,etp)??-Infinity,prev.level??-Infinity);}
+    if(trail){const T=require('./trailing-stops.cjs'),market=T.marketOf(args.symbol),prev=replaced?.trail;const same=Boolean(prev&&eq(prev.pct,trail.spec.pct)&&eq(prev.atrMultiple,trail.spec.atrMultiple)&&eq(prev.activateAt,trail.spec.activateAt)),carry=Boolean(same&&prev.active);
+      const etp=this.etp(args.symbol),inSession=market!=='US'||typeof regular!=='function'||T.regularPrice(quote,ts=>regular(market,ts),now);
+      let start=trail.price,priceOk=true,fromClose=false,closeDays=[];if(!inSession){let c=null;try{c=lastClose?.(args.symbol,now)??null;}catch{}const close=Number(c?.close);
+        const prevHigh=!same&&prev?.active&&prev.high>0?prev.high:null,base=Math.max(close>0?close:-Infinity,prevHigh??-Infinity);if(base>0){start=Math.min(trail.price,base);fromClose=true;}else priceOk=false;
+        // The U.S. trading days through today that this close does not cover (at most DUE_DAYS of them).
+        const today=T.dayOf(now,market);for(let d=today,n=0;n<T.DUE_DAYS&&!(close>0&&d<=c.date);d=T.addDays(d,-1),n++)if(T.usTradingDay(d))closeDays.unshift(d);
+        if(!(close>0))closeDays=closeDays.filter(d=>d===today);}
+      let t=T.create(trail.spec,{floor:trail.floor,price:start,atr:trail.atr?.value??null,atrDate:trail.atr?.date??null,now,market,awaitingFill:Boolean(link),etp,priceOk});if(fromClose&&!link)t.startedFrom='close';
+      if(!inSession&&!link&&trail.spec.activateAt==null&&!carry&&closeDays.length)t.closeDue={days:closeDays,cap:trail.price,retryAt:null};
+      // Carried: the high (a price from outside the session never raises it), and the days its catch-ups still owe (review R6 C).
+      if(carry){const high=inSession?Math.max(prev.high,t.high??0):prev.high;const {startOnQuote,...rest}=t;t={...rest,active:true,high,highAt:high===prev.high?prev.highAt:now,untracked:prev.untracked??[],startedFrom:'carried'};t.level=Math.max(trail.floor,T.rawLevel(t,high,market,etp)??-Infinity,prev.level??-Infinity);}
+      // The same trail, active or not (round 2, point 1): the days its catch-ups still owe and the days counted by their close.
+      if(same&&!link){if(typeof prev.catchUpDue?.day==='string')t.catchUpDue={...prev.catchUpDue,carried:true};if(prev.catchUp?.status==='unavailable')t.catchUp=prev.catchUp;
+        if(Array.isArray(prev.closeDue?.days)&&prev.closeDue.days.length){const days=[...new Set([...prev.closeDue.days,...(t.closeDue?.days??[])])].sort();t.closeDue={days,cap:t.closeDue?.cap??prev.closeDue.cap,retryAt:null};}}
       o.trail=t;o.conditions[0]={...o.conditions[0],value:t.level};}
     // The answer names the quantity armed (found in live use), and says why when it is not the one asked for.
-    const note=(capNote?capNote+' ':'')+(config.conditionalAutoSubmit&&config.autoSubmit?'It will be submitted automatically when the conditions are met and every check passes.':'When the conditions are met it becomes a proposal that waits for approval.');
+    const waiting=o.trail?.startOnQuote&&!o.trail.awaitingFill?`No regular-session price of ${o.symbol} seen yet: the stop is the floor until one is. `:'';
+    const note=(capNote?capNote+' ':'')+waiting+(config.conditionalAutoSubmit&&config.autoSubmit?'It will be submitted automatically when the conditions are met and every check passes.':'When the conditions are met it becomes a proposal that waits for approval.');
     if(!replaced){this.write('conditional_orders',o);return {status:'armed',id:o.id,quantity:o.quantity,expiresAt:new Date(o.expiresAt).toISOString(),note};}
     // One transaction (a savepoint, so it also nests inside a caller's transaction): both rows change, or neither.
     this.db.exec('SAVEPOINT replace_stop');

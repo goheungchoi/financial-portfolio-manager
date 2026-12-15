@@ -46,7 +46,7 @@ test('create, startFromFill and catchUp use the ETP step when told so',()=>{
 test('every caller passes the kind (agent-desk create and carry, the plan stop at its fill; automation fill, step, catch-up)',()=>{
   const fs=require('node:fs'),path=require('node:path'),src=f=>fs.readFileSync(path.join(__dirname,'..','electron',f),'utf8');const desk=src('agent-desk.cjs'),auto=src('automation.cjs');
   assert.equal((desk.match(/T\.create\([^;]*etp/g)??[]).length,2);assert.match(desk,/T\.rawLevel\(t,high,market,etp\)/);
-  assert.match(auto,/T\.startFromFill\(o,\{[^}]*etp:this\.desk\.etp\(o\.symbol\)\}\)/);assert.match(auto,/T\.step\(o,quote,\{[^}]*etp:this\.desk\.etp\(o\.symbol\)\}\)/);assert.match(auto,/T\.catchUp\(fresh,bars,\{[^}]*etp:this\.desk\.etp\(fresh\.symbol\)\}\)/);
+  assert.match(auto,/T\.startFromFill\(o,\{[^}]*etp:this\.desk\.etp\(o\.symbol\)\}\)/);assert.match(auto,/T\.step\(o,quote,\{[^}]*etp:this\.desk\.etp\(o\.symbol\)\}\)/);assert.match(auto,/T\.catchUp\(fresh,bars,\{[^}]*etp:this\.desk\.etp\(fresh\.symbol\)[,}]/);
 });
 
 test('catchUp at app start: the armed ETF stop rises with no quote and no new high, with one Journal line, once',()=>{

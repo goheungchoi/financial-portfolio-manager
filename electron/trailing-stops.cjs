@@ -36,10 +36,13 @@ function usable(quote,{market,now,regular}){if(!(quote?.price>0))return false;co
 // at the fill price (startFromFill). catchUpFrom: the first daily bar a catch-up may use: never the arming (or fill)
 // day's bar, which holds prices from before the stop existed (review C1).
 const nextDay=day=>new Date(Date.parse(day+'T00:00:00Z')+86400000).toISOString().slice(0,10);
-function create(spec,{floor,price,atr=null,atrDate=null,now,market,startHigh=null,awaitingFill=false,etp=false}){
-  const kind=spec.atrMultiple!=null?'atr':'pct',active=!awaitingFill&&spec.activateAt==null,high=active?(startHigh??price):null;
+// priceOk (R6, 2026-12-16): false when the price is not a regular-session one (a U.S. quote from another venue or outside
+// the session): the high then starts at the first accepted quote (startOnQuote), the level is the floor until then.
+function create(spec,{floor,price,atr=null,atrDate=null,now,market,startHigh=null,awaitingFill=false,etp=false,priceOk=true}){
+  const later=!awaitingFill&&spec.activateAt==null&&startHigh==null&&!priceOk;
+  const kind=spec.atrMultiple!=null?'atr':'pct',active=!awaitingFill&&spec.activateAt==null&&!later,high=active?(startHigh??price):null;
   const distance=kind==='atr'?Math.round(spec.atrMultiple*atr*10000)/10000:null;
-  const t={kind,pct:kind==='pct'?spec.pct:null,atrMultiple:kind==='atr'?spec.atrMultiple:null,atr:kind==='atr'?atr:null,atrDate:kind==='atr'?atrDate:null,distance,floor,activateAt:spec.activateAt??null,active,high:active?high:null,highAt:active?now:null,level:floor,watchedDay:dayOf(now,market),watchedAt:now,catchUpFrom:nextDay(dayOf(now,market)),untracked:[],catchUp:null,startedFrom:awaitingFill?'fill':startHigh!=null?'fill':'price',...(awaitingFill?{awaitingFill:true}:{})};
+  const t={kind,pct:kind==='pct'?spec.pct:null,atrMultiple:kind==='atr'?spec.atrMultiple:null,atr:kind==='atr'?atr:null,atrDate:kind==='atr'?atrDate:null,distance,floor,activateAt:spec.activateAt??null,active,high:active?high:null,highAt:active?now:null,level:floor,watchedDay:dayOf(now,market),watchedAt:now,catchUpFrom:nextDay(dayOf(now,market)),untracked:[],catchUp:null,startedFrom:awaitingFill?'fill':startHigh!=null?'fill':later?'quote':'price',...(awaitingFill?{awaitingFill:true}:{}),...(later?{startOnQuote:true}:{})};
   t.level=Math.max(floor,rawLevel(t,t.high,market,etp)??-Infinity);return t;}
 // The linked purchase filled (T3, ruling 4): the trail starts at the fill price, or at the first accepted quote when the
 // record has none (high null until then); the fill day's bar never counts in a catch-up.
@@ -51,6 +54,11 @@ const fmt=(v,market)=>market==='US'?Number(v).toFixed(2):Math.round(v).toLocaleS
 // before R5); one Journal line, once: the level then equals its rounding, so later checks do not rise again.
 const corrected=(order,t,next,market,etp)=>next.level>t.level&&next.high===t.high&&next.active===t.active?[{title:`Trailing stop level corrected · ${order.symbol}`,body:`Stop now ${fmt(next.level,market)}, was ${fmt(t.level,market)}: ${etp?'the ETF price step':'the price step'}; the high ${fmt(next.high,market)} is unchanged.`}]:[];
 const distanceText=(t,market)=>t.kind==='pct'?`${t.pct}%`:`${fmt(t.distance,market)} (${t.atrMultiple} × ATR ${fmt(t.atr,market)})`;
+// R6: whether a U.S. quote is a regular-session price of the regular venue, by its own time (a review's quote is minutes
+// old at arming): regular(t) is the app's session test, which ends 10 minutes before the close, so a quote of those last
+// 10 minutes counts too.
+function regularPrice(quote,regular,now){if(!(quote?.price>0)||(quote.venue??'regular')!=='regular'||quote.stale===true)return false;const ts=stamp(quote);
+  return Number.isFinite(ts)&&ts<=now+5000&&Boolean(regular(ts)||regular(ts-600000));}
 // One tracking step for an armed order with a trail. memory: a Map kept by the caller for this run (order id -> the last
 // accepted quote). Returns null (nothing to write) or {patch, events}; events are Journal lines {title, body}.
 function step(order,quote,{now,regular,memory,etp=false}){
@@ -79,6 +87,7 @@ function step(order,quote,{now,regular,memory,etp=false}){
   const [c0,...rest]=order.conditions;return {patch:{trail:next,conditions:[{...c0,value:level},...rest]},events};}
 // The text added to a fired trailing stop's Journal outcome.
 function firedText(order){const t=order?.trail;if(!t)return '';const market=marketOf(order.symbol);
+  if(t.startOnQuote)return ` Trailing: not started (no regular-session price yet); stop ${fmt(t.level,market)}, the floor.`;
   if(!t.active)return ` Trailing: not yet active (activateAt ${fmt(t.activateAt,market)}); stop ${fmt(t.level,market)}, the floor.`;
   return ` Trailing: high ${fmt(t.high,market)} on ${(t.highDay??dayOf(t.highAt,market)).slice(5)}${t.highDay?' (daily high)':''}, trail ${distanceText(t,market)}, stop ${fmt(t.level,market)}.`;}
 const ZONE_LABEL={KR:'KST',US:'New York'};
@@ -87,6 +96,7 @@ const span=(from,to,market)=>`${clock(from,market)} to ${clock(to,market)} ${ZON
 // The Journal line when a trailing stop is armed (T3; review T2 note 2).
 function armedText(order){const t=order.trail,market=marketOf(order.symbol),d=distanceText(t,market),f=fmt(t.floor,market),head=`${order.side} ${order.quantity} (${order.purpose}): `;
   if(t.awaitingFill)return `${head}trails ${d} below the high from the fill of its purchase; floor ${f}; stop ${f} until then.`;
+  if(t.startOnQuote)return `${head}trails ${d} below the high from the first regular-session price; floor ${f}; stop ${f} until then.`;
   if(!t.active)return `${head}trails ${d} below the high once ${fmt(t.activateAt,market)} is reached; floor ${f}; stop ${f} until then.`;
   return `${head}trails ${d} below the high from ${fmt(t.high,market)}; floor ${f}; stop now ${fmt(t.level,market)}.`;}
 // The catch-up after a gap in tracking (decision 3 A; review C1, D). from: when tracking stopped. bars: the symbol's
@@ -98,21 +108,61 @@ function armedText(order){const t=order.trail,market=marketOf(order.symbol),d=di
 const RETRY_MS=300000,GAP_MS=120000;
 // The first day a catch-up counts. While an earlier catch-up is owed (its bars could not be read), its days stay owed
 // from catchUp.from, whatever watchedDay has become since through live tracking or a restart (review T3 F1).
+// A U.S. day still due (R6) starts it too, never before catchUpFrom unless it was carried from the stop this one replaced
+// (that stop was armed on it; review R6 C).
 function catchUpStart(t){const own=[t.watchedDay,t.catchUpFrom].filter(Boolean).sort().at(-1)??t.watchedDay;
-  return t.catchUp?.status==='unavailable'&&typeof t.catchUp.from==='string'?[t.catchUp.from,own].sort()[0]:own;}
-function catchUp(order,bars,{now,from,price=null,blocked=null,etp=false}){const t=order.trail,market=marketOf(order.symbol),today=dayOf(now,market);
+  let start=t.catchUp?.status==='unavailable'&&typeof t.catchUp.from==='string'?[t.catchUp.from,own].sort()[0]:own;
+  const due=t.catchUpDue?.day;if(typeof due==='string'&&due<start)start=t.catchUpDue.carried?due:[due,t.catchUpFrom].filter(Boolean).sort().at(-1);return start;}
+// R6: a U.S. daily bar is used only once its day is over (KIS's bar of the current day holds pre-market and after-hours
+// prices). The days of gap catch-ups are due, {day: the earliest, last: the latest}: applied at the first check on a later
+// day (due), retried every RETRY_MS while the earliest day's bar is missing, that day dropped after DUE_DAYS calendar days.
+// A day before catchUpFrom is due only when carried (review R6 E). exchangeDay(day): whether the U.S. market trades that day.
+// closeDue {days, cap, retryAt} (review R6 round 2, point 2): a trail armed outside the session from a close, or with no
+// start, on U.S. trading days its close did not cover: once such a day is complete, min(cap, that day's CLOSE) may raise
+// the high (or start the trail), never that day's high (it was before the arming); each day dropped after DUE_DAYS.
+const DUE_DAYS=5,addDays=(day,n)=>new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
+const usTradingDay=day=>{try{return Boolean(require('./kis-overseas.cjs').usSession(new Date(Date.parse(day+'T16:00:00Z'))).open);}catch{return true;}};
+function due(t,market,now){if(market!=='US')return false;const today=dayOf(now,market),d=t?.catchUpDue,c=t?.closeDue;
+  return typeof d?.day==='string'&&today>d.day&&now>=(d.retryAt??0)&&(d.carried===true||!t.catchUpFrom||d.day>=t.catchUpFrom)||Array.isArray(c?.days)&&c.days.some(x=>x<today)&&now>=(c.retryAt??0);}
+function catchUp(order,bars,{now,from,price=null,blocked=null,etp=false,exchangeDay=()=>true}){const t=order.trail,market=marketOf(order.symbol),today=dayOf(now,market);
   const untracked=Number.isFinite(from)&&now-from>GAP_MS?[...(t.untracked??[]),{from,to:now}].slice(-3):(t.untracked??[]);
   const start=catchUpStart(t);const level0=fmt(t.level,market),events=[];
   const patch=next=>{const [c0,...rest]=order.conditions;return {patch:{trail:next,conditions:[{...c0,value:next.level},...rest]},events};};
   if(blocked){events.push({title:`Trailing stop not caught up · ${order.symbol}`,body:`${blocked} Daily highs are not applied for this gap; the stop stays at ${level0}.`});
-    return patch({...t,untracked,watchedDay:today,watchedAt:now,catchUp:{status:'skipped',reason:blocked,at:now}});}
-  if(!Array.isArray(bars))return patch({...t,untracked,catchUp:{status:'unavailable',at:now,retryAt:now+RETRY_MS,from:start}});
-  const use=bars.filter(b=>b&&typeof b.date==='string'&&b.date>=start&&b.date<=today&&b.high>0);
+    return patch({...t,untracked,watchedDay:today,watchedAt:now,...(t.catchUpDue?{catchUpDue:null}:{}),catchUp:{status:'skipped',reason:blocked,at:now}});}
+  const us=market==='US',gapRun=Number.isFinite(from)||t.catchUp?.status==='unavailable';
+  // The day of a gap (or of a retried gap) joins the due range on an exchange day, also when its read fails (point 4).
+  const withGap=d=>us&&gapRun&&exchangeDay(today)&&(today>=(t.catchUpFrom??today)||t.catchUpDue?.carried)?(d?{...d,last:today}:{day:today,retryAt:null}):d;
+  if(!Array.isArray(bars)){const d=t.catchUpDue?{...t.catchUpDue,retryAt:now+RETRY_MS}:null,g=withGap(d);
+    return patch({...t,untracked,...(g?{catchUpDue:g}:{}),...(t.closeDue?{closeDue:{...t.closeDue,retryAt:now+RETRY_MS}}:{}),catchUp:{status:'unavailable',at:now,retryAt:now+RETRY_MS,from:start}});}
+  // Days a closeDue covers count by their close only (point 2b).
+  const cd=us&&Array.isArray(t.closeDue?.days)&&t.closeDue.days.length?t.closeDue:null,byClose=new Set(cd?.days??[]);let closeDue=cd,fromClose=null;
+  if(cd){const left=[];for(const d of cd.days){const b=bars.find(x=>x?.date===d&&x.close>0);if(b&&d<today){const c=Math.min(cd.cap,b.close);if(!fromClose||c>fromClose.value)fromClose={value:c,day:d};}else if(d>=today||today<=addDays(d,DUE_DAYS))left.push(d);}
+    closeDue=left.length?{...cd,days:left,retryAt:left.some(d=>d<today)?now+RETRY_MS:null}:null;}
+  const use=bars.filter(b=>b&&typeof b.date==='string'&&b.date>=start&&(us?b.date<today:b.date<=today)&&b.high>0&&!byClose.has(b.date));
+  // The days still due: with the earliest day's bar here, the days through yesterday are covered and only today stays due;
+  // without it, kept and retried, the earliest day dropped after DUE_DAYS (a later day of the range then leads). The day of
+  // a gap (or of a retried gap) joins the range on an exchange day; a due run alone does not make its own day due, except
+  // the retry of one whose read failed. A later day of the range whose bar is still missing stays due (point 5).
+  const old=typeof t.catchUpDue?.day==='string'?t.catchUpDue:null,last=old?(old.last??old.day):null,keepCarried=old?.carried?{carried:true}:{};let catchUpDue=null;
+  const has=d=>bars.some(b=>b?.date===d);
+  if(old){if(has(old.day)){let miss=null;for(let d=addDays(old.day,1);d<=last&&d<today;d=addDays(d,1))if(exchangeDay(d)&&!has(d)){miss=d;break;}
+      if(miss)catchUpDue={day:miss,last,retryAt:now+RETRY_MS,...keepCarried};else if(last>=today)catchUpDue={day:today,retryAt:null,...keepCarried};}
+    else if(today===old.day)catchUpDue={...old,retryAt:null};
+    else if(today<=addDays(old.day,DUE_DAYS))catchUpDue={...old,retryAt:now+RETRY_MS};
+    else if(last>old.day)catchUpDue={day:last,retryAt:last<today?now+RETRY_MS:null,...keepCarried};}
+  catchUpDue=withGap(catchUpDue);
+  const dueField={...(us||t.catchUpDue?{catchUpDue}:{}),...(t.closeDue?{closeDue}:{})};
   const top=use.reduce((m,b)=>!m||b.high>m.high?b:m,null);let {active,high,highAt,highDay}=t;
-  if(top){if(!active){if(t.activateAt!=null&&top.high>=t.activateAt){active=true;high=top.high;highAt=now;highDay=top.date;}}else if(!(high>=top.high)){high=top.high;highAt=now;highDay=top.date;}}
-  const next={...t,active,high,highAt,highDay:highDay??null,untracked,watchedDay:today,watchedAt:now,catchUp:{status:'done',from:start,to:today,high:top?.high??null,day:top?.date??null,at:now}};
+  // A trail still waiting for its first regular-session price (startOnQuote) starts from a completed day's high (review R6 B).
+  if(top){if(!active&&t.startOnQuote&&t.activateAt==null){active=true;high=top.high;highAt=now;highDay=top.date;}
+    else if(!active){if(t.activateAt!=null&&top.high>=t.activateAt){active=true;high=top.high;highAt=now;highDay=top.date;}}else if(!(high>=top.high)){high=top.high;highAt=now;highDay=top.date;}}
+  let by=top?'high':null;if(fromClose&&t.activateAt==null&&(active?!(high>=fromClose.value):t.startOnQuote)){active=true;high=fromClose.value;highAt=now;highDay=fromClose.day;by='close';}
+  const {startOnQuote:_waiting,...started}=t;const next={...(active&&t.startOnQuote?started:t),active,high,highAt,highDay:highDay??null,untracked,watchedDay:today,watchedAt:now,...dueField,catchUp:{status:'done',from:start,to:today,high:top?.high??null,day:top?.date??null,at:now}};
   next.level=Math.max(t.level,t.floor,rawLevel(next,high,market,etp)??-Infinity);events.push(...corrected(order,t,next,market,etp));
-  if(high!==t.high||active!==t.active){const fires=price>0&&price<=next.level;
-    events.push({title:`Trailing stop caught up · ${order.symbol}`,body:`Daily high ${fmt(high,market)} on ${top.date.slice(5)} while the app was not tracking${Number.isFinite(from)?` (${span(from,now,market)})`:''}; stop now ${fmt(next.level,market)}${fires?`, at or above the price ${fmt(price,market)}, so it fires at this check`:''}.`});}
+  if(high!==t.high||active!==t.active){const fires=price>0&&price<=next.level,what=by==='close'?`Close ${fmt(high,market)} on ${highDay.slice(5)} (the stop was armed that day outside the session)`:`Daily high ${fmt(high,market)} on ${top.date.slice(5)}`;
+    events.push({title:`Trailing stop caught up · ${order.symbol}`,body:`${what} while the app was not tracking${Number.isFinite(from)?` (${span(from,now,market)})`:''}; stop now ${fmt(next.level,market)}${fires?`, at or above the price ${fmt(price,market)}, so it fires at this check`:''}.`});}
   return patch(next);}
-module.exports={stamp,catchUpStart,create,step,usable,rawLevel,roundDown,tickOf,dayOf,nextDay,marketOf,firedText,distanceText,armedText,catchUp,startFromFill,span,WATCHED_EVERY_MS,MAX_AGE_MS,RETRY_MS,GAP_MS};
+// The daily bars of a research 'daily' answer for a catch-up, or null: not ok, or stale (R6 review D).
+const freshBars=r=>r?.status==='ok'&&!r.stale&&Array.isArray(r.data?.closes)?r.data.closes:null;
+module.exports={addDays,usTradingDay,freshBars,regularPrice,due,DUE_DAYS,stamp,catchUpStart,create,step,usable,rawLevel,roundDown,tickOf,dayOf,nextDay,marketOf,firedText,distanceText,armedText,catchUp,startFromFill,span,WATCHED_EVERY_MS,MAX_AGE_MS,RETRY_MS,GAP_MS};

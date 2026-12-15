@@ -16,7 +16,9 @@ const OPPOSITE={OPEN_LONG:'CLOSE_LONG',OPEN_SHORT:'CLOSE_SHORT',CLOSE_LONG:'OPEN
 const PURPOSE={stop_loss:'stop-loss order',take_profit:'take-profit order',entry:'entry order'};
 const won=(v,market)=>v==null?'?':market==='US'?`$${Number(v).toFixed(2)}`:`₩${Math.round(v).toLocaleString('en-US')}`;
 function triggerView(t,market,side){const what=PURPOSE[t.purpose]??'conditional order',day=Number.isFinite(t.armedAt)?new Date(t.armedAt+9*3600000).toISOString().slice(0,10):null;
-  const trail=t.trail?(t.trail.kind==='atr'?`trailing ${won(t.trail.distance,market)} (${t.trail.atrMultiple} × ATR) below a high of ${won(t.trail.high,market)}`:`trailing ${t.trail.pct}% below a high of ${won(t.trail.high,market)}`):null;
+  // R6 review G: a trail with no high had not started (no regular-session price seen, or activateAt not reached).
+  const below=t.trail?.high==null?'; the trail had not started; the floor applied':` below a high of ${won(t.trail?.high,market)}`;
+  const trail=t.trail?(t.trail.kind==='atr'?`trailing ${won(t.trail.distance,market)} (${t.trail.atrMultiple} × ATR)${below}`:`trailing ${t.trail.pct}%${below}`):null;
   const rationale=`${side==='Buy'?'Bought':'Sold'} by its ${what} ${t.orderId} at the ${t.levelKind==='trailing'?'trailing':'fixed'} level ${won(t.level,market)}${trail?`, ${trail}`:''}${day||t.armedByReviewId?`; armed${day?' '+day:''}${t.armedByReviewId?` by review ${t.armedByReviewId}`:''}`:''}${t.reason?`: ${t.reason}`:''}`;
   return {madeBy:what,orderRef:t.orderId,level:t.level,levelKind:t.levelKind,...(trail?{trail}:{}),armedAt:iso(t.armedAt),armedByReviewId:t.armedByReviewId??null,rationale:clip(rationale,500)};}
 // One filled order as the review sees it. reviewAt: review id -> its time.

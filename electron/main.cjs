@@ -500,10 +500,12 @@ app.whenReady().then(async () => {
   automation.sectorOf=symbol=>{try{return sectorOf?.(symbol)?.sector??null;}catch{return null;}};
   // Daily history for holdings and watchlist stocks is kept warm (every six hours) for exposure, sizing, triggers and formulas.
   let warmAt=0;setInterval(()=>{if(!kisState.snapshot||Date.now()-warmAt<6*3600000)return;warmAt=Date.now();void (async()=>{const symbols=[...new Set([...kisState.snapshot.holdings.map(h=>h.symbol),...(usSnapshot?.holdings??[]).map(h=>h.symbol),...(automation.discovery?.symbols('KR')??[])])].slice(0,25);for(const symbol of symbols){try{await research.source(symbol,'daily');await research.source(symbol,'overview');if(/^\d{6}$/.test(symbol)){await research.source(symbol,'dividends');await research.source(symbol,'meetings');if(automation.providerStatus.dartConnected)await research.source(symbol,'dart');}}catch{}}})();},120000).unref();
-  automation.series={closes:symbol=>research.cached(symbol,'daily')?.value?.closes??null,ensure:symbol=>research.source(symbol,'daily')};
+  automation.series={closes:symbol=>research.cached(symbol,'daily')?.value?.closes??null,cached:symbol=>research.cached(symbol,'daily'),ensure:(symbol,refresh=false)=>research.source(symbol,'daily',refresh)};
   // Trailing stops (T3): daily bars read fresh for a catch-up (null when they cannot be read), and the cached OpenDART
   // filings that say whether a capital change falls in the gap (null when there are none at hand).
-  automation.dailyBars=async symbol=>{const r=await research.source(symbol,'daily',true);return r?.status==='ok'&&Array.isArray(r.data?.closes)?r.data.closes:null;};
+  // R6 review D: a stale answer (the fresh read failed and the cache was kept) is not a read: a cached bar of the current day
+  // would come back as a finished one. The catch-up then retries, Korea too.
+  automation.dailyBars=async symbol=>require('./trailing-stops.cjs').freshBars(await research.source(symbol,'daily',true));
   automation.capitalFilings=symbol=>research.cached(symbol,'dart')?.value?.filings??null;
   const deskAction=action=>(event,...args)=>{authorize(event);const scope=automation.watchScope();if(!scope)throw new Error('KIS_NOT_CONNECTED');action(scope,...args);return automation.deskState();};
   ipcMain.handle('desk:cancel-trigger',deskAction((scope,id)=>automation.desk.cancelTrigger(scope,String(id))));
