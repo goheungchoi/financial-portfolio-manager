@@ -65,9 +65,10 @@ test('the tax figures from a grouped row are those of the row alone',()=>{
 });
 
 test('a group with one unknown fill time has none; a buy placed between its sales is then of unknown order, as the ledger says',()=>{
-  const {DEFAULT_COSTS}=require('../electron/trading-costs.cjs');
   const w=world();w.app('b0','Buy',4,80,-60,{filledBy:1000});w.app('s1','Sell',1,100,1,{filledBy:5000});w.app('b1','Buy',1,99,2,{filledBy:1000});w.app('s2','Sell',1,101,3);
   w.rows([['Buy',4,80],['Sell',2,100.5],['Buy',1,99]]);
   const sale=w.m().fills.find(f=>f.side==='Sell');assert.deepEqual(sale.appOrderIds,['s1','s2']);assert.equal(sale.filledBy,null,'s2 has no fill time: the group is not known filled by the time of s1');
-  w.costs.save({...DEFAULT_COSTS,annualRealizedKRW:0});assert.ok(w.costs.taxSummary().year.result.missingInputs.includes('order of same-day buys and sales on 2026-03-03'),'not ordered as if the whole sale came before b1');
+  // The ledger itself (not the year's summary, which follows today's date).
+  const {buildLedger}=require('../electron/tax-ledger.cjs');const L=buildLedger({fills:w.m().fills,rateOn:()=>1300});
+  assert.equal(L.sales[0].costKRW??null,null,'not ordered as if the whole sale came before b1');assert.ok(JSON.stringify(L).includes('order of same-day buys and sales on 2026-03-03'));
 });
