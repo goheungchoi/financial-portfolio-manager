@@ -683,6 +683,8 @@ app.whenReady().then(async () => {
   performance.held=account=>flowDetector.heldParts(account);
   // R2: a day marked for an open U.S. funding route stays an estimate only while that route is open (funding-transfers.cjs routes).
   performance.fundingRoutes=account=>fundingTransfers.routes(account);
+  // Test-only: UI tests seed an open U.S. funding route for the seeded estimate day (PORTFOLIO_PERFORMANCE_SEED fundingTransfers).
+  if(process.env.PORTFOLIO_SMOKE_DATA&&process.env.PORTFOLIO_PERFORMANCE_SEED){const seed=JSON.parse(process.env.PORTFOLIO_PERFORMANCE_SEED);for(const g of seed.fundingTransfers??[])fundingTransfers.put(seed.account,g.key,g);}
   // S4a: historical restatements (stage 3.3/3.4: discovery, preview, approval) are gone.
   // Item B: a Korean buy's funding released by KIS's evidence (funding-ledger.cjs releaseEvidenceKR), from the Korean
   // reading in use (never a held or provisional one; the ledger also requires it consistent, of a Korean business day and
