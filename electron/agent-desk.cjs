@@ -182,8 +182,8 @@ class AgentDesk {
     // A trailing stop (T2): the trail starts at the price. Replacing a trailing stop with the same kind, distance and
     // activateAt carries its high: the level is the highest of the new floor, the carried high's level and the old level.
     if(trail){const T=require('./trailing-stops.cjs'),market=T.marketOf(args.symbol),prev=replaced?.trail;const carry=Boolean(prev?.active&&eq(prev.pct,trail.spec.pct)&&eq(prev.atrMultiple,trail.spec.atrMultiple)&&eq(prev.activateAt,trail.spec.activateAt));
-      let t=T.create(trail.spec,{floor:trail.floor,price:trail.price,atr:trail.atr?.value??null,atrDate:trail.atr?.date??null,now,market,awaitingFill:Boolean(link)});
-      if(carry){const high=Math.max(prev.high,t.high??0);t={...t,active:true,high,highAt:high===prev.high?prev.highAt:now,untracked:prev.untracked??[],startedFrom:'carried'};t.level=Math.max(trail.floor,T.rawLevel(t,high,market)??-Infinity,prev.level??-Infinity);}
+      const etp=this.etp(args.symbol);let t=T.create(trail.spec,{floor:trail.floor,price:trail.price,atr:trail.atr?.value??null,atrDate:trail.atr?.date??null,now,market,awaitingFill:Boolean(link),etp});
+      if(carry){const high=Math.max(prev.high,t.high??0);t={...t,active:true,high,highAt:high===prev.high?prev.highAt:now,untracked:prev.untracked??[],startedFrom:'carried'};t.level=Math.max(trail.floor,T.rawLevel(t,high,market,etp)??-Infinity,prev.level??-Infinity);}
       o.trail=t;o.conditions[0]={...o.conditions[0],value:t.level};}
     // The answer names the quantity armed (found in live use), and says why when it is not the one asked for.
     const note=(capNote?capNote+' ':'')+(config.conditionalAutoSubmit&&config.autoSubmit?'It will be submitted automatically when the conditions are met and every check passes.':'When the conditions are met it becomes a proposal that waits for approval.');
@@ -195,6 +195,9 @@ class AgentDesk {
     return {status:'armed',id:o.id,quantity:o.quantity,replaced:replaced.id,expiresAt:new Date(o.expiresAt).toISOString(),note:`${note} ${replaced.id} was cancelled in the same step.`};
   }
   update(order,patch){return this.write('conditional_orders',{...order,...patch});}
+  // R5: a Korean ETF by the security master (type etf; etn too, though the master holds none), for the trailing level's
+  // tick; unknown: false (stock steps).
+  etp(symbol){if(!/^[0-9][0-9A-Z]{5}$/.test(String(symbol??'')))return false;try{const r=this.db.prepare('SELECT type FROM securities WHERE symbol=?').get(symbol);return r?.type==='etf'||r?.type==='etn';}catch{return false;}}
   // A plan stop armed fixed because its trail could not be checked then (trailWanted, found in live use): at the
   // purchase's fill, the trail is checked again against the fill price and, if it passes, added from the fill, as a trail
   // armed with the purchase would start (trailing-stops.cjs startFromFill). The patch, or {reason} when it still cannot.
@@ -202,7 +205,7 @@ class AgentDesk {
     const args={action:'add',side:order.side,purpose:order.purpose,symbol:order.symbol,credit:order.credit??null,combine:order.combine,trail:{pct:w.pct??null,atrMultiple:w.atrMultiple??null,activateAt:null}};
     const r=this.checkTrail(args,{conditions:order.conditions},{config,quote:{price:Number(fillPrice)},atr});if(r.reason)return {reason:r.reason};
     const T=require('./trailing-stops.cjs'),market=T.marketOf(order.symbol),now=this.clock();
-    const t=T.create(r.spec,{floor:r.floor,price:r.price,atr:r.atr?.value??null,atrDate:r.atr?.date??null,now,market,startHigh:Number(fillPrice)});
+    const t=T.create(r.spec,{floor:r.floor,price:r.price,atr:r.atr?.value??null,atrDate:r.atr?.date??null,now,market,startHigh:Number(fillPrice),etp:this.etp(order.symbol)});
     const [c0,...rest]=order.conditions;return {patch:{trail:{...t,addedAtFill:true},conditions:[{...c0,value:t.level},...rest],trailWanted:null,trailNotUsed:null}};}
   // Armed plan stops that still wait for their planned trail, for Home's "Needs you" (a stop without its trail is not
   // only a Console line).

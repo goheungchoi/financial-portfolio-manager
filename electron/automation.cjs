@@ -2565,7 +2565,7 @@ class Automation {
     this.trailSeen??=new Map();this.trailCatching??=new Set();
     for(let o of this.desk.orders(scope)){if(!o.trail&&o.trailWanted&&o.linkedBuy){this.trailAtFill(o,now);continue;}if(!o.trail)continue;try{const market=T.marketOf(o.symbol),regular=t=>regularOpen(market,t,closed);
       // A plan stop starts trailing once its purchase has filled, from the fill price (ruling 4).
-      if(o.trail.awaitingFill){const lp=this.linkedPurchase(o);if(!(lp?.filled>=1))continue;o=this.desk.update(o,T.startFromFill(o,{fillPrice:Number(lp.record?.fillPrice),now}));this.trailSeen.set(o.id,{stepAt:now,acceptedAt:null,regularSince:null});continue;}
+      if(o.trail.awaitingFill){const lp=this.linkedPurchase(o);if(!(lp?.filled>=1))continue;o=this.desk.update(o,T.startFromFill(o,{fillPrice:Number(lp.record?.fillPrice),now,etp:this.desk.etp(o.symbol)}));this.trailSeen.set(o.id,{stepAt:now,acceptedAt:null,regularSince:null});continue;}
       const seen=this.trailSeen.get(o.id),gap=!seen||now-seen.stepAt>T.GAP_MS;const s={stepAt:now,acceptedAt:seen?.acceptedAt??null,regularSince:regular(now)?(seen?.regularSince??now):null};this.trailSeen.set(o.id,s);
       // After a gap (app started, auto trading resumed, a long pause), or a catch-up whose bars could not be read and whose
       // retry is due: the catch-up runs first; the order is not tracked until it is done.
@@ -2573,7 +2573,7 @@ class Automation {
       if((gap||retry)&&!this.trailCatching.has(o.id)){void this.catchUpTrail(o.id,{scope,from:gap?(seen?.stepAt??o.trail.watchedAt):null,now});continue;}
       if(this.trailCatching.has(o.id))continue;
       const quote=quotes.find(q=>q.symbol===o.symbol),accepted=T.usable(quote,{market,now,regular});if(accepted)s.acceptedAt=now;
-      const r=T.step(o,quote,{now,regular,memory:this.trailMemory});
+      const r=T.step(o,quote,{now,regular,memory:this.trailMemory,etp:this.desk.etp(o.symbol)});
       let patch=r?.patch??null;const t=patch?.trail??o.trail;
       // "not tracked since" (review T1 note): no accepted quote for over 5 minutes inside a regular session.
       const base=Math.max(s.acceptedAt??0,s.regularSince??Infinity);
@@ -2610,7 +2610,7 @@ class Automation {
       const blocked=this.capitalChange(o.symbol,start,T.dayOf(now,T.marketOf(o.symbol)));let bars=null;if(!blocked)try{bars=await this.dailyBars?.(o.symbol)??null;}catch{bars=null;}
       const fresh=this.desk.orders(scope).find(x=>x.id===id);if(!fresh?.trail)return;
       let price=null;try{price=this.liveQuotes().find(q=>q.symbol===fresh.symbol)?.price??null;}catch{}
-      const r=T.catchUp(fresh,bars,{now,from,price,blocked});this.desk.update(fresh,r.patch);for(const e of r.events)this.log(id,'System',e.title,e.body);}
+      const r=T.catchUp(fresh,bars,{now,from,price,blocked,etp:this.desk.etp(fresh.symbol)});this.desk.update(fresh,r.patch);for(const e of r.events)this.log(id,'System',e.title,e.body);}
     catch{}finally{this.trailCatching.delete(id);}}
   // A known change in the share count of a Korean listing between two days (review D): a rights issue, bonus issue,
   // capital reduction, split or reverse split filed on OpenDART from 60 days before the gap. Daily highs are adjusted

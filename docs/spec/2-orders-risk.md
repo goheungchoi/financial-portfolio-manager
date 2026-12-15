@@ -1386,6 +1386,16 @@ A trailing stop is an armed cash-share Sell (`stop_loss` or `take_profit`) with 
 (0.5–10) of the 14-day ATR fixed at arming (`rawLevel`, `:23`; limits `agent-desk.cjs:17`, `checkTrail` `:91-103`).
 
 - The level is written into the condition's value, so every reader sees the current level (`:6-7`).
+- The level is rounded down to the price step: U.S. 0.01; a Korean stock the stock steps (`krTick`); a Korean ETF
+  (security master type `etf`, `AgentDesk.etp`) 1 won below 2,000 and 5 won above. Unknown kind: the stock steps; an ETN is
+  unknown, as the security master holds none (its parser keeps 6-digit codes only).
+  The callers pass the kind (`etp`), so trailing-stops.cjs reads no database. The level is the app's own trigger, never
+  an order price (the order is priced from the order book with `limitPrice` as its bound). Before R5 (2026-12-16) ETFs
+  used the stock steps, so an armed ETF trailing stop can rise by less than one stock step once after the update, at app
+  start (the catch-up, with no quote needed) or else at a tracking step, and sell slightly earlier than before. A level
+  that rises with the high and activation unchanged writes one Journal line, once: "Trailing stop level corrected ·
+  <symbol>" ("Stop now X, was Y: the ETF price step; the high Z is unchanged."). Entry limits, `onTick`, order-pricing.cjs and shorts keep
+  `krTick`.
 - The high moves only on fresh **regular-session** quotes (≤ 60 s Korea, ≤ 90 s U.S.) and only after **two consecutive
   distinct quotes** at or above it; the lower of the two counts (`usable`, `step`, `:27-28`, `:50-72`).
 - `activateAt`: the trail starts only once that price is reached.
