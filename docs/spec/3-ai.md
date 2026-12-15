@@ -939,7 +939,7 @@ named.
 | `waits` | open waits per symbol with check time, reason and whether research is held | `waits.context` `:602` | when any | P |
 | `pendingDecisions` | Buy/Sell decided while the market was closed (1.7) | `pending.context` `:602` | when any | P |
 | `assessments` | the review's earlier assessments with stale sections | `assessments.context` `:603` | desk present, when any | B |
-| `previousReview` | the last review on this account: time, action, symbol, quantity, `sent`, `notPlaced` (why an order did not go out), verdicts by symbol, the first 400 characters of its explanation, `moreOrders` | `:605-610` | KIS, a previous review exists | B |
+| `previousReview` | the last review on this account: time (`at`, Korean time with +09:00 since R4, 2026-12-16; the same instant as the stored UTC time), action, symbol, quantity, `sent`, `notPlaced` (why an order did not go out), verdicts by symbol, the first 400 characters of its explanation, `moreOrders` | `:605-610` | KIS, a previous review exists | B |
 | `reviewScope` | `kind` broad/routine and what changed | `review-gate.cjs` `reviewScope`; `:758-761` | `routineReviews==='focused'` | B |
 | `detailAvailable` | names of sections given as summaries | `review-context.cjs` `shape` | when any | — |
 | `paperVersion` | paper account version | `context()` `:366` | paper | M |
