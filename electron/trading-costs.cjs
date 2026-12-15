@@ -134,7 +134,7 @@ class TradingCosts{
   // paper orders never enter the tax ledger.
   // The broker's trade history is the record (manual trades included). Each of the app's fills is matched to it one to
   // one: the same account, ticker, side, U.S. trade date, quantity and price (or the rows of one order filled in
-  // several executions); a matched row takes the app's order time. An app fill with no broker row that day is kept (the
+  // several executions), or several app orders KIS listed as one row (R3, below); a matched row takes the app's order time. An app fill with no broker row that day is kept (the
   // history has not listed it yet). An app fill whose day has broker rows that do not match is ambiguous: the broker
   // rows are used, and the mismatch is reported as a missing input instead of guessing.
   fills(){return this.matchedFills().fills;}
@@ -146,17 +146,32 @@ class TradingCosts{
       return {id:o.id,account:ownerAccount(o.accountKey),symbol:o.symbol,side:o.side,quantity:o.filled,price:o.fillPrice,feesUSD:r?r.feesUSD:o.resultCosts?(o.resultCosts.commission+o.resultCosts.transactionTax):null,tradeDate:tradeDate(o),placedAt:o.createdAt,filledBy:o.filledObservedAt??null,settlementDate:r?.settlementDate??null,settlementKRW:r?.settlementKRW??null,exchangeRate:r?.exchangeRate??null,feesSource:r?'Broker':'Estimated',source:'App order'};});
     const broker=this.db.prepare('SELECT payload FROM tax_events').all().map(r=>JSON.parse(r.payload)).filter(e=>accounts.has(e.account));
     const ticker=s=>String(s).split(':').pop();const sameDay=(x,f)=>x.account===f.account&&ticker(x.symbol)===ticker(f.symbol)&&x.side===f.side&&x.tradeDate===f.tradeDate;
-    const used=new Map(),appOnly=[],issues=[];
+    const used=new Map(),appOnly=[],issues=[],unmatched=[];
     for(const f of [...app].sort((a,b)=>(a.placedAt??0)-(b.placedAt??0))){
       const open=broker.filter(b=>!used.has(b.id)&&sameDay(b,f));
       const exact=open.find(b=>b.quantity===f.quantity&&Math.abs(b.price-f.price)<=0.005);
       const parts=exact?[exact]:open.length>1&&open.reduce((n,b)=>n+b.quantity,0)===f.quantity&&Math.abs(open.reduce((n,b)=>n+b.quantity*b.price,0)/f.quantity-f.price)<=0.005?open:null;
-      if(parts){for(const b of parts)used.set(b.id,f);continue;}
-      if(open.length){issues.push(`broker and app records of ${f.symbol} ${f.side.toLowerCase()} on ${f.tradeDate} do not match`);continue;}
+      if(parts){for(const b of parts)used.set(b.id,[f]);continue;}
+      if(open.length){unmatched.push(f);continue;}
       appOnly.push(f);
     }
+    // R3 (2026-12-16): KIS can list several app orders of one day as one row (the quantities added, the average price).
+    // After the passes above have run for every fill, each unused row takes the fills still unmatched that day (same
+    // account, ticker, side) whose quantities add up to its own and whose quantity-weighted price is within 0.005 of its
+    // price: all of them, or else the one subset of at least two that fits (up to 8 fills). Two fitting subsets, or none:
+    // nothing is guessed, and the mismatch is reported as before. The row stays the record; only the false issue goes.
+    const fit=(b,s)=>s.length>1&&s.reduce((n,f)=>n+f.quantity,0)===b.quantity&&Math.abs(s.reduce((n,f)=>n+f.quantity*f.price,0)/b.quantity-b.price)<=0.005;
+    const grouped=new Set(),key=x=>String(x.id);
+    for(const b of broker.filter(b=>!used.has(b.id)).sort((x,y)=>key(x).localeCompare(key(y)))){
+      const c=unmatched.filter(f=>!grouped.has(f)&&sameDay(b,f)).sort((x,y)=>key(x).localeCompare(key(y)));let found=fit(b,c)?c:null;
+      if(!found&&c.length>2&&c.length<=8){const fits=[];for(let m=1;m<(1<<c.length)-1&&fits.length<2;m++){const s=c.filter((_,i)=>m&1<<i);if(fit(b,s))fits.push(s);}if(fits.length===1)found=fits[0];}
+      if(found){used.set(b.id,found);for(const f of found)grouped.add(f);}
+    }
+    for(const f of unmatched)if(!grouped.has(f))issues.push(`broker and app records of ${f.symbol} ${f.side.toLowerCase()} on ${f.tradeDate} do not match`);
+    const linked=g=>{const first=[...g].sort((a,b)=>(a.placedAt??0)-(b.placedAt??0)),done=g.map(f=>f.filledBy).filter(Number.isFinite);
+      return {placedAt:first[0].placedAt,filledBy:g.length===1?g[0].filledBy:done.length===g.length?Math.max(...done):null,appOrderId:first[0].id,...(g.length>1?{appOrderIds:first.map(f=>f.id)}:{})};};
     const symbolOf=new Map([...app,...broker,...(this.holdings()??[])].filter(x=>/^(NASD|NYSE|AMEX):/.test(x.symbol)).map(x=>[ticker(x.symbol),x.symbol]));
-    const fills=[...broker.map(b=>used.has(b.id)?{...b,placedAt:used.get(b.id).placedAt,filledBy:used.get(b.id).filledBy,appOrderId:used.get(b.id).id}:b),...appOnly].map(x=>({...x,symbol:symbolOf.get(ticker(x.symbol))??x.symbol}));
+    const fills=[...broker.map(b=>used.has(b.id)?{...b,...linked(used.get(b.id))}:b),...appOnly].map(x=>({...x,symbol:symbolOf.get(ticker(x.symbol))??x.symbol}));
     return {fills,issues:[...new Set(issues)]};
   }
   // Imports the broker's U.S. trade history rows (kis-overseas.cjs trades()) for an account. A row's identity is its
