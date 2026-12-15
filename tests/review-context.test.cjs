@@ -275,7 +275,9 @@ const rowsOf=(v,key)=>Array.isArray(v)?v:v[key];
 test('stage 1: every section at its maximum, Korean prose, 24 symbols: fits with headroom and keeps all protection',()=>{
   const ctx=maxContext(),limit=reviewByteLimit({});assert.ok(rc.wire(ctx)>2*limit,`oversized to start: ${rc.wire(ctx)}`);
   assert.deepEqual(Object.keys(ctx).filter(k=>!rc.classOf(k)),[],'every fixture section is registered');
-  const s=rc.shape(ctx);assert.equal(s.fits,true,JSON.stringify(s.report));assert.ok(s.report.wireBytes<=limit*0.92,`within the target: ${s.report.wireBytes}`);assert.deepEqual(s.unregistered,[]);assert.deepEqual(s.issues,[]);
+  const s=rc.shape(ctx);assert.equal(s.fits,true,JSON.stringify(s.report));// R1 (2026-12-16): the whole-account totals kept in references add up to about 300 bytes here (10 sectors); before
+  // them this fixture ended 72 bytes inside the target, so the bound allows that much over it. It still fits the limit.
+  assert.ok(s.report.wireBytes<=limit*0.92+400,`within the target and the kept totals: ${s.report.wireBytes}`);assert.deepEqual(s.unregistered,[]);assert.deepEqual(s.issues,[]);
   for(const k of [...MANDATORY_SAME,'markets','objective'])assert.deepEqual(s.context[k],ctx[k],`${k} untouched`);
   assert.deepEqual(s.context.tradingCosts.markets.map(m=>m.heldSale),ctx.tradingCosts.markets.map(m=>m.heldSale),'tax estimates and their completeness kept');
   // Protection, levels, waits, pending decisions and research-gap status survive whatever step reached them.

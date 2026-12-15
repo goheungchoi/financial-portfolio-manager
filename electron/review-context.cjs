@@ -146,6 +146,7 @@ const META=/^(asOf|updated|updatedAt|since|at|date|day|readAt|staleAfterSeconds|
 const flagged=rows=>rows.filter(r=>r&&typeof r==='object'&&(r.stale===true||Array.isArray(r.stale)&&r.stale.length||r.conflict)).map(r=>({symbol:r.symbol??null,...(r.stale?{stale:r.stale}:{}),...(r.conflict?{conflict:r.conflict}:{})}));
 // What protective and control parts a reference keeps, by section: the client also reads discovery.enabled,
 // reviewInterval.auto, scoutBrief and the scout plan's targets to decide the tools and the decision schema.
+const fields=(v,keys)=>Object.fromEntries(keys.filter(k=>v[k]!==undefined).map(k=>[k,v[k]]));
 const tightWait=TIGHT.find(([k])=>k==='waits')[1],tightPending=TIGHT.find(([k])=>k==='pendingDecisions')[1];
 const KEEP={
   agentDesk:(d,focus,pick)=>({triggers:d.triggers,conditionalOrders:d.conditionalOrders,notes:{count:(d.notes??[]).length,index:(d.notes??[]).map(n=>({symbol:n.symbol??null,updated:n.updated??n.updatedAt??null})),...((d.notes??[]).some(n=>about(n,focus))?{focusNotes:pick(d.notes.filter(n=>about(n,focus)))}:{})}}),
@@ -164,6 +165,13 @@ const KEEP={
   news:(n,focus)=>({important:n.filter(x=>x?.importance==='high'&&!about(x,focus))}),
   reviewedLessons:(l,focus,pick,n)=>({lessons:l.map(x=>clipBytes(x,n))}),lessonConflicts:c=>({conflicts:c}),reviewScope:s=>({kind:s.kind,changes:s.changes}),
   positionSizing:s=>Object.fromEntries(Object.entries(s).filter(([,v])=>v==null||typeof v!=='object')),
+  // R1 (2026-12-16): the whole-account totals have no symbol, so the focus rows alone dropped them and the cash share left
+  // was performance's (cash alone). targets and holdings stay focus rows; a list kept here is not also a focus row.
+  planGap:g=>fields(g,['planCashTargetPct','cashPct','markets','basis','notInPlan']),
+  planByTime:p=>fields(p,['groups','notInAGroup','cash','plannedOver100','basis']),
+  // movesTogether: the first 4 groups and any later one about a focus symbol (a focus row before R1).
+  portfolioExposure:(e,focus)=>({...fields(e,['investedPct','cashPct','largest','top3WeightPct','effectiveHoldings','markets','portfolioBeta','betaCoveragePct']),
+    ...(Array.isArray(e.sectors)?{sectors:e.sectors.slice(0,6)}:{}),...(Array.isArray(e.movesTogether)?{movesTogether:e.movesTogether.filter((g,i)=>i<4||about(g,focus)).map(g=>({symbols:g?.symbols,weightPct:g?.weightPct}))}:{})}),
 };
 // A row in brief: every text in it (two levels down) clipped to 120 bytes; numbers, dates, flags and ids stay.
 const brief=row=>{const cut=(v,d)=>typeof v==='string'?clipBytes(v,120):d<2&&Array.isArray(v)?v.map(x=>cut(x,d+1)):d<2&&v&&typeof v==='object'?Object.fromEntries(Object.entries(v).map(([k,x])=>[k,cut(x,d+1)])):v;return cut(row,0);};
