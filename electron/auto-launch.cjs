@@ -6,7 +6,8 @@ function launchState(a){
   let identity;try{identity=a.live?.identity();}catch{identity='disconnected';}
   // Phone control (1.6.0) is not part of what Start starts: its switch is left out, so turning it on or off never refuses a
   // Start held with an earlier token (and the token of every other setting is as before).
-  const {phoneControl:_phone,...config}=a.config;
+  // The interval range (2026-12-17) counts once the user saved one; unset (null), it leaves the token as before.
+  const {phoneControl:_phone,intervalShortest:_s,intervalLongest:_l,...rest}=a.config;const config={...rest,...(_s!=null?{intervalShortest:_s}:{}),...(_l!=null?{intervalLongest:_l}:{})};
   const token=createHash('sha256').update(JSON.stringify({config,identity,environment,policies:selected.map(e=>{const p=e?.getState().policy??{};return Object.fromEntries(['symbols','maxOrderKRW','maxDailyTurnoverKRW','maxCompanyPct','lossLimit'].map(k=>[k,p[k]]));})})).digest('hex');
   return {token,label:`${environment} · ${scope}`,running:Boolean(a.config.enabled&&a.config.autoSubmit&&a.sessionArmed&&(selected.length?selected.every(e=>e.enabled&&e.autoEnabled):!a.paper.account().paused)),starting:Boolean(a.launching)};
 }

@@ -52,7 +52,9 @@ test('pins: the start token of a fixed configuration and each client\'s request 
   // armed conditional orders, removed at the user's word 2026-11-26; token '0bb210a0…', config '51ea45c09ba018f7' before):
   // a removed setting leaves the saved settings, so a Start confirmed before an update would be refused once, and an
   // update restarts the app, so none is pending.
-  assert.deepEqual(PINS.startToken(ROOT),{token:'965b95fb692ada9783fc353384a5b51786d528ab7e5c5a536f925685d573475b',config:'e7077d8ad6ef180c'});
+  // The review interval range (2026-12-17) adds intervalShortest and intervalLongest (null until saved) to the saved settings
+  // ('e7077d8ad6ef180c' before); the start token leaves them out while null, so it is unchanged.
+  assert.deepEqual(PINS.startToken(ROOT),{token:'965b95fb692ada9783fc353384a5b51786d528ab7e5c5a536f925685d573475b',config:'838c3e1bb5e6e951'});
   // The risk-off text ('review 2026-11-25.5') changed the instructions both bodies carry: the pins taken before it were
   // openai dfc4223814d360cb, claude 6c2985ba7acc7046; ai-models-vendor and claude-context-cache put the sentence back and
   // still compare every other byte.

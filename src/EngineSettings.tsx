@@ -177,11 +177,35 @@ function AgentsTab(props:Props){
   </>;
 }
 
+// The review interval (2026-12-17): Fixed, or the AI within the user's range. Settings saved before the range show it as
+// the engine reads them (normal up to 60, shortest min(5, normal), longest 60); editing one of the three numbers saves all three.
+function intervalRange(c:RuntimeConfig){const legacy=!Number.isInteger(c.intervalShortest)||!Number.isInteger(c.intervalLongest);const normal=legacy?Math.min(60,c.intervalMinutes):c.intervalMinutes;
+  return legacy?{normal,shortest:Math.min(5,normal),longest:60}:{normal,shortest:c.intervalShortest as number,longest:c.intervalLongest as number};}
+function IntervalRows({state,config,busy,edit}:{state:RuntimeState;config:RuntimeConfig;busy:boolean;edit:Edit}){
+  const auto=config.autoReviewInterval,r=intervalRange(config);
+  const setRange=(k:'normal'|'shortest'|'longest',v:number)=>{const next={...r,[k]:v};edit('intervalMinutes',next.normal);edit('intervalShortest',next.shortest);edit('intervalLongest',next.longest);};
+  // Turning AI adjusts on from Fixed is an edit of the range (the planner's ruling): Normal is the fixed number, Shortest
+  // min(5, Normal), Longest max(60, Normal), so a fixed 90 stays 90. A saved range that still fits the number is kept.
+  const toAuto=(on:boolean)=>{edit('autoReviewInterval',on);if(!on)return;const n=config.intervalMinutes,s=config.intervalShortest,l=config.intervalLongest;
+    const fits=Number.isInteger(s)&&Number.isInteger(l)&&(n<5?s===n:(s as number)>=5&&(s as number)<=n)&&n<=(l as number);if(!fits){edit('intervalShortest',Math.min(5,n));edit('intervalLongest',Math.max(60,n));}};
+  const over=(auto?Math.max(r.normal,r.longest):config.intervalMinutes)>60&&isClaudeModel(config.openaiModel);
+  return <>
+    <Row title="Review interval" hint={auto&&state.reviewInterval?.auto?`Now every ${state.reviewInterval.minutes} min. ${state.reviewInterval.reason}`:undefined}><select aria-label="Review interval mode" disabled={busy} value={auto?'auto':'fixed'} onChange={e=>toAuto(e.target.value==='auto')}><option value="fixed">Fixed</option><option value="auto">AI adjusts it within my range</option></select></Row>
+    {!auto&&<Row title="Every"><NumberField label="Review interval" min={1} max={1440} unit="min" disabled={busy} value={config.intervalMinutes} onChange={v=>edit('intervalMinutes',v)}/></Row>}
+    {auto&&<>
+      <Row title="Normal" hint="Used until the AI changes it, and returned to afterwards"><NumberField label="Normal review interval" min={1} max={1440} unit="min" disabled={busy} value={r.normal} onChange={v=>setRange('normal',v)}/></Row>
+      <Row title="Shortest" hint="Only while a holding is moving, for an hour or until its first review"><NumberField label="Shortest review interval" min={1} max={1440} unit="min" disabled={busy} value={r.shortest} onChange={v=>setRange('shortest',v)}/></Row>
+      <Row title="Longest" hint="When little is happening"><NumberField label="Longest review interval" min={1} max={1440} unit="min" disabled={busy} value={r.longest} onChange={v=>setRange('longest',v)}/></Row>
+      <details className="inline-help"><summary>More</summary><ul><li>Shortest equal to Normal: the AI never goes shorter. Longest equal to Normal: never longer.</li><li>A longer interval ends at the next market open.</li><li>Near the daily AI budget, scheduled reviews run at twice the interval, which can pass Longest.</li></ul></details>
+    </>}
+    {over&&<p className="muted small-line" aria-label="Interval cost note">Above 60 minutes, reviews lose the hourly cache discount, so each one costs more.</p>}
+  </>;
+}
+
 function ScheduleTab({state,config,busy,edit}:Props){
   return <>
     <Card id="eng-schedule" title="Schedule">
-      <Row title="Let the AI choose the interval" hint="Between 1 and 60 minutes, depending on the market"><Switch label="Auto review interval" disabled={busy} checked={config.autoReviewInterval} onChange={v=>edit('autoReviewInterval',v)}/></Row>
-      <Row title={config.autoReviewInterval?'Initial review interval (minutes)':'Review interval (minutes)'} hint={config.autoReviewInterval&&state.reviewInterval?.auto?`Now every ${state.reviewInterval.minutes} min · ${state.reviewInterval.reason}`:undefined}><NumberField label="Review interval" min={1} max={1440} unit="min" disabled={busy} value={config.intervalMinutes} onChange={v=>edit('intervalMinutes',v)}/></Row>
+      <IntervalRows state={state} config={config} busy={busy} edit={edit}/>
       <Row title="When markets are closed" hint={config.closedMarketReviews==='keep'?'Reviews follow the interval around the clock':config.closedMarketReviews==='off'?'No scheduled reviews until a market opens':'One review 10 minutes before the next open'}><select aria-label="Reviews while markets are closed" disabled={busy} value={config.closedMarketReviews} onChange={e=>edit('closedMarketReviews',e.target.value)}><option value="pre-open">Review once before the open</option><option value="off">Wait for the open</option><option value="keep">Keep the schedule</option></select></Row>
       <Row title="Holdings: price move trigger" hint="Review early when a holding moves this much"><NumberField label="Holdings price move trigger" min={.1} max={50} step={.1} unit="%" disabled={busy} value={config.eventTolerancePct} onChange={v=>edit('eventTolerancePct',v)}/></Row>
       <NotHeldRow state={state} config={config} busy={busy} edit={edit}/>

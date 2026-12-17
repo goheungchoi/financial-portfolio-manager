@@ -53,7 +53,7 @@ test('fix 1: a refused save carries the sentence; Start returns it, the save pat
     assert.equal(a.config.enabled,false,'nothing saved');}finally{M.setClaudeTradingForTests(false);}
   const main=fs.readFileSync(path.join(__dirname,'../electron/main.cjs'),'utf8');
   assert.match(main,/ipcMain\.handle\('runtime:start'[^\n]*error:error\.text\?\?error\.message/,'Start shows the sentence');
-  assert.match(main,/ipcMain\.handle\('runtime:configure'[^\n]*\?error\.message:'INVALID_SETTINGS'/,'the save path still returns the code');});
+  assert.match(main,/ipcMain\.handle\('runtime:configure'[^\n]*settingsErrorCode\(error\)/,'the save path still returns the code');assert.equal(require('../electron/automation.cjs').settingsErrorCode(new Error('CLAUDE_TRADING_DRY_RUN')),'CLAUDE_TRADING_DRY_RUN');});
 
 for(const [name,breakIt] of [
   ['no dry run that counts',a=>{a.completedClaudeDryRun=()=>record('d50342a570a47586');}],

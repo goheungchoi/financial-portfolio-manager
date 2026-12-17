@@ -157,7 +157,7 @@ const KEEP={
   reviewWatches:w=>({levels:w.map(x=>({symbol:x.symbol,direction:x.direction,price:x.price,percent:x.percent,...(x.priceFired?{priceFired:true}:{})}))}),
   researchGaps:g=>({gaps:g.map(x=>({id:x.id,symbol:x.symbol,...(x.metric?{metric:x.metric,period:x.period}:{}),reviews:x.reviews,since:x.since,status:x.status,cause:x.cause,...(x.symbolWait?{symbolWait:{dataReviews:x.symbolWait.dataReviews,since:x.symbolWait.since}}:{})}))}),
   sectorLeads:l=>Object.fromEntries(Object.entries(l).filter(([,v])=>v&&typeof v==='object'&&!Array.isArray(v)).map(([m,v])=>[m,{asOf:v.asOf,...(Array.isArray(v.sectors)?{strongest:v.sectors.slice(0,2),weakest:v.sectors.slice(-2)}:{})}])),
-  discovery:d=>({enabled:d.enabled}),reviewInterval:r=>({auto:r.auto,minutes:r.minutes}),
+  discovery:d=>({enabled:d.enabled}),reviewInterval:r=>({auto:r.auto,minutes:r.minutes,...(r.auto?{normal:r.normal,shortest:r.shortest,longest:r.longest,...(r.range?{range:true}:{})}:{})}),
   scoutBrief:b=>({runAllowed:b.runAllowed,remainingRunsToday:b.remainingRunsToday,openBriefs:(b.openBriefs??[]).map(x=>({id:x.id,asOf:x.asOf}))}),
   scoutPlan:(s,focus,pick,n)=>({cashTargetPct:s.cashTargetPct,...(s.weightBasis?{weightBasis:s.weightBasis}:{}),targets:(s.targets??[]).map(t=>({symbol:t.symbol,role:t.role,targetWeightPct:t.targetWeightPct,...(t.weightBasis?{weightBasis:t.weightBasis}:{}),...(t.weightDropped?{weightDropped:true}:{}),...(t.needsReassessment?{needsReassessment:t.needsReassessment}:{}),...(focus.has(t.symbol)&&t.thesis?{thesis:clipBytes(t.thesis,n)}:{})}))}),
   performance:p=>Object.fromEntries(Object.entries(p).filter(([k])=>k!=='history')),

@@ -23,6 +23,7 @@ function factsOf(c){return {
   scoutPlan:Boolean(c?.scoutPlan?.targets?.length),
   scoutBrief:Boolean(c?.scoutBrief),
   interval:c?.reviewInterval?.auto===true,
+  range:c?.reviewInterval?.auto===true&&c.reviewInterval.range===true,
   conditional:c?.agentDesk?.conditionalOrders?.allowed===true,
   desk:Boolean(c?.agentDesk),
   moreOrders:Number.isInteger(c?.ordersPerReview)&&c.ordersPerReview>1};}
@@ -49,8 +50,17 @@ These are the rules the app and KIS apply to a short (credit "short", a Sell of 
 - maxGrossPctOfEquity caps all shorts together (open shorts, filled shorts the balance does not show yet and open short orders) as a share of the account value. capUsedPct is the share they use now and capLeftPct what is left.
 - A Sell or Buy of a stock held both as shares and short carries its credit kind: "none" sells shares, "short" opens a new short, "cover" with the short's loanDate buys it back. Without the kind the order is refused.`;
 const SHORT_PART=Object.freeze({id:'short',when:f=>f.short,text:SHORT_TEXT});
-// A set's parts in sending order: the short part after credit, the more-orders part last.
-const ordered=parts=>{const i=parts.findIndex(p=>p.id==='credit');return [...parts.slice(0,i+1),SHORT_PART,...parts.slice(i+1),MORE_ORDERS_PART];};
+// The user's interval range (2026-12-17; the planner's ruling: a variant, with no new Claude dry run): once the user saved a
+// range (context.reviewInterval.range), the core's interval sentence is RANGE_TO instead of RANGE_FROM, and
+// set_review_interval has its range description (review-interval.cjs TOOL_RANGE). The numbers stay in the context. The
+// 'interval-range' id carries no text of its own: it marks the swap, so with no range saved every text, version and
+// fingerprint stays byte for byte, and with one the record carries the ' range' version and fingerprint(set,{range:true}).
+const RANGE_FROM='use set_review_interval to choose a normal cadence of 1–60 minutes with a brief evidence-based reason. Shorten below the user’s interval only for a holding moving at least the price-movement threshold in an open session; a shorter interval lasts an hour.';
+const RANGE_TO='use set_review_interval to choose the review interval with a brief evidence-based reason, from reviewInterval.shortest to reviewInterval.longest minutes; reviewInterval.normal is the user’s own. Go below normal only for a holding moving at least the price-movement threshold in an open session; a shorter interval lasts an hour, or until the review it gives if that is later, and a longer one until the next market open.';
+const RANGE_PART=Object.freeze({id:'interval-range',when:f=>f.range,text:''});
+const coreFor=(core,ids)=>Array.isArray(ids)&&ids.includes(RANGE_PART.id)&&core.split(RANGE_FROM).length===2?core.replace(RANGE_FROM,RANGE_TO):core;
+// A set's parts in sending order: the short part after credit, the more-orders part, then the range mark (no text).
+const ordered=parts=>{const i=parts.findIndex(p=>p.id==='credit');return [...parts.slice(0,i+1),SHORT_PART,...parts.slice(i+1),MORE_ORDERS_PART,RANGE_PART];};
 // The parts in their fixed order. Step 1: no text yet.
 const REVIEW_PARTS=Object.freeze([
   {id:'two-markets',when:f=>f.twoMarkets,text:''},
@@ -70,7 +80,7 @@ function assemble(core,parts,ids){
   return [core,...parts.filter(p=>ids.includes(p.id)&&p.text).map(p=>p.text)].join('\n\n');}
 const partsFor=context=>{const f=factsOf(context);return ordered(REVIEW_PARTS).filter(p=>p.when(f)).map(p=>p.id);};
 const scoutPartsFor=context=>SCOUT_PARTS.filter(p=>p.when(context)).map(p=>p.id);
-const reviewText=ids=>assemble(REVIEW_CORE,ordered(REVIEW_PARTS),ids);
+const reviewText=ids=>assemble(coreFor(REVIEW_CORE,ids),ordered(REVIEW_PARTS),ids);
 const scoutText=ids=>assemble(SCOUT_CORE,SCOUT_PARTS,ids);
 // Every part: the longest text, for size bounds and the fingerprint.
 const REVIEW_ALL=reviewText(REVIEW_PARTS.map(p=>p.id));
@@ -359,9 +369,9 @@ function setOf(name){if(name==null||name==='current')return SETS.current;if(name
 const withOrders=s=>ordered(s.parts);
 // The review text of a set, and the same text as two blocks for Claude's system (the core with a cache breakpoint, then
 // the parts, which change only with a setting): parts is '' when no part with text applies.
-const setReviewText=(ids,set)=>{const s=setOf(set);return assemble(s.core,withOrders(s),ids);};
+const setReviewText=(ids,set)=>{const s=setOf(set);return assemble(coreFor(s.core,ids),withOrders(s),ids);};
 const setScoutText=(ids,set)=>{const s=setOf(set);return assemble(s.scoutCore,s.scoutParts,ids);};
-function reviewBlocks(ids,set){const s=setOf(set),parts=withOrders(s);assemble(s.core,parts,ids);return {core:s.core,parts:parts.filter(p=>ids.includes(p.id)&&p.text).map(p=>p.text).join('\n\n')};}
+function reviewBlocks(ids,set){const s=setOf(set),parts=withOrders(s),core=coreFor(s.core,ids);assemble(core,parts,ids);return {core,parts:parts.filter(p=>ids.includes(p.id)&&p.text).map(p=>p.text).join('\n\n')};}
 // Any change to the review text, a part, its id or position, the decision schema or the review tools needs a new
 // version of that set; tests/instructions-version.test.cjs pins each version to its fingerprint.
 const fingerprints={};
@@ -369,18 +379,22 @@ const fingerprints={};
 // the same order, then the more-orders part and the decision schema variants with moreOrders (one further order stands
 // for any count: the count changes only maxItems, not the form).
 // short (B3e): then the short part, after everything the off fingerprints hash, so those stay byte for byte.
-function fingerprint(set,{orders=false,short=false}={}){const s=setOf(set),key=s.name+(orders?':orders':'')+(short?':short':'');if(fingerprints[key])return fingerprints[key];const C=require('./ai-client.cjs');
+// range (2026-12-17): then the range sentence and the range tool description, last, so every other fingerprint stays.
+function fingerprint(set,{orders=false,short=false,range=false}={}){const s=setOf(set),key=s.name+(orders?':orders':'')+(short?':short':'')+(range?':range':'');if(fingerprints[key])return fingerprints[key];const C=require('./ai-client.cjs');
   const all={reviewInterval:{auto:true},discovery:{enabled:true},agentDesk:{conditionalOrders:{allowed:true}}},trail={...all,agentDesk:{conditionalOrders:{allowed:true,trailing:{allowed:true}}}};
   const inputs=[s.core,s.parts.map(p=>[p.id,p.text]),[false,true].flatMap(a=>[false,true].flatMap(b=>[false,true].map(t=>C.decisionSchema(a,b,t)))),C.reviewTools(all),C.reviewTools(trail)];
   if(orders)inputs.push([MORE_ORDERS_PART.id,MORE_ORDERS_PART.text],[false,true].flatMap(a=>[false,true].flatMap(b=>[false,true].map(t=>C.decisionSchema(a,b,t,1)))));
   if(short)inputs.push([SHORT_PART.id,SHORT_PART.text]);
+  if(range)inputs.push([RANGE_PART.id,RANGE_TO,require('./review-interval.cjs').TOOL_RANGE]);
   return fingerprints[key]=require('node:crypto').createHash('sha256').update(JSON.stringify(inputs)).digest('hex').slice(0,16);}
 // The review record's instructions: the set's version and fingerprint, and the parts this context was given. A context
 // that may return several orders carries the set's orders version and fingerprint.
-const versionOf=(s,{orders,short})=>orders?(short?s.ordersShortVersion:s.ordersVersion):(short?s.shortVersion:s.version);
-const record=(context,set)=>{const s=setOf(set),{moreOrders:orders,short}=factsOf(context);return {version:versionOf(s,{orders,short}),fingerprint:fingerprint(set,{orders,short}),parts:partsFor(context)};};
+const versionOf=(s,{orders,short,range})=>(orders?(short?s.ordersShortVersion:s.ordersVersion):(short?s.shortVersion:s.version))+(range?' range':'');
+// The range variant only where the set's core has the sentence it replaces (the current set; review 1, item 7): the proposed
+// set's record keeps its own version and fingerprint and no 'interval-range' mark.
+const record=(context,set)=>{const s=setOf(set),f=factsOf(context),range=f.range&&s.core.split(RANGE_FROM).length===2;return {version:versionOf(s,{orders:f.moreOrders,short:f.short,range}),fingerprint:fingerprint(set,{orders:f.moreOrders,short:f.short,range}),parts:partsFor(context).filter(id=>range||id!==RANGE_PART.id)};};
 // The scout's version (design 6): each plan record keeps it with the parts it was given, so the scorecard can be split
 // by text later. Its core changed with item F (scout 2026-12-03); its parts machinery is as in step 1.
 const SCOUT_INSTRUCTIONS_VERSION='scout 2026-12-03';// 2026-12-03: item F, target weights and cash as shares of the whole account (the user's approved sentence); before: 'scout 2026-12-01b'// b: item 7c L3, the screen tool's lendable(S) sentence (scout only)// 2026-12-01: item 8 stage (a), the horizon fields and each field's length (item8a-wording.md); before: 'scout 2026-11-25b'// b: the risk_off cash sentence removed (after the carried-targets sentences)
 const scoutRecord=context=>({version:SCOUT_INSTRUCTIONS_VERSION,parts:scoutPartsFor(context)});
-module.exports={SHORT_TEXT,SHORT_PART,SHORT_VERSION,ORDERS_SHORT_VERSION,PROPOSED_SHORT_VERSION,PROPOSED_ORDERS_SHORT_VERSION,factsOf,ORDERS_VERSION,PROPOSED_ORDERS_VERSION,MORE_ORDERS_TEXT,MORE_ORDERS_PART,INSTRUCTIONS_VERSION,PROPOSED_VERSION,SCOUT_INSTRUCTIONS_VERSION,fingerprint,record,scoutRecord,REVIEW_CORE,SCOUT_CORE,REVIEW_PARTS,SCOUT_PARTS,PROPOSED_REVIEW_CORE,PROPOSED_REVIEW_PARTS,PROPOSED_SCOUT_CORE,PROPOSED_SCOUT_PARTS,SETS,setOf,factsOf,partsFor,scoutPartsFor,reviewText,scoutText,setReviewText,setScoutText,reviewBlocks,REVIEW_ALL,SCOUT_ALL};
+module.exports={RANGE_FROM,RANGE_TO,RANGE_PART,SHORT_TEXT,SHORT_PART,SHORT_VERSION,ORDERS_SHORT_VERSION,PROPOSED_SHORT_VERSION,PROPOSED_ORDERS_SHORT_VERSION,factsOf,ORDERS_VERSION,PROPOSED_ORDERS_VERSION,MORE_ORDERS_TEXT,MORE_ORDERS_PART,INSTRUCTIONS_VERSION,PROPOSED_VERSION,SCOUT_INSTRUCTIONS_VERSION,fingerprint,record,scoutRecord,REVIEW_CORE,SCOUT_CORE,REVIEW_PARTS,SCOUT_PARTS,PROPOSED_REVIEW_CORE,PROPOSED_REVIEW_PARTS,PROPOSED_SCOUT_CORE,PROPOSED_SCOUT_PARTS,SETS,setOf,factsOf,partsFor,scoutPartsFor,reviewText,scoutText,setReviewText,setScoutText,reviewBlocks,REVIEW_ALL,SCOUT_ALL};

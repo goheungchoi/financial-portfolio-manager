@@ -11,7 +11,7 @@ const fn=name=>{const i=engine.indexOf(`\nfunction ${name}(`);assert.ok(i>=0,nam
 const TABS={
   'Trading':fn('TradingTab')+fn('ExtendedSessions')+fn('StartWithWindows')+src('src/Guardrails.tsx'),
   'Agents':fn('AgentsTab')+fn('AgentModelRows'),
-  'Schedule and triggers':fn('ScheduleTab')+fn('NotHeldRow')+src('src/TokenSaving.tsx'),
+  'Schedule and triggers':fn('ScheduleTab')+fn('IntervalRows')+fn('NotHeldRow')+src('src/TokenSaving.tsx'),
   'Alerts':fn('AlertsTab'),
 };
 // Every control and labelled block of the one-page screen (EngineSettings, TokenSaving and Guardrails at 410d5b6), by
@@ -29,7 +29,9 @@ const CONTROLS=[
   ['Agents','Trading model','setModel'],['Agents','Reasoning effort','reasoningEffort'],['Agents','Post-trade reflection','reflectionEnabled'],
 
   ['Agents','Reflection calls per day','reflectionCallsPerDay'],['Agents','Daily reflection budget (USD)','reflectionUSDPerDay'],['Agents','Recent API calls',null],
-  ['Schedule and triggers','Auto review interval','autoReviewInterval'],['Schedule and triggers','Review interval','intervalMinutes'],
+  // The review interval (2026-12-17): Fixed or the AI within the user's range, replacing the switch and one number.
+  ['Schedule and triggers','Review interval mode','autoReviewInterval'],['Schedule and triggers','Review interval','intervalMinutes'],['Schedule and triggers','Normal review interval','intervalMinutes'],
+  ['Schedule and triggers','Shortest review interval','intervalShortest'],['Schedule and triggers','Longest review interval','intervalLongest'],
   ['Schedule and triggers','Reviews while markets are closed','closedMarketReviews'],['Schedule and triggers','Holdings price move trigger','eventTolerancePct'],
   // 2026-11-10 (artifacts/reviews/2026-11-17-price-review-rows): the five price-review rows became two; labels changed,
   // keys did not. "Stocks you don't hold" and Observe write their keys through src/price-review-rows.ts (its own test).

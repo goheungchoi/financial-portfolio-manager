@@ -219,7 +219,7 @@ function checkDecision(value,symbols) {
 const REVIEW_INSTRUCTIONS=require('./review-instructions.cjs').REVIEW_ALL;
 const INSTRUCTIONS_VERSION=require('./review-instructions.cjs').INSTRUCTIONS_VERSION;
 // The tools a review may call, for a context (all of them when every optional feature is on).
-function reviewTools(context){return [require('./market-evidence.cjs').TOOL,require('./review-watches.cjs').TOOL,...(context.reviewInterval?.auto?[require('./review-interval.cjs').TOOL]:[]),...(context.discovery?.enabled?[...require('./discovery.cjs').TOOLS,require('./scout.cjs').RESEARCH_TOOL,require('./scout.cjs').MARKET_TOOL]:[]),...deskTools(context),require('./review-context.cjs').DETAIL_TOOL];}
+function reviewTools(context){return [require('./market-evidence.cjs').TOOL,require('./review-watches.cjs').TOOL,...(context.reviewInterval?.auto?[require('./review-interval.cjs')[context.reviewInterval.range===true?'TOOL_RANGE':'TOOL']]:[]),...(context.discovery?.enabled?[...require('./discovery.cjs').TOOLS,require('./scout.cjs').RESEARCH_TOOL,require('./scout.cjs').MARKET_TOOL]:[]),...deskTools(context),require('./review-context.cjs').DETAIL_TOOL];}
 // The review record's instructions: version and fingerprint, and from step 3 of the rewrite the parts the context was given.
 const instructions=(context,set)=>{const RI=require('./review-instructions.cjs');return context?RI.record(context,set):{version:RI.setOf(set).version,fingerprint:RI.fingerprint(set)};};
 // The post-trade reflection's instructions, shared by the OpenAI and the Claude client (B3).

@@ -155,7 +155,9 @@ test('D-3: the confirmation says what goes to Anthropic, no fallback, the shared
   assert.ok(l2.includes('There is no measured cost yet.'));assert.ok(l2.includes('Your Claude limits: $10 and 60 requests a day.'));assert.ok(l2.includes('Reflection moves to Claude too. It has not yet run on Claude with real requests.'));
   assert.ok(!lines.some(l=>/should|recommend|prefer|better/i.test(l)),'facts only');
   // Review F2: with the auto interval on (the user's setting) the AI may change the interval, and the line says so.
-  assert.ok(claudeConfirmLines({...cfg,autoReviewInterval:true},{claudeDryRun:{costUSD:0.416837,calls:3}}).includes('Your last dry run cost $0.42 for 3 requests. At your base interval (every 30 minutes; the AI may change it) that is about $10.84 a day for 26 scheduled reviews; triggered reviews add to it.'));
+  assert.ok(claudeConfirmLines({...cfg,autoReviewInterval:true},{claudeDryRun:{costUSD:0.416837,calls:3}}).includes('Your last dry run cost $0.42 for 3 requests. At your normal interval (every 30 minutes; the AI may choose 5 to 60) that is about $10.84 a day for 26 scheduled reviews; triggered reviews add to it.'));
+  // The user's range (2026-12-17): the cost uses Normal and the line names the range.
+  assert.ok(claudeConfirmLines({...cfg,autoReviewInterval:true,intervalMinutes:90,intervalShortest:30,intervalLongest:240},{claudeDryRun:{costUSD:0.416837,calls:3}}).some(l=>l.includes('At your normal interval (every 90 minutes; the AI may choose 30 to 240) that is about $3.75 a day for 9 scheduled reviews')));
 });
 
 test('D-3 F1: the first-review state is read from its table once, then from memory; a set writes through',()=>{
@@ -195,7 +197,7 @@ test('H-1: only Claude Opus 5.5 trades: Haiku is refused first at save and at re
   assert.throws(()=>M.assertTradingModel('claude-haiku-5-5'),/CLAUDE_MODEL_NOT_FOR_TRADING/);M.assertTradingModel('claude-opus-5-5');
   const {a,events}=harness();a.completedClaudeDryRun=()=>null;assert.throws(()=>a.configure({openaiModel:'claude-haiku-5-5',reasoningEffort:'medium',claudeTradingConfirmed:true}),/^Error: CLAUDE_MODEL_NOT_FOR_TRADING$/,'before the D-1 conditions (no dry run here) and the confirmation');
   a.config.openaiModel='claude-haiku-5-5';await assert.rejects(a.review('Scheduled review'),/CLAUDE_TRADING_BLOCKED/);assert.equal(events.filter(e=>e.title==='Claude review not started').at(-1).body,'Only Claude Opus 5.5 can be the trading model.');
-  const src=require('fs').readFileSync(require('path').join(__dirname,'../electron/main.cjs'),'utf8');assert.ok(src.includes("error?.message==='CLAUDE_MODEL_NOT_FOR_TRADING'?error.message"),'main passes the code');
+  const src=require('fs').readFileSync(require('path').join(__dirname,'../electron/main.cjs'),'utf8');assert.ok(src.includes('settingsErrorCode(error)')&&require('../electron/automation.cjs').settingsErrorCode(new Error('CLAUDE_MODEL_NOT_FOR_TRADING'))==='CLAUDE_MODEL_NOT_FOR_TRADING','main passes the code');
   assert.match(require('fs').readFileSync(require('path').join(__dirname,'../src/RuntimeSettings.tsx'),'utf8'),/CLAUDE_MODEL_NOT_FOR_TRADING:'Only Claude Opus 5\.5 can be the trading model\.'/);
   const b=harness();b.a.completedClaudeDryRun=()=>dry({appVersion:'1.5.61'});b.a.configure({routineModel:'claude-haiku-5-5',routineEffort:'low'});assert.equal(b.a.agentModel('compacting').openaiModel,'claude-haiku-5-5');
   for(const k of ['scoutModel','narrativeModel','reflectionModel'])assert.throws(()=>b.a.configure({[k]:'claude-haiku-5-5'}),/INVALID_MODEL_SETTINGS/,k);

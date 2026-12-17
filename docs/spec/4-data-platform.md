@@ -363,7 +363,7 @@ here; parts 2 and 3 describe them.
 | `provider_backoff` | automation.cjs:626 | vendor PK, payload JSON | one per vendor |
 | `token_savings` | automation.cjs:328, 333 | day PK, payload JSON | kept |
 | `review_gate`, `review_gate_log` | review-gate.cjs:133 | scope PK + payload; log: id auto, at, payload | log by age (review-gate.cjs:140) |
-| `review_intervals` | review-interval.cjs:8 | scope PK, payload JSON | one per scope |
+| `review_intervals` | review-interval.cjs:8 | scope PK, payload JSON {minutes, reason, updatedAt, until?, moving? (shorter), longer? (longer, ends at the next open)} | one per scope |
 | `schedule_observations` | schedule-observer.cjs:50 | id PK, at, kind, payload JSON | kept |
 | `context_failures` | context-failures.cjs:23 | id PK, hash unique, firstAt, lastAt, count, bytes, payload | by age and row cap (context-failures.cjs:35-36) |
 | `review_contexts`, `replay_runs`, `routing_eval` | replay.cjs:7 | id PK, timestamp, payload (routing_eval also account) | contexts capped (replay.cjs:10); runs newest 20 (replay.cjs:12); routing_eval kept |

@@ -85,7 +85,8 @@ test('every figure the text states equals the code',()=>{
   has(all,'1 to 3,650');assert.match(src('ai-client.cjs'),/const MAX_HORIZON_DAYS=3650;/);
   has(all,'1 to 1,000 shares');
   const RR=require('../electron/research-review.cjs');has(all,'at most three research rounds of up to four tool requests');assert.equal(RR.ROUNDS-1,3,'three research rounds and the answer');assert.equal(RR.MAX_CALLS,4);
-  has(all,'1 to 60 minutes');assert.match(src('review-interval.cjs'),/value\.minutes<1\|\|value\.minutes>60/);
+  has(all,'1 to 60 minutes');// The 1 to 60 of the text is the range of settings saved before the user's own range (2026-12-17), when the text is sent.
+  assert.match(src('review-interval.cjs'),/value\.minutes<1\)/);assert.match(src('review-interval.cjs'),/shortest:Math\.min\(SHORTEST,normal\),longest:60,/);
   has(all,'a shorter interval lasts an hour');assert.equal(require('../electron/review-interval.cjs').SHORT_FOR_MS,3600000);
   has(all,'Every 3 seconds');assert.match(src('automation.cjs'),/Date\.now\(\)-\(this\.lastTrack\?\?0\)>=3000/);
   has(all,'changed by 0.2% or more');assert.equal(require('../electron/order-pricing.cjs').REVISE_PCT,0.2);
