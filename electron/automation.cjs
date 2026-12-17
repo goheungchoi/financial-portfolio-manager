@@ -270,7 +270,12 @@ class Automation {
     if(this.config.scope==='paper'&&this.paper.account().paused)return {label:'Paper account paused',detail:'Enable Paper trading to allow scheduled reviews.'};
     if(this.config.scope!=='paper'&&require('./ai-models.cjs').decisionMaker(this.config)==='ai'&&!this.consentFor(this.config.openaiModel))return {label:'Data sharing required',detail:this.consentMessage(this.config.openaiModel)};
     if(require('./ai-models.cjs').decisionMaker(this.config)==='ai'&&this.budgetBlocked(this.config.openaiModel,require('./ai-models.cjs').reservation(this.config)))return {label:'Daily API limit reached',detail:'Review your budget or wait for the next Seoul calendar day.'};
-    const hours=this.marketHours();if(!hours.open&&this.config.closedMarketReviews!=='keep'&&hours.next){const at=new Date(this.config.closedMarketReviews==='pre-open'?hours.next.at-require('./market-hours.cjs').PRE_OPEN_MS:hours.next.at).toLocaleString('en-GB',{timeZone:'Asia/Seoul',weekday:'short',hour:'2-digit',minute:'2-digit'});return {label:'Monitoring',detail:this.config.closedMarketReviews==='pre-open'?`Markets closed. Next review ${at} KST, before the ${hours.next.market==='KR'?'Korean':'U.S.'} open.`:`Markets closed. Reviews resume at the ${hours.next.market==='KR'?'Korean':'U.S.'} open, ${at} KST.`,closed:true};}
+    const hours=this.marketHours();if(!hours.open&&this.config.closedMarketReviews!=='keep'&&hours.next){const fmt=t=>new Date(t).toLocaleString('en-GB',{timeZone:'Asia/Seoul',weekday:'short',hour:'2-digit',minute:'2-digit'}),at=fmt(this.config.closedMarketReviews==='pre-open'?hours.next.at-require('./market-hours.cjs').PRE_OPEN_MS:hours.next.at),name=hours.next.market==='KR'?'Korean':'U.S.';
+      // Part B: once the pre-open review ran, the next one is a scheduled review after the open (nextReviewAt).
+      const after=this.config.closedMarketReviews==='pre-open'&&this.preOpenRan(hours)?this.nextReviewAt():null;if(after)return {label:'Monitoring',detail:`Markets closed; the pre-open review has run. Next review ${fmt(after)} KST, after the ${name} open.`,closed:true};
+      // With "off", an interval or order wait ending after the open gives a later time (Part B review 1, item 5).
+      const later=this.config.closedMarketReviews==='off'?this.nextReviewAt():null;if(later&&later>hours.next.at+60000)return {label:'Monitoring',detail:`Markets closed. Next review ${fmt(later)} KST, after the ${name} open.`,closed:true};
+      return {label:'Monitoring',detail:this.config.closedMarketReviews==='pre-open'?`Markets closed. Next review ${at} KST, before the ${name} open.`:`Markets closed. Reviews resume at the ${name} open, ${at} KST.`,closed:true};}
     return {label:'Monitoring',detail:'Waiting for the next scheduled review or price-movement trigger.'};
   }
   // Markets in the review scope that accept orders now; Korean holidays come from KIS session checks during reviews.
@@ -320,7 +325,7 @@ class Automation {
     const at=mh.marketHours(this.config.scope,now,closed).markets.map(m=>{let s=now;if(m.open){for(let i=0;i<96&&mh.nextOpen(m.market,s,closed)<=s+60000;i++)s+=1800000;}return mh.nextOpen(m.market,s,closed);}).filter(t=>Number.isFinite(t)&&t>now);
     return at.length?Math.min(...at):null;}catch{return null;}}
   scheduleBase(){return this.lastStart>0?Math.min(this.lastStart,this.lastRun||this.lastStart):this.lastRun;}
-  nextReviewAt(){if(!this.config.enabled||!this.sessionArmed)return null;this.restoreClock();const hours=this.marketHours(),emergency=this.emergencyState().active;
+  nextReviewAt(){if(!this.config.enabled||!this.sessionArmed)return null;this.restoreClock();const emergency=this.emergencyState().active;
     const chosen=this.reviewInterval.get(this.watchScope(),this.config,{lastStart:this.reviewStart}),slow=this.slowFactor(),interval=Math.max(60000,emergency?60000:chosen.minutes*60000*slow);
     // A choice that ends before the review it would give (a longer one at an open, review 1 item 5; a shorter one at its hour
     // mark once a review has started since it was set, review 3): the tick measures against normal from its end, so the
@@ -328,10 +333,39 @@ class Automation {
     // A shorter choice with no review since it was set has no end here: it gives that review (start + choice).
     const until=!emergency&&chosen.until&&Number.isFinite(chosen.normal)&&(chosen.minutes>chosen.normal||this.reviewStart>(chosen.updatedAt??0))?Date.parse(chosen.until):NaN;
     const dueFrom=base=>Number.isFinite(until)&&until<base+interval?Math.max(until,base+Math.max(60000,chosen.normal*60000*slow)):base+interval;
-    if(!hours.open&&this.config.closedMarketReviews!=='keep'&&!emergency&&hours.next){if(this.config.closedMarketReviews!=='pre-open')return hours.next.at;
-      return this.preOpenRan(hours)?Math.max(hours.next.at,dueFrom(this.scheduleBase()),this.lastRun+60000):hours.next.at-require('./market-hours.cjs').PRE_OPEN_MS;}
-    const due=Math.max(Date.now(),dueFrom(this.scheduleBase()),this.lastRun+60000);
-    const defer=this.emergencyState().active?null:this.deferForPendingOrder();return defer?Math.max(due,defer.until):due;}
+    if(emergency)return Math.max(Date.now(),dueFrom(this.scheduleBase()),this.lastRun+60000);
+    // Part B (review interval, review 2): the time the tick really starts the next scheduled review, for every setting. The
+    // tick runs one only while a session is open (unless "keep"), once the interval in force has passed since the start, a
+    // minute after the last review, and once an order wait has ended or the open markets have changed since the review;
+    // with "pre-open", the pre-open review runs at its window whatever the interval. Triggers and fills stay unforeseeable.
+    const mode=this.config.closedMarketReviews,gated=mode!=='keep',PRE=require('./market-hours.cjs').PRE_OPEN_MS,base=this.scheduleBase(),now=Date.now();
+    const intervalAt=t=>Number.isFinite(until)&&t>=until?Math.max(60000,chosen.normal*60000*slow):interval;
+    // The time as the interval alone gives it (cccfbe48), for when no open is found within a week (Part B review 1, item 3).
+    const plain=()=>{const due=Math.max(now,dueFrom(base),this.lastRun+60000);const defer=this.deferForPendingOrder(now);return defer?Math.max(due,defer.until):due;};
+    // Kept for at most a minute and dropped when the clock goes back (Part B review 1, item 2): within it, the answer is the
+    // first time from now that qualifies and holds while nothing it reads changes.
+    const environment=this.live?.getConnection?.()?.snapshot?.environment??'mock',closedDays=new Set([...(this.closedDays??[]),...(this.officialClosedDays?.()??[])]);
+    const key=JSON.stringify([mode,base,this.lastRun,this.reviewStart,this.preOpenKey??null,this.reviewSessionKey??null,this.config.scope,this.sessionOptions(),environment,[...closedDays],chosen.minutes,chosen.normal??null,chosen.until??null,chosen.updatedAt??null,slow,this.severalOpenNow?.()??false,this.pendingOrders(now).map(o=>[o.id,o.status,o.day??null])]);
+    const memo=this.nextReviewMemo;if(memo?.key===key&&now>=memo.made&&now-memo.made<60000&&now<memo.at)return memo.at;
+    const keep=at=>{this.nextReviewMemo={key,at,made:now};return at;};
+    // Market hours from each market's session rows, read once (session-clock.cjs): the same answers as marketHours and
+    // sessionKey, asked only at session boundaries (Part B review 1, item 1).
+    const clock=this.marketClock({closedDays,environment});
+    const preOpenOf=h=>mode==='pre-open'&&h.next&&this.preOpenKey!==`${h.next.market}:${h.next.at}`?Math.max(now,h.next.at-PRE):null;
+    const hoursNow=clock.hours(now);if(gated&&!hoursNow.open&&hoursNow.next){const p=preOpenOf(hoursNow);if(p!=null)return keep(p);}
+    let t=Math.max(now,dueFrom(base),this.lastRun+60000),found=null;
+    for(let i=0;i<32&&found==null;i++){
+      if(t-base<intervalAt(t)){t=base+intervalAt(t);continue;}
+      if(gated){const h=clock.hours(t);if(!h.open){if(!h.next)return keep(plain());const p=preOpenOf(h);if(p!=null){found=Math.max(t,p);break;}t=h.next.at;continue;}}
+      const defer=this.deferForPendingOrder(t,clock.sessionKey);if(!defer){found=t;break;}
+      // Released at its end, or once the open markets differ from the review's (the first change before the end).
+      const was=this.reviewSessionKey;t=was?clock.first(t,defer.until,x=>clock.sessionKey(x)!==was)??defer.until:defer.until;}
+    if(found==null)found=t;
+    // With "pre-open", a closed time before that brings the pre-open review of the open after it first, also another market's
+    // when one market's pre-open review has run (Part B review 1, item 4).
+    if(mode==='pre-open')for(const b of clock.boundaries(now,found)){if(clock.open?.(b)??clock.hours(b).open)continue;const h=clock.hours(b);if(h.open)continue;const p=preOpenOf(h);if(p==null||p>=found)continue;
+      const at=Math.max(b,p),there=clock.hours(at);if(!there.open&&there.next?.at===h.next.at)return keep(at);}
+    return keep(found);}
   // Hourly cache, stage B: whether a review starting at `startedAt` writes its instructions with the one-hour lifetime: on a
   // Claude trading model, with auto trading on and started, no loss-limit response running, a scheduled interval of an hour
   // or less (the agent's, doubled near the budget), and a market in scope with a session the app trades open when the next
@@ -623,15 +657,20 @@ class Automation {
   // While an order only waits at the broker, routine scheduled reviews would keep re-checking it: they wait for the
   // order's fill, partial fill or cancellation instead, with backstops: price, news and agent triggers still run, and so
   // does a review once a market opens or closes or ORDER_BACKSTOP_MS after the last one.
-  deferForPendingOrder(now=Date.now()){
+  // The session clock nextReviewAt reads (session-clock.cjs), for this scope, these session options and closed days.
+  // A marketHours set on the instance (the tests' fixed hours) is read as it is, with no boundaries between.
+  marketClock({closedDays,environment}){if(Object.prototype.hasOwnProperty.call(this,'marketHours'))return {hours:t=>this.marketHours(t),sessionKey:t=>this.sessionKey(t),boundaries:function*(){},first:()=>null};
+    return require('./session-clock.cjs').sessionClock({scope:this.config.scope,closedDays,enabled:this.sessionOptions(),environment});}
+  // sessionKeyAt: nextReviewAt passes its session clock's (the same answer, without a market-hours read).
+  deferForPendingOrder(now=Date.now(),sessionKeyAt=t=>this.sessionKey(t)){
     const orders=this.pendingOrders(now);if(!orders.length)return null;
     // M-6 part 4 (the user's "Wait 30 min for new orders"): with several open orders on, a scheduled review waits only
     // for the orders the latest review placed, and for at most NEW_ORDER_WAIT_MS after it; older resting orders (an
     // earlier review's, a conditional order's) no longer hold reviews back. With it off, today's rule, unchanged.
     if(this.severalOpenNow()){const ids=this.latestReviewOrderIds();const mine=orders.filter(o=>ids.has(o.id));
-      if(!mine.length||now-this.lastRun>=NEW_ORDER_WAIT_MS||this.reviewSessionKey&&this.sessionKey(now)!==this.reviewSessionKey)return null;
+      if(!mine.length||now-this.lastRun>=NEW_ORDER_WAIT_MS||this.reviewSessionKey&&sessionKeyAt(now)!==this.reviewSessionKey)return null;
       return {orders:mine,until:this.lastRun+NEW_ORDER_WAIT_MS};}
-    if(now-this.lastRun>=ORDER_BACKSTOP_MS||this.reviewSessionKey&&this.sessionKey(now)!==this.reviewSessionKey)return null;
+    if(now-this.lastRun>=ORDER_BACKSTOP_MS||this.reviewSessionKey&&sessionKeyAt(now)!==this.reviewSessionKey)return null;
     return {orders,until:this.lastRun+ORDER_BACKSTOP_MS};
   }
   // The broker orders the latest review of this account placed (its first and further orders).

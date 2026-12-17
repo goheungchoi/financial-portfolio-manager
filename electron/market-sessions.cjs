@@ -2,7 +2,9 @@
 // and whether this app can trade it. Times are the published hours in their own time zone (the U.S. extended sessions
 // as KIS offers them). The app trades regular sessions, and the extended sessions you switch on (live accounts only).
 const {usSession}=require('./kis-overseas.cjs');
-const parts=(t,tz)=>Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:tz,year:'numeric',month:'2-digit',day:'2-digit',weekday:'short',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).formatToParts(new Date(t)).map(r=>[r.type,r.value]));
+// One formatter per time zone (building one costs far more than using it; the same parts as before).
+const FORMATS=new Map();const format=tz=>{if(!FORMATS.has(tz))FORMATS.set(tz,new Intl.DateTimeFormat('en-GB',{timeZone:tz,year:'numeric',month:'2-digit',day:'2-digit',weekday:'short',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}));return FORMATS.get(tz);};
+const parts=(t,tz)=>Object.fromEntries(format(tz).formatToParts(new Date(t)).map(r=>[r.type,r.value]));
 const localDay=(t,tz)=>{const p=parts(t,tz);return `${p.year}-${p.month}-${p.day}`;};
 // Epoch ms for a local wall time on a local date in a time zone (two passes settle daylight-saving offsets).
 function zoned(day,hhmm,tz){const [y,m,d]=day.split('-').map(Number),[hh,mm]=hhmm.split(':').map(Number);let t=Date.UTC(y,m-1,d,hh,mm);
@@ -76,6 +78,10 @@ function marketStatus(market,now=Date.now(),opts={}){
 const rank=x=>x.regular?0:x.id.startsWith('nxt')?1:2;
 function tradableNow(market,now=Date.now(),opts={}){
   const tz=market==='KR'?'Asia/Seoul':'America/New_York';const today=localDay(now,tz);const all=[];for(let i=-1;i<=1;i++)all.push(...sessionsOn(market,addDays(today,i),opts));
+  return liveIn(all,now);}
+// The session tradableNow answers with, from rows already read (the yesterday to tomorrow rows of sessionsOn); session-clock.cjs
+// reads each market and day once and asks this at many moments.
+function liveIn(all,now){
   const live=all.filter(x=>x.tradable==='app'&&x.startAt<=now&&now<(x.regular?x.appEndAt:x.endAt-5*60000)).sort((a,b)=>rank(a)-rank(b));
   // appEndAt (the regular session only): when the app stops tracking and revising orders today (15:20 in Korea, 10 minutes
   // before the U.S. close), the value the order tracker uses.
@@ -92,4 +98,4 @@ function usDaytimeSession(t){const today=localDay(t,'America/New_York');const ro
 const DAYTIME_GRACE_MS=10*60000;
 // The dated session table, for the facts list and the settings screen.
 const sessionTable=()=>({KR:KR_SESSIONS.map(({regular,appEnd,...s})=>s),US:US_SESSIONS('2026-01-05').map(({regular,appEndMinutesBefore,early,startDay,...s})=>s),ended:ENDED_SESSIONS});
-module.exports={tradableNow,TOGGLES,ROUTES,ENDED_SESSIONS,sessionTable,marketStatus,sessionsOn,zoned,localDay,krTradingDay,usTradingDay,usEarlyClose,usSummer,usDaytimeSession,DAYTIME_GRACE_MS};
+module.exports={tradableNow,liveIn,addDays,TOGGLES,ROUTES,ENDED_SESSIONS,sessionTable,marketStatus,sessionsOn,zoned,localDay,krTradingDay,usTradingDay,usEarlyClose,usSummer,usDaytimeSession,DAYTIME_GRACE_MS};

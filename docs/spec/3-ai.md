@@ -129,6 +129,23 @@ open, `marketHours()`, `:249-255`), scheduled, price, news, agent-trigger and or
 - `'off'`: nothing until the open.
 - `'keep'`: the rule is switched off; reviews run around the clock.
 
+Home's next review (`nextReviewAt`, 2026-12-17, review interval Part B) is the time the tick really starts the next scheduled
+review for every setting: the first time from now that the interval in force has passed since the start, a minute has passed
+since the last review, a session is open (unless `'keep'`), and no order wait holds it (a wait ends at its time or when the
+open markets differ from the review's); with `'pre-open'`, the pre-open review's time when it comes first, also after a close
+within the current session and another market's when one market's pre-open review has run and none is open yet. No open within
+a week (a long closure): the interval time as before, not nothing. A time in closed hours with `'off'` moves to the open, and an interval or wait ending after the open
+gives the later time. Market hours come from `session-clock.cjs`: each market's session rows are read once (kept across calculations, the most recent
+96 market-days) and the same answers as `marketHours` and `sessionKey` are given at session boundaries only (checked against them
+at random moments and boundaries, tests/session-clock.test.cjs), so a calculation reads no `marketHours` (about 70 ms with every
+extended session on); measured worst with an empty memo, both markets, every extended session, 1440 minutes: under 20 ms cold,
+under 9 ms warm. The answer is kept at most a minute (`nextReviewMemo`, dropped when the clock goes back; its key includes the
+account environment). `marketHours` looks at extended sessions only today and tomorrow; the minute's memo lets the time correct
+itself as before. Date parts use one formatter per time zone (`market-sessions.cjs`, `market-hours.cjs`). Triggers and fills stay unforeseeable. The status line names it once the pre-open review ran
+("Markets closed; the pre-open review has run. Next review … KST, after the … open."), and with `'off'` when it is later than
+the open ("Markets closed. Next review … KST, after the … open."). Tested against the real tick for Korea,
+the U.S. and both (tests/next-review-time.test.cjs).
+
 Emergencies and the user's own requests still run. Korean hours come from `kr-hours.cjs` (`krWindow`; the 2026-11-19
 exam-day window is there) and holidays are learned from KIS session checks (`noteSessions`, `:259`) plus
 `officialClosedDays`. U.S. hours come from `kis-overseas.cjs` `usSession`. Sessions are Part 2 §2.8.

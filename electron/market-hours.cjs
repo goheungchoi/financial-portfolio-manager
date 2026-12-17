@@ -2,7 +2,9 @@
 // one opens. Korea uses KIS's order window (weekdays 09:00–15:20 Seoul); holidays are learned from KIS session checks.
 const {usSession}=require('./kis-overseas.cjs');
 const PRE_OPEN_MS=10*60000;
-const seoul=t=>{const p=Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit',weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(t)).map(r=>[r.type,r.value]));return {day:`${p.year}-${p.month}-${p.day}`,weekday:p.weekday,minutes:Number(p.hour)*60+Number(p.minute)};};
+// One formatter, built once (the same parts as before; building one per call cost most of each check).
+const SEOUL=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit',weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+const seoul=t=>{const p=Object.fromEntries(SEOUL.formatToParts(new Date(t)).map(r=>[r.type,r.value]));return {day:`${p.year}-${p.month}-${p.day}`,weekday:p.weekday,minutes:Number(p.hour)*60+Number(p.minute)};};
 // The window moves on the days listed in kr-hours.cjs (2026-11-19: 10:00–16:20).
 function krOpen(t,closedDays){const s=seoul(t);if(['Sat','Sun'].includes(s.weekday)||closedDays.has(s.day))return false;const w=require('./kr-hours.cjs').krWindow(s.day);return s.minutes>=w.open&&s.minutes<w.appEnd;}
 const usOpen=t=>usSession(new Date(t)).open;

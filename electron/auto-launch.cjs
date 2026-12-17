@@ -50,7 +50,8 @@ function startMessage(a){
   a.restoreClock?.();const next=a.nextReviewAt?.()??Date.now();a.firstAfterStart=next<=Date.now()+5000;
   const at=t=>new Date(t).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit',timeZone:'Asia/Seoul'})+' KST';
   const hours=a.marketHours?.();if(hours&&!hours.open&&a.config.closedMarketReviews!=='keep'&&!a.emergencyState?.().active){a.firstAfterStart=false;
-    if(a.config.closedMarketReviews==='off')return `Auto trading started. Markets are closed, so the first review runs at the open${hours.next?` (${at(next)})`:''}.`;
+    // Part B: an interval or order wait that ends after the open gives a later first review; the message names it.
+    if(a.config.closedMarketReviews==='off')return hours.next&&next>hours.next.at+60000?`Auto trading started. Markets are closed; the first review runs after the open, at ${at(next)}.`:`Auto trading started. Markets are closed, so the first review runs at the open${hours.next?` (${at(next)})`:''}.`;
     if(a.preOpenRan?.(hours))return `Auto trading started. Markets are closed and the pre-open review already ran; next review at ${at(next)}.`;
     return 'Auto trading started. Markets are closed, so the first review runs before the next open.';}
   if(a.firstAfterStart)return 'Auto trading started. A review is due and starts shortly.';
@@ -79,4 +80,4 @@ const EVERYTHING_STOPPED='Everything stopped. No order will be sent by the app; 
 // lots: [{symbol, name}] (a bare code is taken too); each is named "<name> (<code>)", as the other lines name a stock.
 function stopShortWords(lots){const s=[...new Map((lots??[]).map(l=>typeof l==='string'?{symbol:l}:l).filter(l=>l?.symbol).map(l=>[l.symbol,l.name?`${l.name} (${l.symbol})`:l.symbol])).values()];if(!s.length)return '';
   return s.length===1?` Your short of ${s[0]} has no stop now: only KIS's own forced buy-back protects it.`:` Your shorts of ${s.slice(0,4).join(', ')}${s.length>4?' and more':''} have no stop now: only KIS's own forced buy-back protects them.`;}
-module.exports={launchState,start,stop,watchedWords,EVERYTHING_STOPPED,stopShortWords};
+module.exports={launchState,start,stop,watchedWords,EVERYTHING_STOPPED,stopShortWords,startMessage};

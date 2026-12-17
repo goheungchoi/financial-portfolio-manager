@@ -349,3 +349,5 @@ tests/previous-review-time.test.cjs
 tests/etp-trail-tick.test.cjs
 tests/premarket-high.test.cjs
 tests/review-interval-range.test.cjs
+tests/next-review-time.test.cjs
+tests/session-clock.test.cjs
