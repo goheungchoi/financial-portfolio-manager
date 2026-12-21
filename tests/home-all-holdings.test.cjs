@@ -23,7 +23,7 @@ test('15 holdings give 15 rows (no cut at six)',()=>{
   assert.equal(names(render(Array.from({length:15},(_,i)=>row(i,1000+i)))).length,15);});
 test('no holdings: "No positions yet."',()=>{
   const html=render([]);assert.match(html,/<p class="muted">No positions yet\.<\/p>/);assert.doesNotMatch(html,/home-holdings-list/);});
-test('the list scrolls inside the card past about 10 rows; a focused name keeps its outline inside the list',()=>{
+test('the list has no height limit of its own (Home cards, 2026-12-22); a focused name keeps its outline inside the list',()=>{
   const css=fs.readFileSync(path.join(__dirname,'../src/polish.css'),'utf8');
-  assert.match(css,/\.home-holdings-list\{max-height:362px;overflow-y:auto;/);
+  assert.doesNotMatch(css,/\.home-holdings-list\{[^}]*(max-height|overflow)/);
   assert.match(css,/\.home-holdings-list \.company-link:focus-visible\{outline-offset:-2px\}/);});

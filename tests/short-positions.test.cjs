@@ -79,5 +79,5 @@ test('the Allocation chart while a short is open: its total is "Holdings and cas
   const draw=props=>renderToStaticMarkup(React.createElement(AllocationChart,{buckets,equity:304000,...props}));
   assert.equal(draw({}),draw({shortsOpen:false}),'no short: as before');assert.match(draw({}),/<small>Total equity<\/small>/);assert.doesNotMatch(draw({}),/Short positions are not in this chart/);
   const open=draw({shortsOpen:true});assert.match(open,/<small>Holdings and cash<\/small>/);assert.match(open,/Short positions are not in this chart\./);assert.doesNotMatch(open,/Total equity/);
-  for(const f of ['Home.tsx','UnifiedPortfolio.tsx'])assert.match(fs.readFileSync(path.join(__dirname,'../src',f),'utf8'),/equity=\{equity\} shortsOpen=\{Boolean\(state\.shorts\?\.length\)\}\/>/,f);
+  for(const f of ['Home.tsx','UnifiedPortfolio.tsx'])assert.match(fs.readFileSync(path.join(__dirname,'../src',f),'utf8'),/equity=\{equity\} shortsOpen=\{Boolean\(state\.shorts\?\.length\)\}( compact)?\/>/,f);
 });

@@ -328,12 +328,12 @@ main{margin-left:var(--side-w)!important;padding-top:calc(var(--topbar-h) + 22px
 .metric-foot .portfolio-profit .profit-amount span{font-size:11px}
 .portfolio-profit.gain b,.portfolio-profit.gain span{color:var(--accent)}
 .portfolio-profit.loss b,.portfolio-profit.loss span{color:#d96c6c}
-.home-bottom{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:18px;margin-top:4px}
+.home-bottom{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:18px;margin-top:4px;align-items:start}
 .home-bottom>section{margin:0}
 .compact-rows{list-style:none;margin:6px 0 0;padding:0}
 .compact-rows>li{display:flex;align-items:center;gap:12px;padding:9px 0;border-top:1px solid var(--border);min-width:0;transform:none!important;border-radius:0!important;border-left:0!important;border-right:0!important;border-bottom:0!important;grid-template-columns:none}
 .compact-rows>li:first-child{border-top:0}
-.home-holdings-list{max-height:362px;overflow-y:auto;padding-right:2px}
+.home-holdings-list{padding-right:2px}
 .home-holdings-list .company-link:focus-visible{outline-offset:-2px}
 .compact-rows .row-text,.compact-rows .company-link{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13px}
 /* Item 9: a cash change being checked wraps instead of clipping, so "not a return yet" and the hold reason read without hovering. */
@@ -642,3 +642,19 @@ table.discover-table{table-layout:auto}
 .index-legend{display:flex;gap:14px;flex-wrap:wrap;font-size:11px;color:var(--muted);margin:2px 0 0 68px}.ma-key{display:inline-flex;align-items:center;gap:5px}.ma-key i{display:inline-block;width:14px;height:2px}
 .ma-key.ma-5 i{background:var(--perf-portfolio)}.ma-key.ma-20 i{background:var(--perf-benchmark)}.ma-key.ma-60 i{background:var(--muted)}
 .skeleton-chart{height:300px;border-radius:10px;background:var(--border,rgba(127,127,127,.15));opacity:.35;margin:12px 0}
+
+/* Home cards (2026-12-22): Allocation lists every group on one line; the ring at the top of the list, centred on a short list;
+   below the narrow breakpoint the ring goes above the list. No inner scroll in either card. */
+.allocation-explorer.compact{align-items:flex-start;gap:16px}
+.home-allocation .allocation-explorer.compact .interactive-ring{flex:0 0 150px;width:150px;height:150px;align-self:flex-start}
+.allocation-explorer.compact .allocation-list{align-self:center;min-width:0}
+.allocation-explorer.compact .ring-center{inset:22%;gap:3px}
+.allocation-explorer.compact .ring-center strong{font-size:13px}
+.allocation-explorer.compact .ring-center small{font-size:9px}
+.allocation-line{display:flex!important;align-items:center;gap:8px;width:100%;min-height:26px;padding:4px 8px!important;border:1px solid transparent;background:transparent;text-align:left;border-radius:6px;font-size:12px}
+.allocation-line>span:first-of-type{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.allocation-line>b{font-variant-numeric:tabular-nums;font-weight:500}
+.allocation-line>.allocation-track{flex:0 0 35%;height:6px;margin:0}
+.allocation-more{margin-top:8px}
+.allocation-more .chart-options{margin:8px 0}
+@media (max-width:1100px){.allocation-explorer.compact{flex-direction:column;align-items:center}.home-allocation .allocation-explorer.compact .interactive-ring{align-self:center}.allocation-explorer.compact .allocation-list{align-self:stretch;width:100%}}
