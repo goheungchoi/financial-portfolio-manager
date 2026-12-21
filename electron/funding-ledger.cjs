@@ -219,10 +219,12 @@ class FundingLedger {
       try{const got=bound?await Promise.race([read(m),bound]):await read(m);if(got&&got.bound===true&&bound)r={bound:true};else r=got??null;}catch(e){code=codeOf(e);}finally{if(timer)clearTimeout(timer);}
       const a={ms:Date.now()-t};
       // noAnswer: this read's own bound fired (KIS did not answer within it); timedOut: the read itself waited its turn and gave up.
-      if(r?.bound===true){a.noAnswer=true;a.boundSec=Math.round(limit/1000);r=null;}
+      if(r?.bound===true){a.noAnswer=true;a.boundSec=Math.max(1,Math.ceil(limit/1000));r=null;}
       const note=r?.[READ_NOTE]??null;const age=r?ageOf(r):null;
-      if(code)a.threw=code;else if(!r&&!a.noAnswer)a.none=true;else if(note?.timedOut)a.timedOut=true;else if(note?.skippedBusy)a.skippedBusy=true;else if(note?.failed)a.failed=String(note.failed).slice(0,64);if(note?.timedOut)a.waitedSec=Math.round((Number(note.waitedMs)||0)/1000);
-      if(a.timedOut||a.skippedBusy||a.failed)marked=true;
+      if(code)a.threw=code;else if(!r&&!a.noAnswer)a.none=true;else if(note?.timedOut)a.timedOut=true;else if(note?.skippedBusy)a.skippedBusy=true;else if(note?.failed)a.failed=String(note.failed).slice(0,64);if(note?.timedOut)a.waitedSec=Math.max(1,Math.ceil((Number(note.waitedMs)||0)/1000));
+      // marked: the reading this attempt gave came back marked; only the attempt whose reading is used counts (follow-up
+      // to review 1: a clean retry after a marked first attempt carries no cause).
+      marked=Boolean(a.timedOut||a.skippedBusy||a.failed);
       if(age!=null)a.ageSec=Math.round(age/1000);
       attempts.push(a);if(r||!reading)reading=r??reading;
       // No U.S. reading (no U.S. account) is not a failure: the check goes on without one, as before, with no retry.
@@ -236,10 +238,11 @@ class FundingLedger {
   // The words for a reading's attempts (review 1, fix 1): each attempt as it went, joined by "then"; "failed twice" only
   // when both failed with the same code; two readings that were only old give the last one's age. The stored reading's age is added when a stored reading came back.
   static readCause(m,attempts,ageMs){const label=LABEL[m]??m;if(!attempts.length)return null;
-    const what=a=>a.threw?`failed (KIS: ${a.threw})`:a.failed?`failed (KIS: ${a.failed})`:a.noAnswer?`got no answer from KIS within ${a.boundSec} seconds`:a.timedOut?`waited ${a.waitedSec??0} seconds for KIS and timed out`:a.skippedBusy?'was skipped (KIS busy)':a.none?'was not available':Number.isFinite(a.ageSec)?`was ${a.ageSec} seconds old`:'had no time';
+    const sec=n=>`${n} second${n===1?'':'s'}`;
+    const what=a=>a.threw?`failed (KIS: ${a.threw})`:a.failed?`failed (KIS: ${a.failed})`:a.noAnswer?`got no answer from KIS within ${sec(a.boundSec)}`:a.timedOut?`waited ${sec(a.waitedSec??1)} for KIS and timed out`:a.skippedBusy?'was skipped (KIS busy)':a.none?'was not available':Number.isFinite(a.ageSec)?`was ${sec(a.ageSec)} old`:'had no time';
     const code=a=>a.threw??a.failed??null;const [x,y]=attempts;
     const body=y&&code(x)&&code(x)===code(y)?`failed twice (KIS: ${code(x)})`:y&&x.skippedBusy&&y.skippedBusy?'was skipped twice (KIS busy)':y&&[x,y].every(p=>Object.keys(p).every(k=>['ms','ageSec'].includes(k)))?what(y):y&&what(x)===what(y)?what(x)+' twice':attempts.map(what).join(', then ');
-    const last=attempts[attempts.length-1];const stored=(last.timedOut||last.skippedBusy||last.failed)&&Number.isFinite(ageMs)?`; the stored reading was ${Math.round(ageMs/1000)} seconds old`:'';
+    const last=attempts[attempts.length-1];const stored=(last.timedOut||last.skippedBusy||last.failed)&&Number.isFinite(ageMs)?`; the stored reading was ${sec(Math.round(ageMs/1000))} old`:'';
     return `the ${label} cash reading ${body}${stored}`;}
   // One at a time: fresh balances, the check and the durable reservation.
   lock(fn){const run=this.queue.then(fn,fn);this.queue=run.catch(()=>{});return run;}

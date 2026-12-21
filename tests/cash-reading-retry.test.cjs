@@ -71,7 +71,7 @@ test('a wait that timed out is not retried; the second attempt is bounded',async
   assert.equal(calls.length,1);assert.match(r.cause,/^the Korean cash reading waited 8 seconds for KIS and timed out; the stored reading was 20\d seconds old$/);
   const t=Date.now();const slow=await ledgerOf([fail('REQUEST_FAILED'),()=>delay(5000).then(us)],{bound:200}).readOther('KR');
   assert.ok(Date.now()-t<1500,'bounded');assert.equal(slow.attempts[1].noAnswer,true);
-  assert.equal(slow.cause,'the U.S. cash reading failed (KIS: REQUEST_FAILED), then got no answer from KIS within 0 seconds','its own bound fired: no answer, not a busy queue (review 1, fix 2)');
+  assert.equal(slow.cause,'the U.S. cash reading failed (KIS: REQUEST_FAILED), then got no answer from KIS within 1 second','its own bound fired: no answer, not a busy queue (review 1, fix 2)');
 });
 
 test('the own-market read inside the check (a revision) gets the same retry; a skipped read is retried',async()=>{
@@ -99,7 +99,7 @@ test('busy for longer than the bound: the stored reading marked timed out; the l
   const calls=[];const svc=service(async op=>{if(op==='refresh')return {...KR,timestamp:iso()};await delay(300);return [];},calls);
   for(let i=0;i<3;i++)void svc.request('book-'+i).catch(()=>{});
   const {read,state}=krRead(svc,{waitMs:200});const r=await read();assert.equal(r[READ_NOTE].timedOut,true);assert.equal(state.reading[READ_NOTE],undefined,'the stored reading is never marked');
-  const l=ledgerOf([()=>r]);const out=await l.readOther('US');assert.equal(out.attempts.length,1);assert.match(out.cause,/^the Korean cash reading waited \d+ seconds for KIS and timed out; the stored reading was 15\d seconds old$/);
+  const l=ledgerOf([()=>r]);const out=await l.readOther('US');assert.equal(out.attempts.length,1);assert.match(out.cause,/^the Korean cash reading waited \d+ seconds? for KIS and timed out; the stored reading was 15\d seconds old$/);
   await delay(800);assert.equal(state.applied,1,'the queued read still ran and its reading is the app\'s');
 });
 
@@ -175,4 +175,15 @@ test('the Korean read ends at one deadline, the retry included (fix 4)',async()=
   l=ledgerOf([()=>delay(5000).then(us)],{bound:5000});l.readDeadlineMs=200;t=Date.now();r=await l.readOther('US');assert.ok(Date.now()-t<350);assert.equal(r.attempts[0].noAnswer,true);
   // The U.S. read keeps its first attempt as before (later list); its retry is bounded by RETRY_BOUND_MS.
   const {READ_DEADLINE_MS,RETRY_BOUND_MS,RETRY_PAUSE_MS}=require('../electron/funding-ledger.cjs');assert.equal(READ_DEADLINE_MS,10000);assert.ok(RETRY_PAUSE_MS<READ_DEADLINE_MS&&RETRY_BOUND_MS<READ_DEADLINE_MS);
+});
+
+// Follow-up to review 1: wording.
+test('a clean retry after a marked first attempt carries no cause; seconds are whole, rounded up, singular for one',async()=>{
+  const r=await ledgerOf([{...us(200000),[READ_NOTE]:{failed:'RATE_LIMITED'}},us()]).readOther('KR');assert.equal(r.attempts.length,2);assert.equal(r.cause,null,'the reading used is clean');
+  const C=(...a)=>FundingLedger.readCause('KR',a,null);
+  assert.equal(C({noAnswer:true,boundSec:1}),'the Korean cash reading got no answer from KIS within 1 second');
+  assert.equal(C({timedOut:true,waitedSec:1}),'the Korean cash reading waited 1 second for KIS and timed out');
+  assert.equal(C({ageSec:1}),'the Korean cash reading was 1 second old');
+  const l=ledgerOf([()=>delay(5000).then(us)],{bound:5000});l.readDeadlineMs=150;const x=await l.readOther('US');assert.equal(x.attempts[0].boundSec,1,'150 ms is 1 second, not 0');
+  const y=ledgerOf([()=>delay(5000).then(us)],{bound:5000});y.readDeadlineMs=1200;const z=await y.readOther('US');assert.equal(z.attempts[0].boundSec,2,'1.2 seconds rounds up to 2');
 });

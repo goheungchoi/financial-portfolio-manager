@@ -732,7 +732,9 @@ failure), "the U.S. cash reading failed (KIS: CODE); the stored reading was N se
 seconds old, then failed (KIS: CODE)", "the Korean cash reading waited N seconds for KIS and timed out; …", "… got no
 answer from KIS within N seconds", "the Korean cash reading was skipped twice (KIS busy); …", "the U.S. cash reading was N
 seconds old". A reading that came back marked (a failure, a skip or a wait) keeps its cause and attempts even when it was
-inside two minutes at the read, so a refusal at the check, moments later, still names it. The attempts (time, outcome, age)
+inside two minutes at the read, so a refusal at the check, moments later, still names it; only the attempt whose reading is
+used counts, so a clean retry after a marked first attempt carries no cause. Waits and bounds are said in whole seconds,
+rounded up (never "0 seconds"), and "1 second" is singular. The attempts (time, outcome, age)
 go on the order record (`timings.otherAttempts`, only when there was a second attempt or a cause) and on the refusal (the
 review's `notSentTimings`, a batch row's `outcome.timings`). A read that throws is already in KIS's failure records
 (operation `refresh` or `us-balance`). A good first reading is used as before: one read, no pause.
