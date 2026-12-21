@@ -1566,23 +1566,23 @@ class Automation {
         const openAt=(m,t)=>{const o=nextOpen(m,t,closed);return o!=null&&o<=t+60000;};const sessionAfter=(m,t)=>{let s=t;for(let i=0;i<48&&openAt(m,s);i++)s+=1800000;return nextOpen(m,s,closed);};
         this.waits.record(watchScope,result.decision,{reviewId:id,context,research:this.researchSeen?.get(id)??[],nextOpen:(m,t)=>nextOpen(m,t,closed),sessionAfter});}catch{}
       if(this.config.scope!=='paper')try{const cost=this.db.prepare('SELECT payload FROM ai_calls').all().map(r=>JSON.parse(r.payload)).filter(c=>c.reviewId===id&&!c.kind).reduce((a,c)=>a+(c.accountedMicro??c.estimatedMicro??0),0)/1e6;this.scheduleObserver.recordReview(recorded,cost);}catch{}
-      let proposal=null,order=null,executionNote=null;const onProposal=proposal=>this.db.prepare('UPDATE reviews SET payload=? WHERE id=?').run(JSON.stringify({...recorded,proposalId:proposal.id}),id);
+      let proposal=null,order=null,executionNote=null,notSentTimings=null;const onProposal=proposal=>this.db.prepare('UPDATE reviews SET payload=? WHERE id=?').run(JSON.stringify({...recorded,proposalId:proposal.id}),id);
       // M-5 (c): with further orders standing, the batch places the first and each further order (placeBatch); the first
       // order's fields below stay its own. A single order goes as before.
       const further=Array.isArray(result.decision.moreOrders)&&result.decision.moreOrders.length?result.decision.moreOrders:null;
       let batchRows=null;
       if(further){const sent=batchRows=await this.placeBatch([...(result.decision.action!=='Hold'?[result.decision]:[]),...further],{id,context,watchScope,revision,costRevision,base:execution,decidedAt:recorded.timestamp,onProposal});
-        const first=sent.find(r=>r.item===0);if(first)({proposal,order,executionNote}=first);}
+        const first=sent.find(r=>r.item===0);if(first){({proposal,order,executionNote}=first);notSentTimings=first.outcome?.timings??null;}}
       // A(b), 2026-11-19: a single order refused with an order code (order-outcomes.cjs ORDER: a refusal of this order) is
       // recorded as not sent, with its reason, and the review completes, as in the batch path. A stop code or an unknown
       // one still fails the review. Before, every refusal thrown by the send failed the review (and counted toward the
       // consecutive-failure guardrail and the no-review alert). An order whose state at KIS is unknown (ORDER_UNCERTAIN,
       // BROKER_ORDER_MISMATCH) still fails the review: it is not a refusal, and its intent is left for reconciliation.
       else if(result.decision.action!=='Hold'){try{({proposal,order,executionNote}=await this.placeOrder(result.decision,{id,context,watchScope,revision,base:execution,onProposal}));}
-        catch(error){const O=require('./order-outcomes.cjs'),code=O.codeOf(error);if(O.classOf(code)!=='order'||UNKNOWN_AT_KIS.includes(code))throw error;proposal=error?.proposal??null;order=null;
+        catch(error){const O=require('./order-outcomes.cjs'),code=O.codeOf(error);if(O.classOf(code)!=='order'||UNKNOWN_AT_KIS.includes(code))throw error;proposal=error?.proposal??null;order=null;notSentTimings=error?.timings??null;
           const d=result.decision;executionNote=refusedNote(d,code,error);
           this.log(id,'System',code==='BROKER_REJECTED'?'Order rejected by KIS':'Order not sent',executionNote);}}
-      const review={model:result.model??null,contextEvidence,id,scope:this.config.scope,account:recorded.account,timestamp:Date.now(),trigger,provider:recorded.provider,...(recorded.vendor?{vendor:recorded.vendor}:{}),...(recorded.instructions?{instructions:recorded.instructions}:{}),...(recorded.reviewScope?{reviewScope:recorded.reviewScope}:{}),...(recorded.assessed?{triggerSymbols:recorded.triggerSymbols,assessed:recorded.assessed}:{}),...(recorded.alerts?{alerts:recorded.alerts}:{}),emergency:context.emergency.active,marketSession:context.marketSession?.status??null,decision:result.decision,executionNote,proposalId:proposal?.id??null,orderId:order?.id??null,...(order?{orderOutcome:{status:order.status??null,reason:order.reason??null}}:{}),usage:result.usage??null,research:result.metrics??null,...(recorded.formulaUse?{formulaUse:recorded.formulaUse}:{}),...(batchRows?{orders:furtherOrderRows(batchRows)}:{})};
+      const review={model:result.model??null,contextEvidence,id,scope:this.config.scope,account:recorded.account,timestamp:Date.now(),trigger,provider:recorded.provider,...(recorded.vendor?{vendor:recorded.vendor}:{}),...(recorded.instructions?{instructions:recorded.instructions}:{}),...(recorded.reviewScope?{reviewScope:recorded.reviewScope}:{}),...(recorded.assessed?{triggerSymbols:recorded.triggerSymbols,assessed:recorded.assessed}:{}),...(recorded.alerts?{alerts:recorded.alerts}:{}),emergency:context.emergency.active,marketSession:context.marketSession?.status??null,decision:result.decision,executionNote,...(notSentTimings?{notSentTimings}:{}),proposalId:proposal?.id??null,orderId:order?.id??null,...(order?{orderOutcome:{status:order.status??null,reason:order.reason??null}}:{}),usage:result.usage??null,research:result.metrics??null,...(recorded.formulaUse?{formulaUse:recorded.formulaUse}:{}),...(batchRows?{orders:furtherOrderRows(batchRows)}:{})};
       this.db.prepare('UPDATE reviews SET payload=? WHERE id=?').run(JSON.stringify(review),id);
       this.lastFingerprint={...hash,scope:watchScope,completedAt:Date.now()};
       // M-5 (e): each further order kept for a closed market is its own pending decision, and closes its own (carried out).
@@ -1878,7 +1878,7 @@ class Automation {
         if(cls==='order'&&UNKNOWN_AT_KIS.includes(code)){note=`Not confirmed: ${o.action} ${o.quantity} ${o.symbol}: ${words(code)}.`;title='Order not confirmed';}
         else if(cls==='order'){note=refusedNote(o,code,error);title=code==='BROKER_REJECTED'?'Order rejected by KIS':'Order not sent';}
         else{note=`Not sent: ${o.action} ${o.quantity} ${o.symbol}: ${words(code)}; the orders after it in this review were not sent.`;title='Order not sent · batch stopped';}
-        this.log(id,'System',title,note);done.set(o,{proposal:error?.proposal??null,order:null,executionNote:note,outcome:{class:cls,code}});
+        this.log(id,'System',title,note);done.set(o,{proposal:error?.proposal??null,order:null,executionNote:note,outcome:{class:cls,code,...(error?.timings?{timings:error.timings}:{})}});
         if(cls!=='order'){stopped={code:code??'UNKNOWN',text:`an earlier order in this review failed (${words(code)})`};feed.missed.push(`${o.action} ${o.symbol} (${code??'unknown error'})`);if(cls==='unknown')failure=error;}}}
     const missed=feed.missed;if(missed.length)this.requestReview('Orders not placed',`${missed.join('; ')}: not placed from this review; decide again.`,seq[0]?.symbol??null);
     const rows=orders.map(o=>({item:o.item??0,symbol:o.symbol,action:o.action,quantity:o.quantity,...done.get(o)}));

@@ -20,6 +20,20 @@ const FX_FRESH_MS=2*60000,BALANCE_FRESH_MS=2*60000,BUFFER=0.02,FALLBACK_FEE=0.01
 const OPEN=['Submitting','Uncertain','Accepted','Partially filled','Cancellation uncertain'];
 const REGIMES=['unknown','integrated-usd-first','separate'];
 const fail=(code,detail)=>Object.assign(new Error(code),{detail});
+// Cash reading retry (artifacts/reviews/2026-12-22-cash-reading-retry, amendment 1). A balance read for the funding check
+// may say how it went: READ_NOTE on the reading (a copy; the stored reading is never marked) is {timedOut, waitedMs} when
+// it waited its turn at KIS for longer than its bound and the stored reading came back, {skippedBusy} when the read was
+// skipped because KIS was busy, or {failed:code} when KIS's read failed and the stored reading came back. A read that is
+// not usable (thrown, nothing, marked failed or skipped, or older than two minutes) is tried once more after RETRY_PAUSE_MS,
+// bounded by RETRY_BOUND_MS; the Korean read, both attempts and the pause, ends READ_DEADLINE_MS after it was asked
+// (review 1: the worst case was about 17 seconds). Not retried: a wait that timed out (a second wait would only wait on the same read), and the
+// codes a second read cannot change (NOT_RETRIED). The check itself is unchanged: the reading it gets is still held to the
+// two-minute rule, measured just before the check.
+const READ_NOTE=Symbol.for('portfolio.fundingReadNote');
+const RETRY_PAUSE_MS=1000,RETRY_BOUND_MS=8000,READ_DEADLINE_MS=10000;
+const NOT_RETRIED=new Set(['ACCOUNT_CHANGED','TOKEN_EXPIRED','TOKEN_NOT_HELD','KIS_NOT_CONNECTED','BROKER_UNAVAILABLE']);
+const codeOf=e=>/^[A-Z][A-Z0-9_]{2,63}$/.test(e?.message??'')?e.message:'UNKNOWN';
+const LABEL={KR:'Korean',US:'U.S.'};
 const baseAccount=key=>String(key??'').replace(/:US$/,'');
 const marketOf=o=>o.market==='US'||String(o.accountKey??'').endsWith(':US')?'US':'KR';
 class FundingLedger {
@@ -190,7 +204,43 @@ class FundingLedger {
   // F1/F2 (2026-11-18 order not sent): the other market's balance for an order of market, read before its broker check.
   // balance (constructor) reads a balance alone, no quotes; without it, fresh. A read that throws gives null, which the
   // check then takes as inputs takes a missing reading (a Korean one is refused as stale).
-  async otherReading(market){const m=market==='US'?'KR':'US';const read=this.balanceOnly??this.fresh;if(!read)return null;try{return await read(m);}catch{return null;}}
+  async otherReading(market){return (await this.readOther(market)).reading;}
+  // The same read with how it went (cash reading retry): {reading, attempts, cause}. cause is null when the reading is
+  // usable, else the words for the refusal ("the Korean cash reading failed twice (KIS: CODE)"). Each attempt keeps its
+  // time (ms), its outcome (threw, none, timedOut, skippedBusy, failed) and its reading's age in seconds.
+  async readOther(market){const m=market==='US'?'KR':'US';const read=this.balanceOnly??this.fresh;if(!read)return {reading:null,attempts:[],cause:null};return this.readChecked(m,read);}
+  async readChecked(m,read){
+    const attempts=[];let reading=null,usable=false,marked=false;const deadline=m==='KR'?Date.now()+(this.readDeadlineMs??READ_DEADLINE_MS):Infinity;
+    const ageOf=b=>{const x=Date.parse(b?.timestamp??'');return Number.isFinite(x)?Math.max(0,this.clock()-x):null;};
+    for(let i=0;i<2;i++){
+      const t=Date.now();let r=null,code=null,timer=null;
+      const limit=Math.min(i===0?Infinity:this.retryBoundMs??RETRY_BOUND_MS,deadline-t);
+      const bound=Number.isFinite(limit)?new Promise(res=>{timer=setTimeout(()=>res({bound:true}),Math.max(0,limit));timer.unref?.();}):null;
+      try{const got=bound?await Promise.race([read(m),bound]):await read(m);if(got&&got.bound===true&&bound)r={bound:true};else r=got??null;}catch(e){code=codeOf(e);}finally{if(timer)clearTimeout(timer);}
+      const a={ms:Date.now()-t};
+      // noAnswer: this read's own bound fired (KIS did not answer within it); timedOut: the read itself waited its turn and gave up.
+      if(r?.bound===true){a.noAnswer=true;a.boundSec=Math.round(limit/1000);r=null;}
+      const note=r?.[READ_NOTE]??null;const age=r?ageOf(r):null;
+      if(code)a.threw=code;else if(!r&&!a.noAnswer)a.none=true;else if(note?.timedOut)a.timedOut=true;else if(note?.skippedBusy)a.skippedBusy=true;else if(note?.failed)a.failed=String(note.failed).slice(0,64);if(note?.timedOut)a.waitedSec=Math.round((Number(note.waitedMs)||0)/1000);
+      if(a.timedOut||a.skippedBusy||a.failed)marked=true;
+      if(age!=null)a.ageSec=Math.round(age/1000);
+      attempts.push(a);if(r||!reading)reading=r??reading;
+      // No U.S. reading (no U.S. account) is not a failure: the check goes on without one, as before, with no retry.
+      usable=Boolean(r)&&age!=null&&age<=BALANCE_FRESH_MS||!r&&!code&&!a.timedOut&&!a.noAnswer&&m==='US';if(usable)break;
+      const pause=this.retryPauseMs??RETRY_PAUSE_MS;
+      const blocked=a.timedOut||a.noAnswer||NOT_RETRIED.has(a.threw)||NOT_RETRIED.has(a.failed)||Date.now()+pause>=deadline;if(i>0||blocked)break;
+      await new Promise(res=>{const p=setTimeout(res,pause);p.unref?.();});}
+    // A usable reading that came back marked (stored after a wait, a failure or a skip) still carries its cause (review 1,
+    // fix 3): inside two minutes at the read, it can be past them at the check, and the refusal then names how it went.
+    return {reading,attempts,cause:usable&&!marked?null:FundingLedger.readCause(m,attempts,reading?ageOf(reading):null)};}
+  // The words for a reading's attempts (review 1, fix 1): each attempt as it went, joined by "then"; "failed twice" only
+  // when both failed with the same code; two readings that were only old give the last one's age. The stored reading's age is added when a stored reading came back.
+  static readCause(m,attempts,ageMs){const label=LABEL[m]??m;if(!attempts.length)return null;
+    const what=a=>a.threw?`failed (KIS: ${a.threw})`:a.failed?`failed (KIS: ${a.failed})`:a.noAnswer?`got no answer from KIS within ${a.boundSec} seconds`:a.timedOut?`waited ${a.waitedSec??0} seconds for KIS and timed out`:a.skippedBusy?'was skipped (KIS busy)':a.none?'was not available':Number.isFinite(a.ageSec)?`was ${a.ageSec} seconds old`:'had no time';
+    const code=a=>a.threw??a.failed??null;const [x,y]=attempts;
+    const body=y&&code(x)&&code(x)===code(y)?`failed twice (KIS: ${code(x)})`:y&&x.skippedBusy&&y.skippedBusy?'was skipped twice (KIS busy)':y&&[x,y].every(p=>Object.keys(p).every(k=>['ms','ageSec'].includes(k)))?what(y):y&&what(x)===what(y)?what(x)+' twice':attempts.map(what).join(', then ');
+    const last=attempts[attempts.length-1];const stored=(last.timedOut||last.skippedBusy||last.failed)&&Number.isFinite(ageMs)?`; the stored reading was ${Math.round(ageMs/1000)} seconds old`:'';
+    return `the ${label} cash reading ${body}${stored}`;}
   // One at a time: fresh balances, the check and the durable reservation.
   lock(fn){const run=this.queue.then(fn,fn);this.queue=run.catch(()=>{});return run;}
   // The balances and rate a check needs, each fresh and each of the order's own account and environment (stage 1
@@ -198,16 +248,19 @@ class FundingLedger {
   // account: the order's account (Korean key; the U.S. one is it with ':US'); environment: live or mock.
   // other (2026-11-18 order not sent, F1): the other market's balance, read by otherReading before the order's broker
   // check; given, nothing is read here. It is held to the same account, environment and two-minute rules below.
-  async inputs(market,own,{account=null,environment=null,other}={}){
+  // otherCause (cash reading retry): readOther's words for an unusable other-market reading, added to the refusal.
+  async inputs(market,own,{account=null,environment=null,other,otherCause=null}={}){
     // Ages are measured after every read has finished, just before the check (stage 1 review, P2: a slow read let
     // inputs older than the limit pass, measured from before the reads); the check follows with no further wait.
-    const fresh=async m=>m===market&&own?own:other!==undefined&&m!==market?other:(this.fresh?await this.fresh(m):null);const withHold=b=>b&&(b.settlementCheck?.overnight||b.settlementProvisional)&&!b.holdCash&&this.krHold?{...b,holdCash:(()=>{try{return this.krHold(b);}catch{return null;}})()}:b;
+    const causes={};
+    const fresh=async m=>{if(m===market&&own)return own;if(other!==undefined&&m!==market){if(otherCause)causes[m]=otherCause;return other;}if(!this.fresh)return null;const r=await this.readChecked(m,this.fresh);if(r.cause)causes[m]=r.cause;return r.reading;};
+    const why=m=>causes[m]?' — '+causes[m]:'';const withHold=b=>b&&(b.settlementCheck?.overnight||b.settlementProvisional)&&!b.holdCash&&this.krHold?{...b,holdCash:(()=>{try{return this.krHold(b);}catch{return null;}})()}:b;
     const kr=withHold(await fresh('KR')),us=await fresh('US');const appRate=this.fxSource?.()??null;const now=this.clock();
     const env=environment??own?.environment??null;
     for(const [b,key,label] of [[kr,account,'Korean'],[us,account?account+':US':null,'U.S.']])if(b&&(key&&b.accountKey!==key||env&&b.environment!==env))throw fail('ACCOUNT_CHANGED',`the ${label} balance read for this check is of another account or environment`);
     const t=b=>{const x=Date.parse(b?.timestamp??'');return Number.isFinite(x)?x:null;};
-    if(!kr||!(now-(t(kr)??-Infinity)<=BALANCE_FRESH_MS))throw fail('FUNDING_BALANCE_STALE','a Korean balance read within two minutes is required');
-    if(us&&!(now-(t(us)??-Infinity)<=BALANCE_FRESH_MS))throw fail('FUNDING_BALANCE_STALE','a U.S. balance read within two minutes is required');
+    if(!kr||!(now-(t(kr)??-Infinity)<=BALANCE_FRESH_MS))throw fail('FUNDING_BALANCE_STALE','a Korean balance read within two minutes is required'+why('KR'));
+    if(us&&!(now-(t(us)??-Infinity)<=BALANCE_FRESH_MS))throw fail('FUNDING_BALANCE_STALE','a U.S. balance read within two minutes is required'+why('US'));
     const kc=FundingLedger.krCash(kr);if(kc.overnight&&!Number.isFinite(kc.kCash))throw fail('FUNDING_BALANCE_STALE','KIS\'s overnight balance could not be checked');
     if(kc.missing)throw Object.assign(fail('FUNDING_BALANCE_STALE','KIS\'s balance is missing a figure the cash check needs'),{missingField:true});const kCash=kc.kCash;if(!Number.isFinite(kCash))throw fail('FUNDING_BALANCE_STALE','Korean cash is unknown');
     const fxOf=v=>{const ts=typeof v?.timestamp==='number'?v.timestamp:Date.parse(v?.timestamp??'');return v?.usdKRW>0&&Number.isFinite(ts)&&now-ts<=FX_FRESH_MS?v.usdKRW:null;};
@@ -245,9 +298,9 @@ class FundingLedger {
   static holdBack(i,hold){if(!hold)return i;const f=require('./short-rules.cjs').shortfall(i.kr);if(!f.open)return i;
     if(!f.known)throw fail('SHORT_SHORTFALL_UNKNOWN',require('./short-rules.cjs').SHORTFALL_UNKNOWN_WORDS);
     return f.amount>0?{...i,kCash:i.kCash-f.amount,shortfall:f}:i;}
-  async admit({order,market,cost,balance,environment=null,alsoOpen=0,other,holdShortfall=true}){
+  async admit({order,market,cost,balance,environment=null,alsoOpen=0,other,otherCause=null,holdShortfall=true}){
     return this.lock(async()=>{
-      const account=baseAccount(order.accountKey);const i=FundingLedger.holdBack(await this.inputs(market,balance,{account,environment,...(other!==undefined?{other}:{})}),holdShortfall&&this.drawsKorean(market));
+      const account=baseAccount(order.accountKey);const i=FundingLedger.holdBack(await this.inputs(market,balance,{account,environment,...(other!==undefined?{other,otherCause}:{})}),holdShortfall&&this.drawsKorean(market));
       const c=this.commitments(account);if(c.overCommitted)throw fail('FUNDING_OVERCOMMITTED','a broker fill exceeded what was committed; review before new buys');
       const check=this.check({market,cost:cost+(Number(alsoOpen)>0?Number(alsoOpen):0),commitments:c,inputs:i});if(!check.fits)throw fail('INSUFFICIENT_CAPACITY',check.detail);
       if(i.shortfall)check.shortfallHeld=i.shortfall.amount;
@@ -297,4 +350,4 @@ class FundingLedger {
     return this.capacity({account,market,inputs:{kCash:kCash-(f.open?f.amount:0),uCash:us&&Number.isFinite(us.cash)?us.cash:0,reportedKRW:Math.max(0,Number(us?.unsettled?.buyKRW)||0),rate}});}
   summary(account){const c=this.commitments(account);return {regime:this.regime(),commitments:{USD:c.usd,KRW:c.krw},overCommitted:c.overCommitted,rows:c.rows.map(({orderId,market,symbol,state,amount,currency,reason,pretracking,releasedUSD})=>({orderId,market,symbol,state,amount,currency,reason,pretracking,...(releasedUSD?{releasedUSD}:{})}))};}
 }
-module.exports={FundingLedger,FX_FRESH_MS,BALANCE_FRESH_MS,BUFFER,REGIMES};
+module.exports={FundingLedger,FX_FRESH_MS,BALANCE_FRESH_MS,BUFFER,REGIMES,READ_NOTE,RETRY_PAUSE_MS,RETRY_BOUND_MS,READ_DEADLINE_MS,NOT_RETRIED};

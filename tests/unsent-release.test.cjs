@@ -18,7 +18,8 @@ test('a purchase reserved by admit and then refused before sending: Rejected by 
 test('every throw after admit releases the reservation first; a Rejected intent is never open or "may be at KIS"',()=>{
   const src=fs.readFileSync(path.join(__dirname,'../electron/live-engine.cjs'),'utf8');
   const send=src.slice(src.indexOf('  async send(id,confirmation,{automatic})'),src.indexOf("order={...order,status:'Submitting'"));
-  const afterAdmit=send.slice(send.indexOf('await this.funding.admit('));
+  // The admit refusal itself is passed on with its timings (cash reading retry): it reserved nothing. The count starts after it.
+  const afterAdmit=send.slice(send.indexOf('throw error;}timings.fundingMs=since(t)')+'throw error;}'.length);
   const throws=[...afterAdmit.matchAll(/throw /g)].length,released=[...afterAdmit.matchAll(/this\.funding\?\.release\(order,/g)].length;
   assert.equal(throws,3,'three throw sites between admit and Submitting');assert.equal(released,4,'each releases first (and the approval hold too)');
   const OPEN=['Submitting','Uncertain','Accepted','Partially filled','Cancellation uncertain'];assert.ok(!OPEN.includes('Rejected'));

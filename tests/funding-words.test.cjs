@@ -15,7 +15,9 @@ test('each cause in its own words, from the refusal itself; the plain line is tr
   const night={...raw(),bfdy_buy_amt:2000000};e=await refusal({accountKey:'acct',environment:'live',timestamp:at(Date.now()),cash:5000000,settledCash:5000000,raw:night,settlementCheck:SC.krCheck(night)});
   assert.equal(reasonText(e.message,e.detail),'KIS was netting last night\'s settlement and its balance could not be checked');
   e=await refusal({accountKey:'acct',environment:'live',timestamp:at(Date.now()-5*60000),cash:5000000,settledCash:5000000,raw:raw()});
-  assert.equal(reasonText(e.message,e.detail),'the cash reading was too old to check its funding');
+  // Cash reading retry (2026-12-22): an old reading is read once more; still old, the words give its age.
+  assert.match(reasonText(e.message,e.detail),/^the Korean cash reading was 30\d seconds old$/);
+  assert.equal(reasonText(e.message,e.detail.split(' — ')[0]),'the cash reading was too old to check its funding','without the cause, as before');
   assert.equal(reasonText('FUNDING_BALANCE_STALE'),'the cash check could not use KIS\'s balance','no detail: the plain line');
   assert.equal(reasonText('FX_STALE','anything'),'the exchange rate was too old','other codes unchanged');
 });

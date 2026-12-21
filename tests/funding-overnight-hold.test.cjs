@@ -86,7 +86,10 @@ test('main wires the funding check, its other-market reading and the reviews\' r
   const main=require('node:fs').readFileSync(require('node:path').join(__dirname,'../electron/main.cjs'),'utf8');
   assert.ok(main.includes("const krFunding=()=>require('./settlement-check.cjs').fundingReading({snapshot:kisState.snapshot??null,fresh:kisState.heldReading??null,consistent:balanceHold?.consistent??null});"));
   assert.ok(main.includes('usLive.krReading=()=>krFunding();'));
-  assert.ok(main.includes("fresh:async market=>{if(market==='KR'){await refreshKisBalance();return krFunding();}"));assert.ok(main.includes("balance:async market=>{if(market==='KR'){await refreshKisBalance();return krFunding();}"));
+  // Cash reading retry (2026-12-22): the check's own Korean read marks a skipped refresh; the other-market read waits its turn
+  // (funding-read.cjs), both from krFunding.
+  assert.ok(main.includes("fresh:async market=>{if(market==='KR'){const skipped=kisService.isBusy||kisBusy;await refreshKisBalance();const r=krFunding();"));assert.ok(main.includes("balance:async market=>{if(market==='KR')return fundingKrRead();"));
+  assert.ok(main.includes("fundingKrRead=require('./funding-read.cjs').fundingRead({service:kisService,reading:()=>kisState.snapshot?krFunding():null,"));
 });
 
 test('a Korean buy placed through the engine in the overnight state: its own prepared reading gets the smallest figure (krHold): admitted within it, refused above it',async()=>{

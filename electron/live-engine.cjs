@@ -200,8 +200,10 @@ class LiveEngine {
       // own steps (it was read after the check: the whole U.S. context, up to 20 quotes, 7 to 18 s inside the clock).
       // F3: from the check to the placement the order holds the KIS queue. F6: how long each step took, and what the
       // order waited behind, go on the order record (the "Order submission" event).
-      const timings={},since=t=>Date.now()-t;let other;
-      if(this.funding?.otherReading&&order.side==='Buy'&&!['margin-buy','cover'].includes(order.credit?.kind)){const t=Date.now();other=await this.funding.otherReading(this.market,{account:order.accountKey,environment});timings.otherMarketMs=since(t);}
+      const timings={},since=t=>Date.now()-t;let other,otherCause=null;
+      // Cash reading retry (2026-12-22): the read tried once more when unusable (funding-ledger.cjs readOther); its attempts
+      // go on the order record, and on the refusal when the check refuses (error.timings).
+      if(this.funding?.otherReading&&order.side==='Buy'&&!['margin-buy','cover'].includes(order.credit?.kind)){const t=Date.now();if(this.funding.readOther){const r=await this.funding.readOther(this.market);other=r.reading;otherCause=r.cause;if(r.attempts.length>1||r.cause)timings.otherAttempts=r.attempts;}else other=await this.funding.otherReading(this.market,{account:order.accountKey,environment});timings.otherMarketMs=since(t);}
       timings.aheadOfCheck=this.broker.ahead?.()??null;
       const held=fn=>typeof this.broker.hold==='function'?this.broker.hold(fn,{label:`${order.side} ${order.quantity} ${order.symbol}`}):fn({waitedMs:0,released:()=>false});
       return await held(async hold=>{timings.holdWaitMs=hold.waitedMs;const stamp=o=>({...o,timings:{...timings,...(hold.released()?{holdReleasedByLimit:true}:{})}});
@@ -278,7 +280,7 @@ class LiveEngine {
       // Your own open buys at KIS in this market must fit beside it (at this order's fee factor); the app's are in the ledger.
       const yoursCost=pending.filter(o=>o.yours&&o.side==='Buy').reduce((n,o)=>n+o.notional,0)*FundingLedger.feeFactor(order);
       timings.checksMs=since(t);t=Date.now();
-      if(this.funding&&order.side==='Buy'&&!['margin-buy','cover'].includes(order.credit?.kind)){await this.funding.admit({order,market:this.market,cost:FundingLedger.perShare(order)*order.quantity,balance:prepared.balance,environment,holdShortfall:order.madeBy!=='ticket',...(yoursCost>0?{alsoOpen:yoursCost}:{}),...(other!==undefined?{other}:{})});timings.fundingMs=since(t);t=Date.now();}
+      if(this.funding&&order.side==='Buy'&&!['margin-buy','cover'].includes(order.credit?.kind)){try{await this.funding.admit({order,market:this.market,cost:FundingLedger.perShare(order)*order.quantity,balance:prepared.balance,environment,holdShortfall:order.madeBy!=='ticket',...(yoursCost>0?{alsoOpen:yoursCost}:{}),...(other!==undefined?{other,otherCause}:{})});}catch(error){if(error&&typeof error==='object'&&!error.timings)try{error.timings={...timings,fundingMs:since(t)};}catch{}throw error;}timings.fundingMs=since(t);t=Date.now();}
       // Rechecked immediately before sending, with no wait until the order is marked Submitting: trading may have been
       // stopped, the account changed or the order expired while funds were checked (stage 1 review, P1). Nothing has
       // been sent, so the reservation is released.

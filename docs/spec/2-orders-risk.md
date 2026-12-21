@@ -714,6 +714,29 @@ when the account holds dollars (audit item 4; confirmed at `:183`).
 within two minutes (`FUNDING_BALANCE_STALE`); when a rate is needed it must be read within two minutes (`FX_STALE`,
 `:178`).
 
+**Cash reading retry** (found in live use: a buy was refused for an old cash reading while the next buy of the same review,
+five seconds later, passed; the user: "Yes, design it"; artifacts/reviews/2026-12-22-cash-reading-retry). The other
+market's balance a buy reads before its broker check (`readOther`), and a balance the check reads itself (a revision's),
+is tried once more, after 1 second and bounded at 8 seconds, when it is not usable (the Korean read, both attempts
+and the pause, ends 10 seconds after it was asked, review 1): the read threw, gave nothing, came
+back marked failed or skipped, or is older than two minutes. Not retried: `ACCOUNT_CHANGED`, `TOKEN_EXPIRED`,
+`TOKEN_NOT_HELD`, `KIS_NOT_CONNECTED`, `BROKER_UNAVAILABLE`, and a wait that timed out. The Korean balance read before
+the broker check waits its turn at KIS (funding-read.cjs) instead of being skipped while KIS is busy with other reads (the
+periodic and manual refreshes still skip): a read asked for this that has not begun, or began after the new ask, is shared;
+one that began before is not used. The wait is bounded at 8 seconds; then the stored reading comes back and the two-minute
+rule decides. It is queued in line before the order's own hold, never inside it. A failed U.S. read gives the stored
+reading marked failed. The rule is unchanged: whatever comes back is measured just before the check, and a reading over
+two minutes old is still refused; no stale or guessed cash is used. A refusal keeps `FUNDING_BALANCE_STALE` and its words
+name the cause, each attempt as it went: "the Korean cash reading failed twice (KIS: CODE)" (twice only for the same
+failure), "the U.S. cash reading failed (KIS: CODE); the stored reading was N seconds old", "the Korean cash reading was N
+seconds old, then failed (KIS: CODE)", "the Korean cash reading waited N seconds for KIS and timed out; …", "… got no
+answer from KIS within N seconds", "the Korean cash reading was skipped twice (KIS busy); …", "the U.S. cash reading was N
+seconds old". A reading that came back marked (a failure, a skip or a wait) keeps its cause and attempts even when it was
+inside two minutes at the read, so a refusal at the check, moments later, still names it. The attempts (time, outcome, age)
+go on the order record (`timings.otherAttempts`, only when there was a second attempt or a cause) and on the refusal (the
+review's `notSentTimings`, a batch row's `outcome.timings`). A read that throws is already in KIS's failure records
+(operation `refresh` or `us-balance`). A good first reading is used as before: one read, no pause.
+
 **Korean cash from KIS's own parts** (item A2, the user, 2026-12-01: "Yes inside 1.6.2."; `FundingLedger.krCash`, settlement-check.cjs `expectedCash`). For every Korean reading the check and the room use, Korean cash is the smallest of the deposit, settled cash and the D+2 cash the reading's own parts add up to (deposit − previous-day and today's buys + sales − fees; a missing fee field counts as 0), so a reading whose settled cash is higher than its parts (D+1 netted and D+2 not, the state with a trade today) never funds the difference; it only ever lowers the figure. A live reading whose raw fields lack a CORE field refuses buys (`FUNDING_BALANCE_STALE`, "KIS's balance is missing a figure the cash check needs") and gives no room, and a raise of an open buy's limit is refused the same way (the order stays as it is; the tracker tries again no sooner than 60 s later; a lower price or a change needing no more cash is not checked). A mock reading without the parts keeps the smaller of deposit and settled cash (KIS's mock balance may not give them; never checked against a live mock call), and so does a reading with no raw fields at all (a stand-in; KIS's client always gives them). The reviews' room and the Korean context's `buyingPower.fundingCashKRW` show the figure with its `cashBasis` whenever it is lowered or taken from a mock reading without the parts. Sales, stops, covers and margin buys never reach this check. It lowers only when the parts fall more than ₩1 below (krCheck's own tolerance for fee rounding); a live reading missing a figure gives the reviews the line "KIS's live balance is missing a figure the cash check needs: buys wait for a complete reading". Limits: the live rule rests on kis-client always attaching raw and environment to a reading (a reading without raw, or without an environment, keeps the smaller of deposit and settled cash); and `capacityFrom` (the reviews' room) can show room for a reading with no environment that the check itself would refuse. The refusal's plain words name its cause (activity-today.cjs `reasonText` with the refusal's detail: a missing figure, KIS's overnight balance, or a reading too old); without the detail, "the cash check could not use KIS's balance". KIS's buy totals may include the loan-funded part of a margin buy, which KIS does not take from cash, so on a day with one the parts could understate cash and refuse or shrink buys (never raise them; no stored reading has had a loan, 724 readings to 2026-12-01). Limit: while the relation is off, the parts already subtract the day's buys and a commitment still holds them, so a purchase counts twice until a consistent reading (item B gives no evidence from such a reading); accepted, since the reading is not trusted.
 
 **KIS's overnight state** (item A, the user, 2026-12-01: "Allow on the smallest figure." and "Buys are held to the
@@ -1865,7 +1888,7 @@ batch is not sent; the review fails), per `order-outcomes.cjs`. "Words" are from
 | `ACCOUNT_CHANGED` | S | Another account or environment connected | `:83`, `:162`, `:302`; `funding-ledger.cjs:139` | — | "another KIS account was connected" |
 | `EXTENDED_SIZE_LIMIT` | O | Extended-session orders above the cap | `:178` | largest extended-session order (5%) | "it is above the extended-session size limit" |
 | `DAILY_SESSION_SETUP_REQUIRED` | S | The saved policy's day is not today | `:185`, `:545` | — (switch trading on again) | "today's trading session is not set up yet (switch the market's trading on again)" |
-| `FUNDING_BALANCE_STALE` | O | A balance for the funding check is missing or over 2 minutes old | `funding-ledger.cjs:141-143` | fixed | "the cash reading was too old to check its funding" |
+| `FUNDING_BALANCE_STALE` | O | A balance for the funding check is missing or over 2 minutes old (after the one retry) | `funding-ledger.cjs` `inputs` | fixed | the cause when known ("the Korean cash reading failed twice (KIS: CODE)", see Cash reading retry), else "the cash reading was too old to check its funding" |
 | `FX_STALE` | O | No rate under 2 minutes old | `funding-ledger.cjs:178` | fixed | "the exchange rate was too old" |
 | `FUNDING_OVERCOMMITTED` | S | KIS once reported more shares filled than committed; never clears | `funding-ledger.cjs:157,169` | none; no screen to clear it | "KIS reported more shares filled than the app held funds for, so new buys stop until that is reviewed" |
 | `DAILY_LOSS_RESTRICTED` | O | An automatic opening while the loss check is unavailable or the day's baseline was late | `:218`, `:291-293`, `:550` | applies only with a loss limit set | "the daily loss limit restricts new purchases" |

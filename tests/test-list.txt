@@ -225,6 +225,7 @@ tests/chart-bars.test.cjs
 tests/order-not-sent.test.cjs
 tests/m1c.test.cjs
 tests/order-hold.test.cjs
+tests/cash-reading-retry.test.cjs
 tests/several-open.test.cjs
 tests/several-open-send.test.cjs
 tests/several-open-broker.test.cjs

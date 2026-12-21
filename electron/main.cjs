@@ -181,16 +181,20 @@ async function pollKisQuotes() {
   } catch(error) {if(generation===kisGeneration && kisState.snapshot){const code=kisErrorCode(error);if(code==='RATE_LIMITED')nextQuoteAttempt=Date.now()+120000;kisState={...kisState,status:'error',error:code,...failedRequest('quotes',error)};broadcastMarket();}}
   finally {quoteBusy=false;}
 }
+function useKrBalance(snapshot){kisState={status:'connected',...useKr(snapshot),error:null};live?.observeBalance(kisState.heldReading??kisState.snapshot);noteShortsLive(snapshot);detectFlows();kisQuotes=new Map([...kisQuotes].filter(([symbol])=>snapshot.holdings.some(h=>h.symbol===symbol)));broadcastMarket();}
+function failedKrBalance(error){kisState={...kisState,status:'error',error:kisErrorCode(error),...failedRequest('balance',error)};broadcastMarket();}
 async function refreshKisBalance() {
   if(kisService.isBusy || kisBusy || !kisState.snapshot)return kisState;
   kisBusy=true;const generation=kisGeneration;
   try {
     const snapshot=await kisService.request('refresh');
-    if(generation===kisGeneration){kisState={status:'connected',...useKr(snapshot),error:null};live?.observeBalance(kisState.heldReading??kisState.snapshot);noteShortsLive(snapshot);detectFlows();kisQuotes=new Map([...kisQuotes].filter(([symbol])=>snapshot.holdings.some(h=>h.symbol===symbol)));broadcastMarket();}
-  } catch(error){if(generation===kisGeneration){kisState={...kisState,status:'error',error:kisErrorCode(error),...failedRequest('balance',error)};broadcastMarket();}}
+    if(generation===kisGeneration)useKrBalance(snapshot);
+  } catch(error){if(generation===kisGeneration)failedKrBalance(error);}
   finally {kisBusy=false;}
   return kisState;
 }
+// Cash reading retry, amendment 1: the Korean balance an order's funding check reads waits its turn at KIS (funding-read.cjs).
+let fundingKrRead=null;
 app.setName('Financial Portfolio Manager');
 const verificationDirectory=process.argv.includes('--verify-build')?process.env.PORTFOLIO_VERIFY_DIR:null;
 if(verificationDirectory){if(!path.isAbsolute(verificationDirectory))throw new Error('Absolute verification directory required');app.setPath('userData',verificationDirectory);}
@@ -304,17 +308,18 @@ app.whenReady().then(async () => {
   live.fundingHold=()=>{const r=krFunding();if(!r)return null;const c=require('./funding-ledger.cjs').FundingLedger.krCash(r);return c.basis?{fundingCashKRW:Number.isFinite(c.kCash)?Math.floor(c.kCash):null,cashBasis:c.basis}:null;};
   // One funding ledger for both markets' buys (electron/funding-ledger.cjs): checked under one lock against balances read
   // fresh for the check, with the rate read within two minutes; no funding regime is verified, so the shared-pool rule applies.
-  const fundingLedger=new (require('./funding-ledger.cjs').FundingLedger)(store.db,{krHold:b=>{const c=balanceHold?.consistent;return require('./settlement-check.cjs').holdCash({raw:b.raw,held:c&&c.accountKey===b.accountKey&&!c.settlementCheck?.overnight?c:null,account:b.accountKey});},fresh:async market=>{if(market==='KR'){await refreshKisBalance();return krFunding();}try{await automation.refreshUS?.();}catch{}const u=usHeldReading??usSnapshot;return kisState.snapshot&&u?.accountKey===kisState.snapshot.accountKey+':US'?u:null;},
+  fundingKrRead=require('./funding-read.cjs').fundingRead({service:kisService,reading:()=>kisState.snapshot?krFunding():null,applied:useKrBalance,failed:failedKrBalance,generation:()=>kisGeneration,code:kisErrorCode});
+  const fundingLedger=new (require('./funding-ledger.cjs').FundingLedger)(store.db,{krHold:b=>{const c=balanceHold?.consistent;return require('./settlement-check.cjs').holdCash({raw:b.raw,held:c&&c.accountKey===b.accountKey&&!c.settlementCheck?.overnight?c:null,account:b.accountKey});},fresh:async market=>{if(market==='KR'){const skipped=kisService.isBusy||kisBusy;await refreshKisBalance();const r=krFunding();return r&&skipped?{...r,[require('./funding-ledger.cjs').READ_NOTE]:{skippedBusy:true}}:r;}try{await automation.refreshUS?.();}catch{}const u=usHeldReading??usSnapshot;return kisState.snapshot&&u?.accountKey===kisState.snapshot.accountKey+':US'?u:null;},
     // F2 (2026-11-18 order not sent): the other market's balance alone, read before an order's broker check. Korea: the
     // balance refresh, which reads the balance only. U.S.: us-balance (no quotes), kept apart from the stored reading:
     // it goes to this check only. It is not passed through the settlement hold or the funding tracker, not stored, and
     // the U.S. snapshot, its quotes and their time stay as the last full read left them. The check takes what it took
     // before: the new reading itself (fresh above gives the held raw reading when a settlement hold is on). A failed
     // read gives the stored reading, as fresh does, and the two-minute rule decides.
-    balance:async market=>{if(market==='KR'){await refreshKisBalance();return krFunding();}
+    balance:async market=>{if(market==='KR')return fundingKrRead();
       const stored=()=>{const u=usHeldReading??usSnapshot;return kisState.snapshot&&u?.accountKey===kisState.snapshot.accountKey+':US'?u:null;};
       if(!kisState.snapshot)return null;const generation=kisGeneration;
-      try{const b=await kisService.request('us-balance');return generation===kisGeneration&&b?.accountKey===kisState.snapshot?.accountKey+':US'?b:stored();}catch{return stored();}},
+      try{const b=await kisService.request('us-balance');return generation===kisGeneration&&b?.accountKey===kisState.snapshot?.accountKey+':US'?b:stored();}catch(error){const s=stored();return s?{...s,[require('./funding-ledger.cjs').READ_NOTE]:{failed:kisErrorCode(error)}}:null;}},
     fx:()=>automation.fx?.()??null,alert:(title,message)=>automation.log(require('node:crypto').randomUUID(),'System',title,message)});
   fundingLedger.init();live.funding=usLive.funding=fundingLedger;automation.fundingState=()=>kisState.snapshot?.accountKey?fundingLedger.summary(kisState.snapshot.accountKey):null;
   let usRefreshTask=null,usRefreshGeneration=-1;

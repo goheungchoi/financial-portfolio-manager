@@ -41,7 +41,7 @@ test('the U.S.: a buy funded from Korean cash is held back the same; with separa
 });
 test('the engine passes the holdback for its own buys and not for your ticket; covers and margin buys never reach the check',()=>{
   const src=require('fs').readFileSync(require('path').join(__dirname,'..','electron','live-engine.cjs'),'utf8');
-  assert.match(src,/if\(this\.funding&&order\.side==='Buy'&&!\['margin-buy','cover'\]\.includes\(order\.credit\?\.kind\)\)\{await this\.funding\.admit\(\{order,market:this\.market,cost:FundingLedger\.perShare\(order\)\*order\.quantity,balance:prepared\.balance,environment,holdShortfall:order\.madeBy!=='ticket',/);
+  assert.match(src,/if\(this\.funding&&order\.side==='Buy'&&!\['margin-buy','cover'\]\.includes\(order\.credit\?\.kind\)\)\{try\{await this\.funding\.admit\(\{order,market:this\.market,cost:FundingLedger\.perShare\(order\)\*order\.quantity,balance:prepared\.balance,environment,holdShortfall:order\.madeBy!=='ticket',/);
   assert.equal(require('../electron/order-outcomes.cjs').classOf('SHORT_SHORTFALL_UNKNOWN'),'order');
 });
 test('review 1: a conditional buy waiting on an unreadable shortfall re-checks at most every 5 minutes, with no read, pricing, proposal or line between; one line per episode; per account and market',async()=>{

@@ -31,9 +31,11 @@ class KisService {
         waitedMs:Number.isFinite(startedAt)?startedAt-enqueuedAt:now-enqueuedAt,ranMs:Number.isFinite(startedAt)?now-startedAt:null,
         notSent:startedAt==null||error?.notSent===true,...(generation!==this.generation?{disconnected:true}:{}),...(code==='RATE_LIMITED'&&error?.notSent===true?{cooldown:true}:{})};
       (this.failures??=[]).push(record);if(this.failures.length>200)this.failures.splice(0,this.failures.length-200);this.onFailure?.(record);}catch{}}
-  request(operation,payload) {
+  // onStart (cash reading retry, 2026-12-22): told the time the request leaves the line for the worker, so a caller can tell
+  // a read that began after it asked from one already running.
+  request(operation,payload,{onStart}={}) {
     this.queued=(this.queued??0)+1;
-    const generation=this.generation;const entry={operation:String(operation)};const times={enqueuedAt:Date.now(),startedAt:null,generation};
+    const generation=this.generation;const entry={operation:String(operation)};const times={enqueuedAt:Date.now(),startedAt:null,generation,onStart};
     // This class also runs the AI provider and calendar workers: only the KIS broker worker's requests are tagged and
     // recorded, so an AI error is never shown as a KIS one.
     if(!this.isKis)return this.enqueue(operation,payload,generation,entry,times);
@@ -41,7 +43,7 @@ class KisService {
     return this.enqueue(operation,payload,generation,entry,times).catch(error=>{try{if(error&&typeof error==='object'&&!error.kisOperation)error.kisOperation=String(operation).slice(0,40);}catch{}
       this.noteFailure(operation,error,times);throw error;});}
   enqueue(operation,payload,generation,entry,times){
-    const run=()=>{if(generation!==this.generation)throw new Error('BROKER_UNAVAILABLE');if(Date.now()<(this.cooldownUntil??0)){const error=new Error('RATE_LIMITED');error.retryAt=this.cooldownUntil;error.notSent=true;throw error;}times.startedAt=Date.now();return this.send(operation,payload);};
+    const run=()=>{if(generation!==this.generation)throw new Error('BROKER_UNAVAILABLE');if(Date.now()<(this.cooldownUntil??0)){const error=new Error('RATE_LIMITED');error.retryAt=this.cooldownUntil;error.notSent=true;throw error;}times.startedAt=Date.now();if(typeof times.onStart==='function')try{times.onStart(times.startedAt);}catch{}return this.send(operation,payload);};
     // F3: a request made by the order that holds the queue goes straight to the worker; every other request waits in line.
     if(this.ownsHold()){const result=Promise.resolve().then(run);return result.finally(()=>{this.queued--;});}
     this.line.push(entry);

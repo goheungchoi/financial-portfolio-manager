@@ -82,7 +82,7 @@ test('a given other-market reading is held to the same rules, and nothing is rea
 
 test('otherReading reads the other market\'s balance alone; a failed read gives null',async()=>{
   const db=new DatabaseSync(':memory:');const calls=[];const ledger=ledgerOf(db,calls,{other:m=>{if(m==='KR')throw new Error('REQUEST_FAILED');return {...US,timestamp:now()};}});
-  assert.equal((await ledger.otherReading('KR')).accountKey,'acct:US');assert.equal(await ledger.otherReading('US'),null);assert.deepEqual(calls,['balance US','balance KR']);
+  assert.equal((await ledger.otherReading('KR')).accountKey,'acct:US');assert.equal(await ledger.otherReading('US'),null);assert.deepEqual(calls,['balance US','balance KR','balance KR'],'a failed read is tried once more (cash reading retry)');
   const plain=new FundingLedger(db,{fresh:async m=>({market:m})});assert.deepEqual(await plain.otherReading('US'),{market:'KR'},'without a balance-only read, fresh as before');
 });
 
