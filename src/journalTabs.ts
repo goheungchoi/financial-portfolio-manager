@@ -60,3 +60,16 @@ export function decisionFacts(review:OrderRecord&{decision:{plan?:{thesis?:strin
   if(usage&&Number.isFinite(usage.calls)&&usage.calls>0)facts.push({label:'AI',value:`${usage.calls} AI call${usage.calls>1?'s':''}${Number.isFinite(usage.micro)&&usage.micro>0?usage.micro<5000?' · < $0.01':` · $${(usage.micro/1e6).toFixed(2)}`:''}`});
   return facts;
 }
+// Design 2026-12-21-open-review, item 4: orders kept for a closed market (decided again at its open) say so on Home:
+// "waiting for the open" when every order of the review was kept, "1 waiting for the open" when some were.
+export function waitingNote(r:{orders?:{waiting?:boolean}[];waiting?:boolean}):string|null{
+  if(Array.isArray(r.orders)&&r.orders.length){const k=r.orders.filter(o=>o?.waiting).length;return !k?null:k===r.orders.length?'waiting for the open':`${k} waiting for the open`;}
+  return r?.waiting?'Waiting for the open':null;}
+// A decision card's head (design 2026-12-21-open-review, item 4): every order of the decision, up to three, then "+n more
+// orders"; a further order with another action names it. "1 share", not "1 shares".
+type HeadOrder={action?:string;symbol?:string;quantity?:number};
+export function decisionHead(d:HeadOrder&{credit?:string;moreOrders?:HeadOrder[]}):string{
+  const shares=(q?:number)=>`${q} share${q===1?'':'s'}`;const more=(Array.isArray(d.moreOrders)?d.moreOrders:[]).filter(o=>o&&o.action&&o.action!=='Hold'&&o.symbol);
+  const first=`${d.symbol} · ${shares(d.quantity)}${d.credit&&d.credit!=='none'?` (${d.credit})`:''}`;
+  const shown=more.slice(0,2).map(o=>`${o.action!==d.action?o.action+' ':''}${o.symbol} · ${shares(o.quantity)}`),rest=more.length-shown.length;
+  return [first,...shown].join(', ')+(rest>0?`, +${rest} more order${rest===1?'':'s'}`:'');}

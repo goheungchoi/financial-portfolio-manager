@@ -12,7 +12,9 @@ function refusedNote(d,code,error=null){const what=`${d.action} ${d.quantity} ${
   // The buy-back block's refusal carries its dated words (buyback.cjs refusal).
   if(['BUYBACK_BLOCKED','BUYBACK_UNKNOWN'].includes(code)&&typeof error?.detail==='string'&&error.detail)return `Not sent: ${what}: ${error.detail.replace(/^Not sent: /,'')}`;
   return `Not sent: ${what}: ${require('./activity-today.cjs').reasonText(code,error?.detail)}.`;}
-const ORDER_EVENTS=['Filled','Partially filled','Canceled','Rejected'],PENDING_ORDER=['Accepted','Partially filled'],ORDER_BACKSTOP_MS=120*60000,EVENT_RETRY_MS=5*60000,BATCH_LIMIT_MS=5*60000,ORDERS_PER_REVIEW_MAX=22,NEW_ORDER_WAIT_MS=30*60000,UNIVERSE_PER_MARKET=20,EVIDENCE_TRIGGERS=['Price movement trigger','News event trigger','Agent trigger','Order update'];const {seoulDate}=require('./kis-activity.cjs');
+// Review at the open (review 1, item 3): the refusals at a review's entry, in words.
+const OPEN_REFUSED={REVIEW_BACKOFF:'automatic reviews are paused after failed answers',REVIEW_PROVIDER_WAIT:'the AI provider asked the app to wait',CLAUDE_TRADING_BLOCKED:'the Claude review cannot start',CLAUDE_FIRST_REVIEW_PENDING:'the first Claude review has not run',REVIEW_BUSY:'another review was running'};
+const ORDER_EVENTS=['Filled','Partially filled','Canceled','Rejected'],PENDING_ORDER=['Accepted','Partially filled'],ORDER_BACKSTOP_MS=120*60000,EVENT_RETRY_MS=5*60000,BATCH_LIMIT_MS=5*60000,ORDERS_PER_REVIEW_MAX=22,OPEN_REVIEW_DELAY_MS=60000,OPEN_REVIEW_QUOTE_WAIT_MS=5*60000,NEW_ORDER_WAIT_MS=30*60000,UNIVERSE_PER_MARKET=20,EVIDENCE_TRIGGERS=['Price movement trigger','News event trigger','Agent trigger','Order update','Market open · waiting decisions'];const {seoulDate}=require('./kis-activity.cjs');
 // creditProtectionApproved: the user approved Stage 3 (audit 2026-11-04); until then no credit close is automatic.
 const SHORT_CASH_WAIT='a short is open and KIS\'s orderable cash could not be read';
 // Item 3: how long a fired stop is tried again after a passing failure before anything was sent, and which failures
@@ -192,8 +194,8 @@ class Automation {
   // had, since its identity is unknown; a clock started while disconnected belongs to no account and is replaced. The
   // first scope adopted keeps a clock set before any scope was known, unless its saved one is later. A saved time in
   // the future (the system clock moved back) counts as now, so the interval still applies.
-  saveClock(){const scope=this.clockScope;if(!scope||scope.endsWith(':disconnected')||!(this.lastRun>0)&&!this.preOpenKey)return;
-    try{this.db.prepare('INSERT INTO review_clock VALUES(?,?) ON CONFLICT(scope) DO UPDATE SET payload=excluded.payload').run(scope,JSON.stringify({lastRun:this.lastRun,lastStart:this.lastStart,reviewStart:this.reviewStart,preOpenKey:this.preOpenKey??null}));}catch{}}
+  saveClock(){const scope=this.clockScope;if(!scope||scope.endsWith(':disconnected')||!(this.lastRun>0)&&!this.preOpenKey&&!Object.keys(this.openKeys??{}).length)return;
+    try{this.db.prepare('INSERT INTO review_clock VALUES(?,?) ON CONFLICT(scope) DO UPDATE SET payload=excluded.payload').run(scope,JSON.stringify({lastRun:this.lastRun,lastStart:this.lastStart,reviewStart:this.reviewStart,preOpenKey:this.preOpenKey??null,...(Object.keys(this.openKeys??{}).length?{openKeys:this.openKeys}:{})}));}catch{}}
   restoreClock(){if(this.busy)return;const scope=this.watchScope();if(scope===this.clockScope)return;if(scope.endsWith(':disconnected')){this.clockScope??=scope;return;}let c=null;
     try{const row=this.db.prepare('SELECT payload FROM review_clock WHERE scope=?').get(scope);c=row?JSON.parse(row.payload):null;}catch{}
     const first=this.clockScope==null,saved=Number.isFinite(c?.lastRun)&&c.lastRun>0?Math.min(c.lastRun,Date.now()):0;this.clockScope=scope;
@@ -201,7 +203,9 @@ class Automation {
     // An old row has no lastStart: its start counts as its end (the interval as before, once).
     const savedStart=Number.isFinite(c?.lastStart)&&c.lastStart>0?Math.min(c.lastStart,saved||Date.now()):saved;this.lastStart=first?Math.max(this.lastStart,savedStart):savedStart;
     // The real start of the last review (review interval, review 4); an old saved clock without it: lastStart.
-    const savedReview=Number.isFinite(c?.reviewStart)&&c.reviewStart>0?Math.min(c.reviewStart,Date.now()):savedStart;this.reviewStart=first?Math.max(this.reviewStart??0,savedReview):savedReview;this.preOpenKey=typeof c?.preOpenKey==='string'?c.preOpenKey:first?this.preOpenKey??null:null;}
+    const savedReview=Number.isFinite(c?.reviewStart)&&c.reviewStart>0?Math.min(c.reviewStart,Date.now()):savedStart;this.reviewStart=first?Math.max(this.reviewStart??0,savedReview):savedReview;this.preOpenKey=typeof c?.preOpenKey==='string'?c.preOpenKey:first?this.preOpenKey??null:null;
+    // The open review's key per market ("Market open · waiting decisions"), each scope its own.
+    this.openKeys=c?.openKeys&&typeof c.openKeys==='object'?{...c.openKeys}:first?this.openKeys??{}:{};}
   saveConfig(){this.db.prepare('INSERT INTO automation_settings VALUES(1,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload').run(JSON.stringify(this.config));}
   configure(value) {
     value=value&&typeof value==='object'?Object.fromEntries(Object.entries(value).filter(([k])=>!LEGACY_SETTINGS.includes(k))):value;
@@ -310,8 +314,37 @@ class Automation {
     const closed=new Set([...(this.closedDays??[]),...(this.officialClosedDays?.()??[])]);const r=ms.marketStatus(market,now,{environment,enabled:this.sessionOptions(),...(market==='KR'?{closedDays:closed}:{})}).regular;
     return Number.isFinite(r?.appEndAt)&&Number.isFinite(r?.endAt)?{appEndAt:r.appEndAt,closeAt:r.endAt}:null;}catch{return null;}}
   appEndAt(market,now=Date.now()){return this.sessionEnds(market,now)?.appEndAt??null;}
-  sessionOpen(market,now=Date.now()){const ms=require('./market-sessions.cjs');const environment=this.live?.getConnection?.()?.snapshot?.environment??'mock';
-    const closed=new Set([...(this.closedDays??[]),...(this.officialClosedDays?.()??[])]);return Boolean(ms.tradableNow(market,now,{environment,enabled:this.sessionOptions(),...(market==='KR'?{closedDays:closed}:{})}));}
+  sessionOpen(market,now=Date.now()){return Boolean(this.currentSession(market,now));}
+  // The session the order path uses for a market at now (market-sessions tradableNow), or null.
+  currentSession(market,now=Date.now()){const ms=require('./market-sessions.cjs');const environment=this.live?.getConnection?.()?.snapshot?.environment??'mock';
+    const closed=new Set([...(this.closedDays??[]),...(this.officialClosedDays?.()??[])]);return ms.tradableNow(market,now,{environment,enabled:this.sessionOptions(),...(market==='KR'?{closedDays:closed}:{})});}
+  // Review at the open for waiting decisions (design 2026-12-21-open-review): a Buy or Sell decided while its market was closed
+  // is decided again about a minute after that market's session opens (OPEN_REVIEW_DELAY_MS), once every waiting symbol has a
+  // quote from after the open or 5 minutes more have passed. Once per market and session start (openKeys, saved in the review
+  // clock before the review starts), and only while no review has started since that start. Nothing is executed from the
+  // stored decision: the review is the ordinary one. No waiting decision: null, and nothing changes.
+  openReviewDue(now=Date.now()){if(this.config.scope==='paper')return null;const rows=this.pending.waiting(this.watchScope());if(!rows.length)return null;
+    const {marketOf}=require('./pending-decisions.cjs');const quotes=this.liveQuotes();
+    const quotedAt=q=>Math.max(...[q?.receivedAt,q?.retrievedAt,q?.timestamp].map(v=>typeof v==='number'?v:Date.parse(v??'')).filter(Number.isFinite),-Infinity);
+    for(const m of require('./market-hours.cjs').marketsFor(this.config.scope)){const mine=rows.filter(p=>marketOf(p.symbol)===m);if(!mine.length||!this.sessionOpen(m,now))continue;
+      const s=this.currentSession(m,now);if(!s)continue;const key=`${m}:${s.startAt}`;if(this.openKeys?.[m]===key||(this.reviewStart??0)>=s.startAt)continue;
+      const before=mine.filter(p=>p.createdAt<s.startAt);if(!before.length||now<s.startAt+OPEN_REVIEW_DELAY_MS)continue;
+      if(now<s.startAt+OPEN_REVIEW_DELAY_MS+OPEN_REVIEW_QUOTE_WAIT_MS&&!before.every(p=>quotedAt(quotes.find(q=>q?.symbol===p.symbol))>s.startAt))continue;
+      return {market:m,key,session:s,decisions:before};}
+    return null;}
+  // When the tick would start that review, for Home's next review time: per market with a waiting decision, its open session
+  // (now, if its review has not run) or its next one, plus OPEN_REVIEW_DELAY_MS; the quote wait is not foreseen. clock: a
+  // session clock (session-clock.cjs); without one (the tests' fixed hours) only the session open now.
+  openReviewAt(now,clock,rows=this.pending.waiting(this.watchScope())){if(this.config.scope==='paper'||!rows.length)return null;const {marketOf}=require('./pending-decisions.cjs');let best=null;
+    for(const m of require('./market-hours.cjs').marketsFor(this.config.scope)){const mine=rows.filter(p=>marketOf(p.symbol)===m);if(!mine.length)continue;
+      // A row counts for a session only while it is still waiting when that review would start (review 1, item 2).
+      const due=s=>this.openKeys?.[m]!==`${m}:${s.startAt}`&&(this.reviewStart??0)<s.startAt&&mine.some(p=>p.createdAt<s.startAt&&p.expiresAt>s.startAt+OPEN_REVIEW_DELAY_MS);
+      const sessionAt=t=>clock?.session?clock.session(m,t):t===now&&this.sessionOpen(m,now)?this.currentSession(m,now):null;
+      let s=sessionAt(now),at=null;if(s&&!this.sessionOpen(m,now))s=null;
+      if(s&&due(s))at=s.startAt+OPEN_REVIEW_DELAY_MS;
+      else if(clock?.session)for(const b of clock.boundaries(now,now+7*86400000,[m])){const n=clock.session(m,b);if(n&&n.startAt!==s?.startAt&&n.startAt>now){if(due(n))at=n.startAt+OPEN_REVIEW_DELAY_MS;break;}}
+      if(at!=null)best=best==null?at:Math.min(best,at);}
+    return best==null?null:Math.max(best,now,this.lastRun+60000);}
   noteSessions(context){const {krOpen,seoulDay}=require('./market-hours.cjs');const kr=context?.environment==='kis-combined'?context.markets?.find(m=>m.market==='KR')?.marketSession:this.config.scope==='kis'?context?.marketSession:null;
     if(kr&&kr.open===false&&kr.status==='closed'&&krOpen(Date.now(),this.closedDays??=new Set()))this.closedDays.add(seoulDay(Date.now()));}
   // When the next scheduled review is due: while markets are closed, the pre-open review or the open itself.
@@ -345,12 +378,15 @@ class Automation {
     // Kept for at most a minute and dropped when the clock goes back (Part B review 1, item 2): within it, the answer is the
     // first time from now that qualifies and holds while nothing it reads changes.
     const environment=this.live?.getConnection?.()?.snapshot?.environment??'mock',closedDays=new Set([...(this.closedDays??[]),...(this.officialClosedDays?.()??[])]);
-    const key=JSON.stringify([mode,base,this.lastRun,this.reviewStart,this.preOpenKey??null,this.reviewSessionKey??null,this.config.scope,this.sessionOptions(),environment,[...closedDays],chosen.minutes,chosen.normal??null,chosen.until??null,chosen.updatedAt??null,slow,this.severalOpenNow?.()??false,this.pendingOrders(now).map(o=>[o.id,o.status,o.day??null])]);
+    let waiting=[];if(this.config.scope!=='paper')try{waiting=this.pending.waiting(this.watchScope());}catch{}
+    const key=JSON.stringify([mode,base,this.lastRun,this.reviewStart,this.preOpenKey??null,this.reviewSessionKey??null,this.config.scope,this.sessionOptions(),environment,[...closedDays],chosen.minutes,chosen.normal??null,chosen.until??null,chosen.updatedAt??null,slow,this.severalOpenNow?.()??false,this.pendingOrders(now).map(o=>[o.id,o.status,o.day??null]),waiting.map(p=>[p.id,p.symbol,p.createdAt]),this.openKeys??{}]);
     const memo=this.nextReviewMemo;if(memo?.key===key&&now>=memo.made&&now-memo.made<60000&&now<memo.at)return memo.at;
-    const keep=at=>{this.nextReviewMemo={key,at,made:now};return at;};
     // Market hours from each market's session rows, read once (session-clock.cjs): the same answers as marketHours and
     // sessionKey, asked only at session boundaries (Part B review 1, item 1).
     const clock=this.marketClock({closedDays,environment});
+    // The review at the open for waiting decisions, when it comes first (design 2026-12-21-open-review).
+    const opening=waiting.length?this.openReviewAt(now,clock,waiting):null;
+    const keep=at=>{if(opening!=null&&opening<at)at=opening;this.nextReviewMemo={key,at,made:now};return at;};
     const preOpenOf=h=>mode==='pre-open'&&h.next&&this.preOpenKey!==`${h.next.market}:${h.next.at}`?Math.max(now,h.next.at-PRE):null;
     const hoursNow=clock.hours(now);if(gated&&!hoursNow.open&&hoursNow.next){const p=preOpenOf(hoursNow);if(p!=null)return keep(p);}
     let t=Math.max(now,dueFrom(base),this.lastRun+60000),found=null;
@@ -3190,6 +3226,19 @@ class Automation {
     const elapsed=Date.now()-this.lastRun,sinceStart=Date.now()-this.scheduleBase();
     if(emergency.active){if((this.lastEmergencyAttempt??0)<this.emergencyStartedAt||elapsed>=60000){this.lastEmergencyAttempt=Date.now();void this.review('Emergency loss response').catch(()=>{});}return;}
     if(elapsed<60000)return;
+    // A Buy or Sell decided while its market was closed: a review about a minute after that market opens (design
+    // 2026-12-21-open-review), once per market and open. Asked every 5 seconds; no waiting decision, nothing changes.
+    // The tick watches the stops: a read that fails here never stops it (review 1, item 4).
+    if(!this.busy&&Date.now()-(this.lastOpenCheck??0)>=5000){this.lastOpenCheck=Date.now();let due=null;try{due=this.openReviewDue();}catch{}if(due){this.openKeys={...(this.openKeys??{}),[due.market]:due.key};this.saveClock();
+      const list=due.decisions.map(p=>({symbol:p.symbol,action:p.action,quantity:p.quantity,since:new Date(p.createdAt).toISOString()}));
+      this.triggerEvidence={kind:'pending-decision',market:due.market,sessionStart:new Date(due.session.startAt).toISOString(),symbols:[...new Set(list.map(d=>d.symbol))],decisions:list,
+        note:`These decisions were made while the ${due.market==='US'?'U.S.':'Korean'} market was closed, and it is open now. Decide each again on current prices, holdings, orders and risk checks; do not repeat one only because it was decided.`};
+      this.log(randomUUID(),'System','Market open · waiting decisions',`${due.market==='US'?'The U.S.':'The Korean'} market is open: ${list.map(d=>`${d.action} ${d.quantity} ${d.symbol}`).join(', ')} ${list.length>1?'were':'was'} decided while it was closed; a review starts for ${list.length>1?'them':'it'} now.`);
+      // The evidence goes into this review's context (EVIDENCE_TRIGGERS; review() takes it before its first wait) and is
+      // cleared here, so no later review carries it. A review refused at entry decides nothing: said once (review 1, item 3).
+      const evidence=this.triggerEvidence;
+      void this.review('Market open · waiting decisions').catch(error=>{const why=OPEN_REFUSED[error?.message];if(why)this.log(randomUUID(),'System','Market open · decisions wait',`The review at the open did not start (${why}); ${list.length>1?'these decisions wait':'this decision waits'} for the next review.`);});
+      if(this.triggerEvidence===evidence)this.triggerEvidence=null;return;}}
     const quotes=this.config.scope==='both'?[...(this.usQuotes??[]),...(this.marketQuotes?.()??[])]:this.config.scope==='us'?(this.usQuotes??[]):this.config.scope==='kis'?(this.marketQuotes?.()??[]):this.paper.getState().quotes;
     const scope=this.watchScope();if(this.lastWatchScope!==scope){this.lastPrices.clear();this.watchAlerts.clear();this.entryLevels.clear();this.lastWatchScope=scope;}
     this.applyFillBaselines(scope);

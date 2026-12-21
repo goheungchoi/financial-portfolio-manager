@@ -1,6 +1,7 @@
 // Buy and Sell decisions made while their market was closed, kept as one pending reassessment per symbol and action.
-// Nothing is executed from here: when the market opens, the review gate starts a review, which decides again on fresh
-// prices, holdings, orders and risk checks through the usual proposal and approval path. A decision made while that
+// Nothing is executed from here: about a minute after the market opens, the tick starts a review for them ("Market open ·
+// waiting decisions", automation.openReviewDue), which decides again on fresh prices, holdings, orders and risk checks
+// through the usual proposal and approval path. A decision made while that
 // market is open closes the pending one (carried out, or reassessed); an opposite decision revises it; passing on the
 // symbol or the shares being gone cancels it.
 // Before this, one stock could get several Sell decisions while the U.S. market was closed, none carried out.
@@ -14,6 +15,10 @@ class PendingDecisions {
   active(scope){const now=this.clock();const rows=this.db.prepare("SELECT payload FROM pending_decisions WHERE scope=? AND status='pending' ORDER BY rowid").all(scope).map(r=>JSON.parse(r.payload));
     this.db.prepare("DELETE FROM pending_decisions WHERE scope=? AND status!='pending' AND json_extract(payload,'$.closedAt')<?").run(scope,now-7*DAY);
     return rows.filter(p=>{if(p.expiresAt>now)return true;this.save({...p,status:'expired',closedAt:p.expiresAt});return false;});}
+  // The pending ones of a scope not yet expired, read only (the tick and Home's next review time ask this often; active()
+  // closes expired ones as before).
+  // A row it cannot read is skipped (review 1, item 4).
+  waiting(scope){const now=this.clock();return this.db.prepare("SELECT payload FROM pending_decisions WHERE scope=? AND status='pending' ORDER BY rowid").all(scope).map(r=>{try{const p=JSON.parse(r.payload);return p&&typeof p==='object'&&typeof p.symbol==='string'&&Number.isFinite(p.createdAt)?p:null;}catch{return null;}}).filter(p=>p&&p.expiresAt>now);}
   // The pending decision a new one would repeat: same symbol and action, its market still closed.
   repeats(scope,decision,marketOpen){if(!trade(decision)||marketOpen(marketOf(decision.symbol)))return null;return this.active(scope).find(p=>p.symbol===decision.symbol&&p.action===decision.action)??null;}
   // After a successful decision. marketOpen(market): whether that market's session was open for it. orderId: the order

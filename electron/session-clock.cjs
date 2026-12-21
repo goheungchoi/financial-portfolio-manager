@@ -55,5 +55,7 @@ function sessionClock({scope,closedDays=new Set(),enabled={},environment='mock'}
   const sessionKey=t=>markets.map(m=>`${m}:${regularOpen(m,t)?'open':'closed'}`).join(',');
   // The first boundary in (from, to] where pred holds; null when none.
   const first=(from,to,pred)=>{for(const b of boundaries(from,to))if(pred(b))return b;return null;};
-  return {hours,open,sessionKey,boundaries,first,reads:()=>rows.size,fresh:()=>fresh};}
+  // The session of a market the order path would use at t (market-sessions tradableNow), or null.
+  const session=(m,t)=>tradable(m,t);
+  return {hours,open,session,sessionKey,boundaries,first,reads:()=>rows.size,fresh:()=>fresh};}
 module.exports={sessionClock};

@@ -9,7 +9,7 @@
 // maxMinutes without a proposed run while a regular session is open.
 const {randomUUID}=require('node:crypto');
 const DEFAULTS={movePct:1.5,maxMinutes:90,closeWindowMin:30};
-const EVENT_TRIGGERS=new Set(['Pre-open review','Auto trading started','Price movement trigger','News event trigger','Agent trigger','User request','External agent']);
+const EVENT_TRIGGERS=new Set(['Pre-open review','Market open · waiting decisions','Auto trading started','Price movement trigger','News event trigger','Agent trigger','User request','External agent']);
 const orderKey=orders=>JSON.stringify((orders??[]).map(o=>[o.id,o.status,o.filled??0]).sort());
 const holdKey=holdings=>JSON.stringify(Object.entries(holdings??{}).filter(([,q])=>q>0).sort());
 // Why the proposed scheduler would run now, against the state saved at its last run. Pure.
