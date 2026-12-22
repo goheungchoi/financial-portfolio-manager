@@ -1067,7 +1067,7 @@ One component serves both tabs. The U.S. tab passes `market="US"`; everything be
       live use: expired proposals stay Ready in the record).
     - A `SaleCosts` block for `resultCosts ?? costEstimate` (LT:80). B3f-4: a cover's reads "Buy-back cost with charges" and a short sale's "Short sale proceeds after charges", with no tax lines (a short sale realises nothing) and the footer "The proceeds after charges; a short sale realises nothing until it is covered."; a cover's footer reads "What the buy-back costs with charges; the short's result is shown when it is covered."; any other order as before. Your own buy prepared while a short was open adds "A short is open: KIS's orderable cash ₩N" (or "… could not be read"), from the preparation's `shortCash`, kept on the order as `shortOrderableCash`.
     - "Broker #<brokerOrderId>" and the order's `reason` text (LT:81).
-    - For Accepted / Partially filled (aria-label "Order tracking"): "Taken over by you in KIS; the app no longer moves it" | "Tracking paused: <reason>" | "Cancelling" | "Following the best bid" (Sell) / "Following the best ask" (Buy); then optional " · now <sign><currentPrice>", " · revised <n>×", " · floor <bound>" (Sell) / " · cap <bound>" (Buy), " · cancels <time>" (LT:82).
+    - For Accepted / Partially filled (aria-label "Order tracking"): "Taken over by you in KIS; the app no longer moves it" | "Tracking paused: <reason>" | "Cancelling" | "Fixed price" (an order from the ticket at a fixed price) | "Following the best bid" (Sell) / "Following the best ask" (Buy), with " · at least|at most <limit>" for a ticket order that follows; then optional " · now <sign><currentPrice>", " · revised <n>×", " · floor <bound>" (Sell) / " · cap <bound>" (Buy), " · cancels <time>" (LT:82).
     - `closedReason` with its first letter capitalised (LT:83), e.g. "Expired at the session end" (LE:453).
     - For Uncertain / Submitting: the link form (see Controls) (LT:84).
   - There is no separate "proposals" table: a proposal is an order row with status "Ready" (LE:130 `status:'Ready'`; LT:78).
@@ -1090,13 +1090,46 @@ One component serves both tabs. The U.S. tab passes `market="US"`; everything be
   - New order ticket (LT:62-70):
     - "Stock": `SymbolField` (aria-label "KIS order symbol"), a combobox; placeholder "Code or name (005930, 삼성전자)" (KR) / "Ticker or name (NASD:AAPL)" (US). Typing searches after 180 ms and lists up to 8 matches (name, "<symbol> · <TYPE>"); arrow keys, Enter, Escape, click to choose; a fully typed valid code is accepted at once (`src/SymbolField.tsx:7-15`).
     - "Order type" select (KR only, aria-label "KIS order type"): "Cash", "Margin buy (신용매수)", "Sell margin shares (신용상환)", "Short sell (대주매도)", "Cover short (대주상환)". Choosing a credit type forces the side: Buy for margin-buy and cover, Sell otherwise (LT:64).
-    - "Side" select: "Buy" / "Sell"; disabled on KR when the order type is not Cash (LT:65).
+    - "Side": two buttons "Buy" / "Sell" (group aria-label "Side", the chosen one pressed); disabled on KR when the order type is not Cash, the forced side shown pressed.
     - "Loan date" date input (aria-label "KIS loan date"): KR only, for "margin-sell" and "cover" (LT:66).
     - "Shares" number input, min 1 (LT:67).
-    - "Limit price (KRW|USD)" `MoneyField` (label "Limit price") (LT:68).
-    - "Create proposal" (primary): disabled while busy, when the session is off (tooltip "Activate the session first"), or when a KR repay/cover order has no loan date (LT:69). Sends `propose` with `{symbol, side, quantity, limitPrice}` plus `credit:{kind, loanDate?}` for KR credit orders (LT:69).
-    - Link button "Use as limit price" in the quote line: copies the current price into the limit price (`src/SymbolField.tsx:25`, LT:71).
+    - Order ticket (2026-12-22, the user's "Fixed price" as the default; artifacts/reviews/2026-12-22-order-ticket). Below the
+      quote line, "Price": a two-button choice (aria-label "Price") "Fixed price" / "Follow the market". Fixed price is chosen
+      each time the form opens (the choice is not saved; a follow choice is never remembered).
+      - Fixed price: "Price (KRW|USD)" `MoneyField` (label "Limit price") and "Stays at this price until it fills or you cancel."
+        For a Korean short sale it adds `SHORT_FIXED_NOTE` (" The app does not raise it to the uptick floor either."; the
+        user, 2026-12-22: "Never move it").
+      - Follow the market: "Pay at most (…)" (Buy) / "Accept at least (…)" (Sell) `MoneyField` with that label, and "Starts at
+        the best ask|bid and moves with it, never past this." With order tracking off (Engine settings, "Follow the best
+        price") the button is disabled and "Follow the market needs Follow the best price on in Engine settings." shows
+        (aria-label "Follow unavailable"); the fixed field is shown.
+    - Summary (aria-label "Order summary") beside the button: "Buy 1 share at $200.01, fixed · $200.01 before fees"; "Buy 1
+      share, following the ask up to $202.00 (1.0% above the ask) · fees shown at review" (a sale: "following the bid down to
+      … (0.3% below the bid)"); the percent is the limit's distance from the best price now (no engine cap on it, so an
+      absurd limit shows here); "(no ask|bid to compare)" without a book; "(below the ask now: it starts at your limit)" /
+      "(above the bid now: …)" when the limit is already past it; "Enter a price." /
+      "Enter the most you will pay." / "Enter the least you will accept." when the field is empty. No estimate is invented:
+      fees come with the proposal's own estimate on its row.
+    - "Review order" (primary; was "Create proposal"): disabled while busy, when the session is off (tooltip "Activate the
+      session first"), or when a KR repay/cover order has no loan date. Fixed: sends `propose` with `{symbol, side, quantity,
+      limitPrice, priceMode:'fixed'}`. Follow: with no limit it says "Enter the most you will pay." (or least) beside the button
+      (aria-label "Order form message") and sends nothing; otherwise it asks main's `order:book` (read only) for the start, the
+      best ask (Buy) or bid (Sell) held at the limit (order-pricing `target`, as the tracker moves an order), and sends
+      `{…, limitPrice:start, priceMode:'follow', bound}`; with no usable book it says "The best ask|bid could not be read, so
+      nothing was sent. Try again, or use a fixed price." Plus `credit:{kind, loanDate?}` for KR credit orders. Either way the
+      same approval step follows on the row. The engine's refusal PRICE_BOUND_REQUIRED reads "Following the market needs a
+      limit: the most you will pay, or the least you will accept for a sale." Any refusal of `propose` is also said beside the
+      button (aria-label "Order form message"), in the same sentence as the status line. That line clears as soon as the stock,
+      side, shares, price mode, price or limit, or the KR order type or loan date changes.
+    - The quote line (`OrderQuote`, `src/SymbolField.tsx`): name, price and change, link button "Use current price" (was "Use as
+      limit price"; copies the price into the fixed price), "about … for N shares", and "ask … · bid …" (aria-label "Ask and
+      bid") from main's `order:book`: the form asks every 5 seconds while it shows a valid stock, KIS is connected and the window
+      is visible (and again when it becomes visible); "no ask or bid right now" when a read fails, which blocks nothing in Fixed
+      mode; nothing while the market is closed. Parts joined by " · "; with a book but no last price only the ask and bid; "No price right now" only when there is neither.
+      Follow with the market closed says "The market is closed, so the market price cannot be followed now; nothing was sent.
+      Use a fixed price."
   - Per order row:
+    - For a Ready ticket order (aria-label "Price mode"): "Fixed price" or "Follows the best ask|bid · at most|at least <limit>".
     - "Approve LIVE order" / "Approve MOCK order" (primary), only for status Ready inside its approval time; disabled while busy or when the session is off. Sends `submit` with the order id and the phrase `PLACE LIVE ORDER` / `PLACE MOCK ORDER` (LT:78; checked at LE:144). No confirm dialog and no typed phrase.
     - For Uncertain / Submitting rows: input "Verified broker order number" and button "Link verified order" (disabled while busy or when the input is empty). Sends `link` with the order id, the broker number and the phrase `LINK BROKER ORDER` (LT:84; checked at LE:576). One shared input value serves all such rows (`brokerId` draft, LT:19).
   - `MoneyField` behaviour (`src/MoneyField.tsx:1-5`, `src/money.ts`): text input grouped with commas while typing; KRW whole won, USD two decimals; a read-back line under it ("₩3,000,000 · 300만 원", "$1,234.50"); pastes like "₩3,000,000" or "3000000원" are read; refused input shows "Whole won only", "Two decimals at most", "Too large" or "Couldn’t read “…”: numbers only" (`src/money.ts:60-61`); at most 15 integer digits (`src/money.ts:6`); Ctrl+Z / Ctrl+Y undo and redo (`src/MoneyField.tsx:43`); ArrowUp/ArrowDown do nothing (`src/MoneyField.tsx:46`). The quick-amount buttons (`quick` prop) are not used on these screens (LT:49, 51, 68 pass no `quick`).
@@ -1117,6 +1150,7 @@ One component serves both tabs. The U.S. tab passes `market="US"`; everything be
 | `usAction(name, ...)` for get, refresh, configure, stop, auto, auto-off, propose, submit, reconcile, link | `us:<name>` | main:336 (one loop registers all ten) | `get`: state only; `refresh`: `automation.refreshUS()` (throws `KIS_NOT_CONNECTED` with no KIS snapshot); `auto-off`: `usLive.autoEnabled=false`; `auto`: `usLive.enableAuto`; `link`: `usLive.linkUncertain`; others: `usLive[name](...)`; `propose` is also annotated `madeBy:'ticket'` (main:336) |
 | `searchSecurities(q, market)` (SymbolField) | `discovery:search` | main:685 | see Discover |
 | `getResearch(symbol,['overview'])` (OrderQuote) | `research:company` | main:446 | not traced here |
+| `orderBook(symbol,side?,bound?)` (the order ticket: the ask and bid, and a follow order's start) | `order:book` | main.cjs, beside `research:company` | `automation.orderBook` (KIS `market-evidence`, dataset order_book; a queued request behind orders, never a hold), `order-pricing` `usableBook` and `target`; read only; only while the stock's market session is open (`automation.sessionOpen`; else `{closed:true}` with no read); at most one KIS read every 3 seconds (the same stock inside that time gets the last book or the read under way; another stock gets `{soon:true}`), so the open form adds at most 12 reads a minute (one every 5 seconds), a Review order press inside 3 seconds of a read none; `{ok:false,error}` for a bad symbol/side/bound (INVALID_REQUEST) or no KIS (KIS_NOT_CONNECTED); data null when the book is not usable |
 
   - The preload only forwards the listed names; any other name rejects with `INVALID_REQUEST` (`electron/preload.cjs:10-11`). `liveAction` has no `refresh` (`electron/preload.cjs:11`).
   - Reply shape: `{ok, data, state}` or `{ok:false, error, state}` (main:707, main:336). The KR wrapper passes only codes in its allow-list and replaces others by `KIS_ORDER_FAILED` (main:707). The US wrapper passes its own allow-list, else `publicUSCode(error.message)` which yields `US_REQUEST_FAILED` for unknown codes (main:336, `electron/us-errors.cjs:7`).

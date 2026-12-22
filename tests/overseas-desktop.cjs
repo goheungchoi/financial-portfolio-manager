@@ -12,6 +12,7 @@ require('../electron/kis-service.cjs').KisService.prototype.request=async functi
   if(operation==='us-orders')return {orders:submitted?[{orderId:'99',symbol:'NASD:AAPL',side:'Sell',quantity:2,filled:2,remaining:0,orderPrice:200.01,fillPrice:200.02,status:'Filled'}]:[]};
   if(operation==='orders'||operation==='quotes')return operation==='orders'?{orders:[]}:[];
   if(operation==='import'||operation==='refresh')return domestic;
+  if(operation==='market-evidence')return {status:'unavailable'};
   throw new Error('UNEXPECTED_FIXTURE_OPERATION');
 };
 const timer=setTimeout(()=>{console.error('U.S. desktop timed out');app.exit(1);},30000);
@@ -22,9 +23,9 @@ app.once('browser-window-created',(_event,win)=>{win.webContents.setBackgroundTh
   await run('window.portfolio.importKis()');await navigate('U.S. stocks');assert.ok((await run('document.querySelector("main").textContent')).includes('NASDAQ'));
   assert.equal((await run("window.portfolio.usAction('get')")).state.portfolio.reportedTotal,3000);
   await run("document.querySelector('.activation-consent input').click()");await wait();await run("Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='Activate for this session').click()");await wait();assert.equal((await run("window.portfolio.usAction('get')")).state.enabled,true);
-  await input('[aria-label="KIS order symbol"]','NASD:AAPL');await run("(()=>{const el=Array.from(document.querySelectorAll('label')).find(label=>label.textContent.startsWith('Side')).querySelector('select');el.value='Sell';el.dispatchEvent(new Event('change',{bubbles:true}));})()");await wait();
+  await input('[aria-label="KIS order symbol"]','NASD:AAPL');await run("Array.from(document.querySelectorAll('[aria-label=Side] button')).find(b=>b.textContent==='Sell').click()");await wait();
   await input('[aria-label="Limit price"]','200.01');// item 8: the money field (two decimals in USD) has no step attributeawait run("(()=>{const el=Array.from(document.querySelectorAll('label')).find(label=>label.textContent.startsWith('Shares')).querySelector('input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,'2');el.dispatchEvent(new Event('input',{bubbles:true}));})()");await wait();
-  await run("Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='Create proposal').click()");await wait();assert.equal(posts,0);assert.ok((await run('document.querySelector("main").textContent')).includes('Net proceeds'));
+  await run("Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='Review order').click()");await wait();assert.equal(posts,0);assert.ok((await run('document.querySelector("main").textContent')).includes('Net proceeds'));
   await run("Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='Approve MOCK order').click()");await wait();assert.equal(posts,1);await run("window.portfolio.usAction('reconcile')");assert.equal((await run("window.portfolio.usAction('get')")).state.orders[0].resultCosts.gross,400.04);
   // S4b-2: the settlements panel and the manual reconciliation are gone. The filled sale is settling: the U.S. page shows one
   // read-only line while fills settle (KIS evidence or the age rule), the bridge has no settlement calls and Home no settlements row.

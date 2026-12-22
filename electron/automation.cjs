@@ -2068,7 +2068,13 @@ class Automation {
         // retried every tick, 181 requests in 10 minutes). There is no cap on how often one order is revised (the user,
         // 2026-12-01: "No cap"). A short's uptick floor raise does not wait on a refused move: it keeps its own 60 seconds
         // after its own refusal (floorRetryAt).
-        const isShort=o.side==='Sell'&&o.credit?.kind==='short',waiting=now<(o.reviseRetryAt??0);if(waiting&&!isShort)continue;
+        // Order ticket (2026-12-22): your own order at a fixed price is never moved in price (its stop time, fills and the
+        // session end above still apply; the buy-back block never applies to your ticket), a short sale included: no uptick
+        // floor raise either (the user, 2026-12-22: "Never move it"). One that follows without a usable bound is held the
+        // same way (the engine refuses to make one). Orders with no priceMode (the AI's, conditional ones, and yours placed
+        // before this change) are tracked as before.
+        const fixed=o.priceMode==='fixed'||o.priceMode==='follow'&&!(Number(t.bound)>0);
+        const isShort=o.side==='Sell'&&o.credit?.kind==='short',waiting=now<(o.reviseRetryAt??0);if(fixed||waiting&&!isShort)continue;
         let reply=null;try{reply=await this.orderBook?.(o.symbol);}catch{}const book=P.usableBook(reply,Date.now(),market);if(!book){this.noteTrack(o,'no usable order book; it stays at its price');continue;}
         const target=P.target({side:o.side,book,bound:t.bound??null,market}),current=o.currentPrice??o.limitPrice;
         // Short selling B3c: a short sale's every revised price is at or above the uptick floor read now (short-rules
@@ -2132,9 +2138,11 @@ class Automation {
   requestReview(trigger,reason,symbol=null,{notBefore=null}={}){const now=Date.now();this.requested??=new Map();if(symbol&&now-(this.requested.get(symbol)??-Infinity)<15*60000)return false;if(symbol)this.requested.set(symbol,now);this.reviewRequested={trigger,reason,at:now,...(Number.isFinite(notBefore)?{notBefore}:{})};return true;}
   // An open app order as the agents see it: its price now and how it got there, its bounds, and whether the app still
   // moves it (not when you took it over in KIS, or while it is paused after an unclear reply).
-  openOrderView(o){const tracked=this.config.orderTracking!==false&&!o.handsOff&&!o.trackingStopped&&!o.cancelRequestedAt;
+  // An order at a fixed price (your ticket, part 1 review 1) is not tracked: the AI reads tracked:false and the plain fact.
+  // Orders with no priceMode give the same view as before.
+  openOrderView(o){const fixed=o.priceMode==='fixed'||o.priceMode==='follow'&&!(Number(o.tracking?.bound)>0);const tracked=!fixed&&this.config.orderTracking!==false&&!o.handsOff&&!o.trackingStopped&&!o.cancelRequestedAt;
     return {symbol:o.symbol,side:o.side,quantity:o.quantity,filled:o.filled??0,status:o.status,...(o.limitPrice!=null?{placedAt:o.limitPrice,price:o.currentPrice??o.limitPrice}:{}),revisions:(o.revisions??[]).filter(r=>!r.cancel).length,
-      ...(o.tracking?{bounds:o.tracking}:{}),tracked,...(o.handsOff?{takenOverByUser:true}:{}),...(o.trackingStopped?{paused:o.trackingStopped.reason}:{}),...(o.cancelRequestedAt?{cancelling:true}:{})};}
+      ...(o.tracking?{bounds:o.tracking}:{}),tracked,...(o.handsOff?{takenOverByUser:true}:{}),...(o.trackingStopped?{paused:o.trackingStopped.reason}:{}),...(o.cancelRequestedAt?{cancelling:true}:{}),...(fixed?{fixedPrice:'fixed price: the app does not move it'}:{})};}
   // One-off events (a level reached or crossed, an agent trigger met, a filing, an order update) whose review made no decision are put
   // back, so a review that never decided does not use them up (electron/size-retry.cjs eventItems). They are held
   // (heldEvents) without rebuilding a review, then fire again. The selective alerts' own record is touched only when

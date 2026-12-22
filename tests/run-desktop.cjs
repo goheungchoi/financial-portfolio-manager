@@ -7,6 +7,7 @@ const cases=[
   ['Application and market smoke','electron-smoke.cjs',[],groups.smoke],['Restart persistence','electron-smoke.cjs',['--restore'],groups.smoke],
   ['Korean portfolio and charts','kis-desktop.cjs',[],groups.smoke],['Paper, engine settings and broker approvals','runtime-desktop.cjs',[],groups.smoke],
   ['U.S. and combined portfolios','overseas-desktop.cjs',[],groups.overseas],
+  ['Order ticket: Buy/Sell buttons, Fixed price or Follow the market with its limit, the summary, no book sends nothing, tracking off','order-ticket-desktop.cjs',[],data('order-ticket')],
   ['Remembered file import','reconnect-desktop.cjs',[],groups.connections],['Remembered file restore','reconnect-desktop.cjs',['--restore-files'],groups.connections],['Remembered file forget','reconnect-desktop.cjs',['--forgotten'],groups.connections],
   ['Layout, themes, navigation and read-only review regressions','ui-regression-desktop.cjs',[],groups.regression],
   ['Several orders per review: scenario reviews in the Journal, Home and Engine settings','several-orders-desktop.cjs',[],data('several-orders')],

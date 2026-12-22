@@ -534,6 +534,21 @@ Runs every 3 seconds while the app runs, auto trading on or not, unless `orderTr
     is left to KIS's end of the day, as before. Such an order is therefore cancelled up to 90 seconds before the time it
     named, and an order first seen inside those 90 seconds is cancelled at first sight.
     A cancel KIS refuses is tried again 15 seconds later, not every tick; its reason is said at the first failure only;
+  - **your own order's price mode** (order ticket, the user: "Fixed price" as the default; artifacts/reviews/
+    2026-12-22-order-ticket). An order from your ticket (`propose(command,{ticket:true})`, main's `live:propose` and
+    `us:propose`) carries `priceMode`: `'fixed'` (the default, also when the form sends no mode) is never moved in
+    price; its stop time, fills and the session end still apply (the buy-back block never applies to your ticket). The
+    engine holds it too: `revise` with a price on a fixed order is refused (`PRICE_FIXED`; a cancel is allowed), and
+    `annotate` cannot change or remove a price mode or a follow order's bound (`INVALID_REQUEST`). The AI's open-order view
+    shows it `tracked:false` with `fixedPrice` "fixed price: the app does not move it". A fixed short sale
+    is held the same way, with no uptick floor raise (the user, 2026-12-22: "Never move it"); the floor is still checked when
+    it is placed, and if KIS refuses or cancels it later that is shown as KIS's answer. `'follow'` is tracked as below, never past `tracking.bound` (a buy's most, a sale's least),
+    which is required: `propose` refuses follow without a valid bound on the right side of the starting price
+    (`PRICE_BOUND_REQUIRED`), a bound with fixed, an unknown mode, and a mode on any order that is not your ticket
+    (`INVALID_ORDER`); a follow order saved with no usable bound is held like a fixed one. Orders with no `priceMode`
+    (the AI's, conditional entries, stops, and yours placed before this change) are tracked as before until they close.
+    Before this change your own order followed the market with no bound while order tracking was on (step 1 of the
+    design, confirmed by test). Extended-session orders are not tracked either way;
   - otherwise read the order book; move the order to the best bid (sale) or ask (buy) when that is **0.2% or more**
     from its price, never past the AI's bound (`order-pricing.cjs:6`, `:17-21`). In Korea the best price is KIS's book
     price, whole won on the instrument's own tick, used as it is; in the U.S. it is rounded to the cent (quotes can carry
@@ -1114,7 +1129,8 @@ determined here.
   - the tracker: an open short sale is revised only by `reviseShort` (at or above the uptick floor read then, raised
     when the floor passes its price, not moved because the floor rose while its price meets it, not on a last trade
     older than 60 s, not in the auction or outside the regular session: `krShortSession`, from the app's Korean
-    hours and calendar, special days included; a weekend or a closed day is no session);
+    hours and calendar, special days included; a weekend or a closed day is no session); your ticket's short at a fixed price is never
+    revised (3.9);
   - the balance lag: a filled cover keeps its quantity reserved until a balance read after the fill shows its lot
     lower by it, and a filled short counts toward the cap (`laggingShorts`) until the stock's short rows read higher by
     it (`balanceShows`, against the quantity read at sending, `lotAtSend`, and every fill sent on the same or a later
@@ -1863,6 +1879,8 @@ batch is not sent; the review fails), per `order-outcomes.cjs`. "Words" are from
 | Code | Class | Condition | Where | Setting | Words |
 |---|---|---|---|---|---|
 | `INVALID_ORDER` | O | Bad shape; off-tick or halted (KR); price < $1 (US); wrong credit side | `live-engine.cjs:109-111`; `kis-client.cjs:265,273`; `kis-overseas.cjs:133` | fixed | "the order was not valid" |
+| `PRICE_BOUND_REQUIRED` | O | Your own ticket order set to follow the market without a valid bound (a buy's most at or above its price, a sale's least at or below it); never a review, conditional or stop order | `live-engine.cjs` `propose` (order ticket) | the bound | "following the market needs a price limit" |
+| `PRICE_FIXED` | S | A price change asked for your ticket order at a fixed price (never from a send), a short sale's uptick floor raise included | `live-engine.cjs` `revise` | cancel instead | "the order is at a fixed price, so its price is not changed" |
 | `BUYBACK_UNKNOWN` | O | The user's rule: an app buy (as above) in a market whose orders made outside the app cannot be known: its missed days not read for the connected account, its history not complete up to a recent time (Korea: `historyThrough` no older than 6 minutes while open and 11 in the 5-minute windows before the open and after the session; a read before 08:00 KST covers until 08:00, so the night after the day-change read stays ready; the U.S.: read in the last 4 minutes while open, or after its session closed; `buyback.cjs historyReady`), or its list could not be built (a check that throws counts so: fail closed, logged, on Home `buyback-unread`). One market never holds the other, and only markets in scope and connected count; your ticket, sales, stops and covers are never held. An armed conditional buy that fires then stays armed (one Activity line) and fires once the list is known. A failing read holds buys while it fails: it is retried after 1, 2, then at most 3 minutes while the session is open (30 when closed), and the missed days 5 minutes after a failure | `buyback.cjs` `blockFor`, `refusalFor`; the same check points as `BUYBACK_BLOCKED` | — (the user's rule) | "Not sent: the app has not yet read the orders you made outside the app in the <Korean|U.S.> account (KIS's order history), so it cannot tell whether you sold this stock there; its own buys wait until it can." ("could not read" after an error) |
 | `BUYBACK_BLOCKED` | O | An app buy (review, conditional entry, margin buy) of a stock sold outside the app in the last 30 days, not lifted by your Remove or a later buy outside the app; never a sale, a stop, a cover or your own ticket (which shows the block as a line) | `live-engine.cjs` `propose` and `send` (a proposal made before the block); a review's order before pricing (`automation.placeOrder`); arming a conditional buy (the desk tool); `trackOrders` cancels the app's own open buy of a stock that becomes blocked and ends an unsent proposal, with words; `buyback.cjs` (each market built on its own; a row without KIS's kind name, or one an app order whose reply was lost could be, never blocks; a U.S. row without KIS's order time counts from the end of its New York day; U.S. symbols are KIS's exchange code and ticker, the app's own form). An open buy is cancelled, a proposal ended and arming refused only on a known block. The cancel is its own step (`automation.cancelBlockedBuys`, every 15 s, tracking on or off, also for an order you took over or whose tracking stopped), retried after 1, 2, 4 … 15 minutes, and said as it happened (the shares cancelled, those filled before); an extended-session order the app cannot cancel is named for you to cancel in KIS; a cancel whose reply was lost waits for KIS's history to settle it; an order you changed in KIS is tried once on the number KIS now lists, then named for you; once a block is lifted the tracker picks the order up again. Known behaviour: a row of the same stock, side, day and quantity within 10 minutes of an app order whose reply was lost is not taken as made outside the app until that order is resolved; a sale made outside the app since the last read is not known until the next read; an extended-session buy the app cannot cancel is told to you | Activity → Buy-back blocked → Remove | "Not sent: you sold X outside the app on <day>; app buys of it are blocked until <day + 30>, or until you remove it in Activity." |
 | `KIS_TRADING_DISABLED` | S | Market's trading is off at `propose` | `:112` | the market's trading switch / Start | "trading for this market is switched off" |

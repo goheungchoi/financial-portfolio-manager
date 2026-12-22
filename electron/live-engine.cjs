@@ -141,9 +141,16 @@ class LiveEngine {
   propose(command,{ticket=false,conditional=false}={}) {
     // Optional credit: {kind:'margin-buy'|'margin-sell'|'short'|'cover', loanDate} for Korean margin and short orders (live accounts).
     const credit=command?.credit??null;if(command&&'credit' in command){const {credit:_,...rest}=command;command=rest;}
+    // Order ticket (artifacts/reviews/2026-12-22-order-ticket): your own order says how its price behaves. priceMode
+    // 'fixed' (the default, also when the form sends no mode): it stays at its price until it fills or you cancel it.
+    // 'follow': the tracker moves it with the best ask (buy) or bid (sale), never past bound (a buy's most, a sale's
+    // least), which is required. Only your ticket sets a mode; review, conditional and stop orders are as before.
+    let priceMode=null,priceBound=null;if(command&&('priceMode' in command||'bound' in command)){const {priceMode:m,bound:b,...rest}=command;command=rest;if(!ticket)throw new Error('INVALID_ORDER');priceMode=m??null;priceBound=b??null;}
     if(credit!=null&&(this.market!=='KR'||typeof credit!=='object'||Object.keys(credit).some(k=>!['kind','loanDate',...(credit.kind==='short'?['market']:[])].includes(k))||credit.kind==='short'&&credit.market!=null&&!['KOSPI','KOSDAQ'].includes(credit.market)||!({'margin-buy':'Buy','margin-sell':'Sell',short:'Sell',cover:'Buy'})[credit.kind]||({'margin-buy':'Buy','margin-sell':'Sell',short:'Sell',cover:'Buy'})[credit.kind]!==command.side))throw new Error('INVALID_ORDER');
     if(credit&&this.getConnection().snapshot?.environment!=='live')throw new Error('FEATURE_UNAVAILABLE');
     if(!command || Object.keys(command).sort().join(',')!=='limitPrice,quantity,side,symbol' || !['Buy','Sell'].includes(command.side)||!Number.isSafeInteger(command.quantity)||command.quantity<1||command.quantity>10000||!this.validPrice(command.limitPrice)||!this.validSymbol(command.symbol))throw new Error('INVALID_ORDER');
+    if(ticket){priceMode=priceMode??'fixed';if(!['fixed','follow'].includes(priceMode)||priceMode==='fixed'&&priceBound!=null)throw new Error('INVALID_ORDER');
+      if(priceMode==='follow'&&!(this.validPrice(priceBound)&&(command.side==='Buy'?priceBound>=command.limitPrice:priceBound<=command.limitPrice)))throw Object.assign(new Error('PRICE_BOUND_REQUIRED'),{detail:command.side==='Buy'?'Following the market needs the most you will pay, at or above the starting price.':'Following the market needs the least you will accept, at or below the starting price.'});}
     if(!this.enabled&&!(conditional===true&&this.permitHolds()))throw new Error('KIS_TRADING_DISABLED');
     // The buy-back block (buyback.cjs): an app buy of a stock you sold outside the app, a cover excepted.
     // While the list cannot be known (BUYBACK_UNKNOWN) the app's own buys wait: fail closed, the user's rule.
@@ -171,7 +178,7 @@ class LiveEngine {
     let creditGate=null;if(credit){if(!this.exposure)throw new Error('FEATURE_UNAVAILABLE');creditGate=this.exposure.checkCredit({account:this.identity(),kind:credit.kind,symbol:command.symbol,notional,equity:credit.kind==='short'?this.shortCapBase(limits):this.exposureBase(limits),balance,loanDate:credit.loanDate??null,...(credit.kind==='short'?{lagging:require('./short-rules.cjs').laggingShorts(this.orders(),balance),openShorts:this.openShortOrders()}:{}),pending:credit.kind==='short'?[...pending.filter(o=>!o.yours),...this.outsideOpenShorts()]:pending});}
     // A short cover reduces exposure: the product approval of a buy does not apply to it (1.5.48 review, R2).
     const productApproval=credit?.kind!=='cover'&&Boolean(gate?.requiresApproval);
-    const intent={...(gate&&gate.product.kind!=='standard'?{product:gate.product,requiresApproval:productApproval}:{}),...(creditGate&&credit.kind==='short'?{borrowFeePct:this.exposure.policy(this.identity())?.short?.feePct??null}:{}),...(creditGate?{credit:{kind:credit.kind,type:creditGate.type,loanDate:credit.loanDate??null,...(shortMarket?{market:shortMarket}:{})},requiresApproval:creditGate.requiresApproval||productApproval||!path.automatic,...(path.label?{restriction:path.label}:{})}:{}),market:this.market,currency:this.market==='US'?'USD':'KRW',costPerShare,costSettings,costEstimate,id:randomUUID(),accountKey:this.identity(),source:'kis',environment:this.getConnection().snapshot.environment,...command,status:'Ready',createdAt:Date.now(),expiresAt:Date.now()+120000,day:this.day(),notional,brokerOrderId:null,filled:0,reason:null,...(conditional===true?{madeBy:'conditional'}:{})};this.save(intent);return intent;
+    const intent={...(gate&&gate.product.kind!=='standard'?{product:gate.product,requiresApproval:productApproval}:{}),...(creditGate&&credit.kind==='short'?{borrowFeePct:this.exposure.policy(this.identity())?.short?.feePct??null}:{}),...(creditGate?{credit:{kind:credit.kind,type:creditGate.type,loanDate:credit.loanDate??null,...(shortMarket?{market:shortMarket}:{})},requiresApproval:creditGate.requiresApproval||productApproval||!path.automatic,...(path.label?{restriction:path.label}:{})}:{}),market:this.market,currency:this.market==='US'?'USD':'KRW',costPerShare,costSettings,costEstimate,id:randomUUID(),accountKey:this.identity(),source:'kis',environment:this.getConnection().snapshot.environment,...command,status:'Ready',createdAt:Date.now(),expiresAt:Date.now()+120000,day:this.day(),notional,brokerOrderId:null,filled:0,reason:null,...(conditional===true?{madeBy:'conditional'}:{}),...(priceMode?{priceMode}:{}),...(priceMode==='follow'?{tracking:{bound:priceBound}}:{})};this.save(intent);return intent;
   }
   // Your submission (the confirmation phrase is your approval). Automatic submissions go through autoSubmit; whether a
   // submission is automatic belongs to that call alone (1.5.48 review, R4): a competing call refused as busy cannot
@@ -819,7 +826,9 @@ class LiveEngine {
   // Adds fields to an app order (the agent's execution bounds for the tracker), before or after it is sent.
   // The watch's mark (madeBy 'conditional') comes only from propose({conditional:true}): a patch that sets it, or changes
   // it on a watch order, is refused (B-2 review, finding 3).
-  annotate(id,patch){const order=this.orders().find(row=>row.id===id);if(!order)return null;if(patch&&'madeBy' in patch&&(patch.madeBy==='conditional'||order.madeBy==='conditional')&&patch.madeBy!==order.madeBy)throw new Error('INVALID_REQUEST');if(patch&&'conditionalId' in patch&&order.conditionalId!=null&&patch.conditionalId!==order.conditionalId)throw new Error('INVALID_REQUEST');const next={...order,...patch};this.save(next);return next;}
+  annotate(id,patch){const order=this.orders().find(row=>row.id===id);if(!order)return null;if(patch&&'madeBy' in patch&&(patch.madeBy==='conditional'||order.madeBy==='conditional')&&patch.madeBy!==order.madeBy)throw new Error('INVALID_REQUEST');if(patch&&'conditionalId' in patch&&order.conditionalId!=null&&patch.conditionalId!==order.conditionalId)throw new Error('INVALID_REQUEST');
+    // A price mode is set by propose only and never changed or removed; a follow order's bound is kept (part 1 review 1).
+    if(patch&&'priceMode' in patch&&patch.priceMode!==order.priceMode)throw new Error('INVALID_REQUEST');if(patch&&'tracking' in patch&&order.priceMode==='follow'&&patch.tracking?.bound!==order.tracking?.bound)throw new Error('INVALID_REQUEST');const next={...order,...patch};this.save(next);return next;}
   // Moves an open app order to a new limit price, or cancels it, at KIS, for its unfilled shares. Each number KIS gives
   // a revision joins the order's own chain (brokerOrderIds), so history follows it as the app's. One KIS order action at
   // a time (busy). Refused for an order you took over in KIS (handsOff). An unclear reply stops tracking the order
@@ -832,6 +841,10 @@ class LiveEngine {
       if(!['Accepted','Partially filled'].includes(order.status)||!order.brokerOrderId)throw new Error('ORDER_NOT_OPEN');if(order.handsOff&&!(cancel&&block))throw new Error('ORDER_TAKEN_OVER');if(order.trackingStopped&&!(cancel&&block))throw new Error('TRACKING_STOPPED');
       if(order.session&&!/regular/.test(order.session))throw new Error('FEATURE_UNAVAILABLE');
       if(!cancel&&!this.validPrice(price))throw new Error('INVALID_ORDER');
+      // Your order at a fixed price is not moved in price by anyone (part 1 review 1: only the tracker held it); a cancel
+      // is still allowed. A short sale too: no uptick floor raise (the user, 2026-12-22: "Never move it"). A follow order
+      // with no usable bound is held the same way.
+      if(!cancel&&(order.priceMode==='fixed'||order.priceMode==='follow'&&!(Number(order.tracking?.bound)>0)))throw new Error('PRICE_FIXED');
       const remaining=order.quantity-(order.filled??0);if(remaining<1)throw new Error('ORDER_NOT_OPEN');const from=order.currentBrokerOrderId??order.brokerOrderId;
       // A higher price on a buy is checked and reserved first; the marker is written before the request, so a reply
       // lost to a crash or a timeout leaves the revision unconfirmed and the higher price committed.

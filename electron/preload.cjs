@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld('portfolio', {
   liveAction: (name,...args) => ['get','configure','stop','auto','auto-off','propose','submit','reconcile','link','not-taken'].includes(name)?ipcRenderer.invoke('live:'+name,...args):Promise.reject(new Error('INVALID_REQUEST')),
   getCompany:symbol=>ipcRenderer.invoke('company:get',symbol),
   getResearch:(symbol,sections,refresh)=>ipcRenderer.invoke('research:company',symbol,sections,refresh),
+  orderBook:(symbol,side,bound)=>ipcRenderer.invoke('order:book',symbol,side,bound),
   openFiling:url=>ipcRenderer.invoke('research:open-filing',url),
   getMarketOverview:refresh=>ipcRenderer.invoke('research:market',refresh),getUSMarketOverview:refresh=>ipcRenderer.invoke('research:us-market',refresh),
   openChartWindow:symbol=>ipcRenderer.invoke('chart:pop-out',symbol),getChartBars:symbol=>ipcRenderer.invoke('chart:bars',symbol),watchChart:symbol=>ipcRenderer.invoke('chart:watch',symbol),onChartTick:callback=>{const listener=(_event,tick)=>callback(tick);ipcRenderer.on('chart:tick',listener);return()=>ipcRenderer.removeListener('chart:tick',listener);},

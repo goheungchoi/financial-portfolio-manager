@@ -66,6 +66,8 @@ tests/assessments.test.cjs
 tests/order-tracking.test.cjs
 tests/order-pricing.test.cjs
 tests/order-tracker.test.cjs
+tests/order-ticket-price.test.cjs
+tests/order-ticket-form.test.cjs
 tests/execution-bounds.test.cjs
 tests/review-outage.test.cjs
 tests/paper-replay.test.mjs
