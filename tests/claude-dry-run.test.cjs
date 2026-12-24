@@ -79,7 +79,7 @@ test('the screens: the card line and the pre-run warning come from the engine fi
   const src=f=>require('node:fs').readFileSync(require('node:path').join(__dirname,'..',f),'utf8');
   const cards=src('src/ProviderCards.tsx'),dash=src('src/Dashboard.tsx');
   assert.ok(cards.includes('One dry run of up to {r.requestsUpTo} requests can reserve up to ${r.upToUSD.toFixed(2)}'));assert.ok(cards.includes('so a dry run cannot start until you raise it'));
-  assert.ok(dash.includes("disabled={busy||state?.busy||(dryModel==='claude-opus-5-5'&&Boolean(estimate.claude?.blocked))}"),'the run waits for the user to raise the limit');
+  assert.ok(dash.includes("disabled={busy||state?.busy||(isClaudeModel(dryModel)&&Boolean(estimate.claude?.blocked))}"),'the run waits for the user to raise the limit');
   assert.ok(dash.includes('{dryRecord?.review?.measurement&&<Measurement m={dryRecord.review.measurement}/>}'),'shown only when the record has one');
   assert.ok(!/configureRuntime\(/.test(cards.split('const save=')[1]?.split('\n')[0].replace(/api\.configureRuntime\(patch\)/,'')??''),'the card saves only what the user changed');
 });

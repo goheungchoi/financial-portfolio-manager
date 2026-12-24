@@ -72,7 +72,7 @@ test('the Claude dry run: checked by every settings save that turns trading on, 
   // start() saves {enabled:true,autoSubmit:true} (auto-launch.cjs), so the desktop and the phone Start both pass it.
   const src=require('node:fs').readFileSync(require.resolve('../electron/automation.cjs'),'utf8');
   assert.ok(src.includes("const why=this.claudeTradingRefusal(next,{saving:true,switching:toClaude});if(why)throw"));
-  assert.ok(src.includes("if(saving&&!this.claudeTradingDryRun())return {code:'CLAUDE_TRADING_DRY_RUN'"));
+  assert.ok(src.includes("if(saving&&!this.claudeTradingDryRun(model))return {code:'CLAUDE_TRADING_DRY_RUN'"));
   assert.ok(src.includes("this.vendorOf(this.agentModel('trading').openaiModel)==='anthropic'){const why=this.claudeTradingRefusal(this.config);"),'review time');
 });
 

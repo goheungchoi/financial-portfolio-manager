@@ -2200,7 +2200,7 @@ Stage P1, the command core (`electron/phone-core.cjs` `PhoneCore`, no network; a
     the account changed, the loss-limit guardrail, no model, no key, no consent, the budget, no funded balance, an
     order in process, a launch cancelled). The Claude dry run is checked inside start(): its save of
     `{enabled:true, autoSubmit:true}` runs `claudeTradingRefusal` with saving, which refuses without a counted dry run
-    ("Trading on Claude Opus 5.5 needs a dry run on this version first: …") and start() puts the engines back. Start
+    ("Trading on <model> needs a dry run on this version first: …") and start() puts the engines back. Start
     does nothing besides start(), as the desktop handler.
   - One alert on a real start ("Auto trading started from the phone."), none on a refusal. At most once: a PIN form
     used twice finds nothing held; a second Start confirmed at once is refused by the token (the first changed the

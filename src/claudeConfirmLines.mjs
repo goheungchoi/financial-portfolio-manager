@@ -9,7 +9,8 @@ const OPEN_MINUTES={kis:380,us:390,both:770,paper:0};
 export function claudeConfirmLines(config,state){
   const legacy=!Number.isInteger(config.intervalShortest)||!Number.isInteger(config.intervalLongest),normal=config.autoReviewInterval&&legacy?Math.min(60,Number(config.intervalMinutes)||30):Number(config.intervalMinutes)||30;
   const range=config.autoReviewInterval?(legacy?[Math.min(5,normal),60]:[config.intervalShortest,config.intervalLongest]):null;
-  const dry=state?.claudeDryRun,interval=Math.max(1,normal),perDay=Math.ceil((OPEN_MINUTES[config.scope]??0)/interval);
+  // The cost of the model being confirmed (M4), never another's: the records by model; without them, the latest one.
+  const dry=state?.claudeDryRuns?state.claudeDryRuns[config.openaiModel]:state?.claudeDryRun,interval=Math.max(1,normal),perDay=Math.ceil((OPEN_MINUTES[config.scope]??0)/interval);
   const cost=dry?.costUSD!=null?`Your last dry run cost $${dry.costUSD.toFixed(2)} for ${dry.calls} request${dry.calls===1?'':'s'}. ${range?`At your normal interval (every ${interval} minutes; the AI may choose ${range[0]} to ${range[1]})`:`At your interval (every ${interval} minutes)`} that is about $${(dry.costUSD*perDay).toFixed(2)} a day for ${perDay} scheduled reviews; triggered reviews add to it.`:'There is no measured cost yet.';
   const limits=config.anthropicUnlimitedBudget&&config.anthropicUnlimitedCalls?'Your Claude limits: unlimited.':`Your Claude limits: ${config.anthropicUnlimitedBudget?'no dollar limit':`$${config.anthropicUSDPerDay}`} and ${config.anthropicUnlimitedCalls?'no request limit':`${config.anthropicCallsPerDay} requests`} a day.`;
   const moving=HELPERS.filter(([k])=>config[k]==='same').map(([,n])=>n);const routine=String(config.routineModel??'');

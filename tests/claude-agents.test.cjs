@@ -116,7 +116,7 @@ test('the gate holds at call time: each Claude agent saved while the gate was op
     assert.deepEqual(ops,[],'no request to either provider');assert.deepEqual(db.prepare('SELECT * FROM ai_usage_vendor').all(),[],'nothing reserved');}
   // A save with the gate closed and a Claude agent already saved names that agent.
   {const {a}=make();closeGate(a);assert.throws(()=>a.configure({skipUnchanged:!a.config.skipUnchanged}),/^Error: CLAUDE_DRY_RUN_REQUIRED:scout$/);}
-  const {claudeGateText}=await import('../src/agentDraft.mjs');assert.equal(claudeGateText('scout'),'Scout is set to Claude Opus 5.5, which needs a measured dry run on this account. Run one, or choose another model for it.');
+  const {claudeGateText}=await import('../src/agentDraft.mjs');assert.equal(claudeGateText('scout','claude-opus-5-5'),'Scout is set to Claude Opus 5.5, which needs a measured dry run on this account. Run one, or choose another model for it.');
 });
 
 test('the narrative carries no account data: no holdings, positions, orders, cash, equity or account identifier (it needs no sharing switch)',async()=>{

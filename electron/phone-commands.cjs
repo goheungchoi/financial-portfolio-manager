@@ -48,6 +48,8 @@ function statusText(automation,{equity=()=>null,provisional=()=>false}={}){if(!a
     if(u)line(()=>`${plural(u,'order has','orders have')} a lost KIS reply (/orders lists them).`);}
   let waits=[];try{waits=a.providerWaitState?.()??[];}catch{waits=[];}
   for(const w of Array.isArray(waits)?waits:[])fact(()=>w&&typeof w.name==='string'&&typeof w.nextTry==='string'?`${w.name}: waiting, next try ${w.nextTry} KST.`:null);
+  let holds=[];try{holds=a.modelHoldState?.()??[];}catch{holds=[];}
+  for(const h of Array.isArray(holds)?holds:[])fact(()=>h&&typeof h.name==='string'?`${h.name}: requests held until your Anthropic account allows data retention or you choose another model.`:null);
   // Many provider waits could pass the reply's limit: as many whole lines as fit, then how many more (P5 review, 2).
   return known&&lines.length?fitReply([lines[0]],lines.slice(1).map(l=>[l]),[]):'Status could not be read.';}
 // The executor the phone service calls (phone-service.cjs). Every outcome is the desktop function's own sentence or a

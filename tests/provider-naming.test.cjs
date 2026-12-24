@@ -110,7 +110,7 @@ test('P2 review: the replay panel reads the company from the part before "/" of 
   const M=await import('../src/model-company.mjs');const fs=require('node:fs');const AM=require('../electron/ai-models.cjs');
   M.setModelCompanies(Object.fromEntries(Object.entries(AM.MODELS).map(([m,r])=>[m,r.vendor])));
   const src=fs.readFileSync(path.join(ROOT,'src','ReplayPanel.tsx'),'utf8');assert.match(src,/const claude=isClaudeModel\(String\(form\.model\?\?''\)\.split\('\/'\)\[0\]\);/);
-  const values=[...src.matchAll(/\['([a-z0-9.-]+)\/([a-z]+)',/g)].map(m=>[m[1],m[2]]);assert.ok(values.length>=5,'the select\'s model/effort values');
+  const values=[...src.matchAll(/\['([a-z0-9.-]+)\/([a-z]+)',/g)].map(m=>[m[1],m[2]]);for(const id of AM.CLAUDE_TRADING_MODELS)values.push([id,'medium']);assert.ok(values.length>=6,'the select\'s model/effort values');
   for(const [model,effort] of values){const v=`${model}/${effort}`;assert.equal(M.isClaudeModel(v.split('/')[0]),AM.vendorOf(model)==='anthropic',v);}
   assert.equal(M.isClaudeModel('claude-opus-5-5/medium'.split('/')[0]),true,'a Claude replay keeps its confirmation and cap');
   // The table's matching as the main process's (exactly, or an OpenAI model's dated snapshot); an id it does not know

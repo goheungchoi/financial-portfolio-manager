@@ -360,7 +360,7 @@ here; parts 2 and 3 describe them.
 | `ai_calls` | automation.cjs:111; reflection.cjs:10 | id PK, day, payload JSON | kept |
 | `dry_runs` | automation.cjs:110 | id PK, timestamp, payload JSON | kept |
 | `review_clock` | automation.cjs:110 | scope PK, payload JSON | one per scope |
-| `provider_backoff` | automation.cjs:626 | vendor PK, payload JSON | one per vendor |
+| `provider_backoff` | automation.cjs:626 | vendor PK, payload JSON | one per vendor, and one per model that was held (`hold:<model>`) |
 | `token_savings` | automation.cjs:328, 333 | day PK, payload JSON | kept |
 | `review_gate`, `review_gate_log` | review-gate.cjs:133 | scope PK + payload; log: id auto, at, payload | log by age (review-gate.cjs:140) |
 | `review_intervals` | review-interval.cjs:8 | scope PK, payload JSON {minutes, reason, updatedAt, until?, moving? (shorter), longer? (longer, ends at the next open)} | one per scope |

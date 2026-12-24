@@ -356,3 +356,5 @@ tests/next-review-time.test.cjs
 tests/session-clock.test.cjs
 tests/open-review.test.cjs
 tests/new-claude-models.test.cjs
+tests/new-claude-models-choice.test.cjs
+tests/claude-review-dry-run.test.cjs

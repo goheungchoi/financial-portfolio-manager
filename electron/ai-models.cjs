@@ -6,25 +6,28 @@
 // Claude Haiku 5.5 (Haiku compacting H-1; platform.claude.com pricing and the Haiku 5.5 model page, read 2026-11-15): the
 // first Claude row priced by prompt length. A request whose prompt is over 100,000 tokens, counting cache reads and
 // writes, pays the long rates on every category, output included. Only context compacting may use it.
-// Claude Opus 5.6 and Claude Sonnet 5.6 (new Claude models M1; platform.claude.com pricing, read 2026-12-24): no long-prompt
-// surcharge. offered:false: priced and named, but settings() refuses the id, so no agent, dry run or replay can use it yet.
+// Claude Opus 5.6 and Claude Sonnet 5.6 (new Claude models; platform.claude.com pricing, read 2026-12-24): no long-prompt
+// surcharge. Opus 5.6 may serve every agent; Sonnet 5.6 every agent but the trading review (the user's choice).
 // A row holds what is known about its model: the name screens show, the vendor, the rates and the day they were read
 // (pricingDate), the agents a Claude model may serve (agents; absent: all) and the longest stored answer (worstAnswer).
+// reviewNeedsDryRun: a trading review also needs, when it runs, a completed dry run on this model for the account (every
+// Claude trading model added after Opus 5.5 carries it; a test holds that). Opus 5.5 keeps its rule: checked at saving only.
+// worstAnswerAssumed (M4): a trading model with no stored answer yet takes the largest known Claude figure and 20% more;
+// replace it with worstAnswer once its dry runs and first reviews are stored.
 const MODELS={'gpt-6-luna':{name:'GPT-6 Luna',vendor:'openai',input:0.1,output:0.5,pricingDate:'2026-10-16'},'gpt-6-sol':{name:'GPT-6 Sol',vendor:'openai',input:2,output:10,pricingDate:'2026-10-16',worstAnswer:7380},'gpt-6-astra':{name:'GPT-6 Astra',vendor:'openai',input:10,output:50,pricingDate:'2026-10-16'},
   'claude-opus-5-5':{name:'Claude Opus 5.5',vendor:'anthropic',input:4,output:20,cached:0.2,write:5,write1h:8,pricingDate:'2026-11-10',worstAnswer:4353},
-  'claude-opus-5-6':{name:'Claude Opus 5.6',vendor:'anthropic',input:4,output:20,cached:0.2,write:5,write1h:8,pricingDate:'2026-12-24',offered:false},
-  'claude-sonnet-5-6':{name:'Claude Sonnet 5.6',vendor:'anthropic',input:2,output:10,cached:0.1,write:2.5,write1h:4,pricingDate:'2026-12-24',agents:['scout','narrative','compacting','reflection'],offered:false},
+  'claude-opus-5-6':{name:'Claude Opus 5.6',vendor:'anthropic',input:4,output:20,cached:0.2,write:5,write1h:8,pricingDate:'2026-12-24',worstAnswerAssumed:5224,reviewNeedsDryRun:true},
+  'claude-sonnet-5-6':{name:'Claude Sonnet 5.6',vendor:'anthropic',input:2,output:10,cached:0.1,write:2.5,write1h:4,pricingDate:'2026-12-24',agents:['scout','narrative','compacting','reflection']},
   'claude-haiku-5-5':{name:'Claude Haiku 5.5',vendor:'anthropic',input:0.1,output:0.5,cached:0.01,write:0.125,write1h:0.2,longAbove:100000,long:{input:0.5,output:2.5,cached:0.05,write:0.625,write1h:1},pricingDate:'2026-11-15',agents:['compacting']}};
 // The one source of the names screens, the phone and the console show (getState sends them as modelNames). An id the table
 // does not know is shown as it is.
 const displayName=model=>Object.hasOwn(MODELS,model??'')?MODELS[model].name:String(model??'');
 const modelNames=()=>Object.fromEntries(Object.entries(MODELS).map(([id,r])=>[id,r.name]));
 const mayServe=(model,agent)=>{const row=MODELS[rowKey(model)];return Boolean(row)&&(!row.agents||row.agents.includes(agent));};
-// Tests only: the requests of a model not offered yet are tested before it can be chosen. The app never calls it.
-let offerAll=false;const offerAllForTests=v=>{offerAll=Boolean(v);};
-// The one Claude model a trading review may use (Haiku compacting H-1, review C): with the gate open any other Claude id
-// is refused for trading before the D-1 save conditions.
-const CLAUDE_TRADING_MODEL='claude-opus-5-5';
+// The Claude models a trading review may use (Haiku compacting H-1, review C; new Claude models M3): the Claude rows that may
+// serve every agent. With the gate open any other Claude id is refused for trading before the D-1 save conditions.
+const CLAUDE_TRADING_MODELS=Object.freeze(Object.keys(MODELS).filter(id=>MODELS[id].vendor==='anthropic'&&mayServe(id,'trading')));
+const claudeTradingNames=()=>CLAUDE_TRADING_MODELS.map(displayName).join(' and ');
 // The rates for a request of this many prompt tokens (all input, cache reads and writes included).
 const ratesFor=(rate,promptTokens)=>rate.long&&promptTokens>rate.longAbove?{...rate,...rate.long}:rate;
 const EFFORTS={openai:['none','low','medium','high'],anthropic:['low','medium','high']};
@@ -39,9 +42,9 @@ const CLAUDE_TRADING_ENABLED=true;
 // Tests only (Claude trading D-1): the conditions behind the gate are tested before the constant flips. The app never
 // calls setClaudeTradingForTests; claudeTradingEnabled() is the constant unless a test set it.
 let testOverride=null;const claudeTradingEnabled=()=>testOverride??CLAUDE_TRADING_ENABLED;const setClaudeTradingForTests=v=>{testOverride=v==null?null:Boolean(v);};
-function assertTradingModel(model){if(vendorOf(model)!=='anthropic')return;if(!claudeTradingEnabled())throw new Error('CLAUDE_NOT_ENABLED_FOR_TRADING');if(model!==CLAUDE_TRADING_MODEL)throw new Error('CLAUDE_MODEL_NOT_FOR_TRADING');}
+function assertTradingModel(model){if(vendorOf(model)!=='anthropic')return;if(!claudeTradingEnabled())throw new Error('CLAUDE_NOT_ENABLED_FOR_TRADING');if(!CLAUDE_TRADING_MODELS.includes(model))throw new Error('CLAUDE_MODEL_NOT_FOR_TRADING');}
 // Claude: efforts low, medium or high (no "none": thinking is adaptive) and 16,000 output tokens, thinking included.
-function settings(config={}){const model=config.openaiModel??'gpt-6-luna',effort=config.reasoningEffort??'none';if(!Object.hasOwn(MODELS,model)||MODELS[model].offered===false&&!offerAll)throw new Error('INVALID_MODEL_SETTINGS');const vendor=MODELS[model].vendor;if(!EFFORTS[vendor].includes(effort)||model==='gpt-6-astra'&&effort==='none')throw new Error('INVALID_MODEL_SETTINGS');return {model,effort,maxOutput:vendor==='anthropic'?32000:effort==='none'?4096:8192};}
+function settings(config={}){const model=config.openaiModel??'gpt-6-luna',effort=config.reasoningEffort??'none';if(!Object.hasOwn(MODELS,model))throw new Error('INVALID_MODEL_SETTINGS');const vendor=MODELS[model].vendor;if(!EFFORTS[vendor].includes(effort)||model==='gpt-6-astra'&&effort==='none')throw new Error('INVALID_MODEL_SETTINGS');return {model,effort,maxOutput:vendor==='anthropic'?32000:effort==='none'?4096:8192};}
 // Request size limits for a portfolio review: the first request, and follow-up rounds that carry research results.
 // The budget reservation and the AI client both use this, so they always agree. model (a name or {openaiModel}): the
 // trading model. Item 12 step 1 (artifacts/reviews/2026-11-17-review-cost/step1-note.md): on Claude the first request may
@@ -69,7 +72,7 @@ const CLAUDE_OUTPUT=Object.freeze({decide:32000,scout:32000,compact:16000,narrat
 // 1,000 tokens a further order (the longest stored order, 2,931 bytes, at about 3 bytes a token). Measured from the
 // stored reviews on 2026-11-17 (m4-plan.md); recalibrated from the first dry runs' counts (M-7). A model with no stored
 // trade answer is 1. Correction rounds answer under the same cap and rewrite at most these orders, so they fit too.
-const WORST_ANSWER=Object.freeze(Object.fromEntries(Object.entries(MODELS).filter(([,r])=>r.worstAnswer).map(([id,r])=>[id,r.worstAnswer]))),FURTHER_ORDER_TOKENS=1000,ANSWER_RESERVE=0.2;
+const WORST_ANSWER=Object.freeze(Object.fromEntries(Object.entries(MODELS).filter(([,r])=>r.worstAnswer??r.worstAnswerAssumed).map(([id,r])=>[id,r.worstAnswer??r.worstAnswerAssumed]))),FURTHER_ORDER_TOKENS=1000,ANSWER_RESERVE=0.2;
 function orderCeiling(config,kind='decide'){const selected=settings(config),worst=WORST_ANSWER[selected.model];if(!Number.isFinite(worst))return 1;const cap=outputCap(config,kind);
   return 1+Math.max(0,Math.floor((cap-worst-ANSWER_RESERVE*cap)/FURTHER_ORDER_TOKENS));}
 function outputCap(config,kind='decide'){const selected=settings(config);return MODELS[selected.model].vendor==='anthropic'?(CLAUDE_OUTPUT[kind]??selected.maxOutput):selected.maxOutput;}
@@ -114,4 +117,4 @@ function budgetExceeded(config,usage,reserve,reflection=false){const calls=refle
 // The code reads the decision maker through decisionMaker: 'ai', 'rules' or 'external'.
 // Exactly the stored value the old comparisons accepted: 'openai' is the AI; any other value is not (as before).
 const decisionMaker=config=>{const p=config?.provider;return p==='openai'?'ai':p==='local'?'rules':p==='external'?'external':null;};
-module.exports={displayName,modelNames,mayServe,offerAllForTests,decisionMaker,contextKeep,CLAUDE_CONTEXT_KEEP,orderCeiling,WORST_ANSWER,FURTHER_ORDER_TOKENS,ANSWER_RESERVE,CLAUDE_TRADING_MODEL,ratesFor,reviewByteLimit,reviewRefusalLimit,MODELS,vendorOf,assertTradingModel,CLAUDE_TRADING_ENABLED,claudeTradingEnabled,setClaudeTradingForTests,settings,reservation,reservationAt,CLAUDE_OUTPUT,outputCap,usageEstimate,normalizeUsage,costDetails,budgetExceeded};
+module.exports={displayName,modelNames,mayServe,claudeTradingNames,decisionMaker,contextKeep,CLAUDE_CONTEXT_KEEP,orderCeiling,WORST_ANSWER,FURTHER_ORDER_TOKENS,ANSWER_RESERVE,CLAUDE_TRADING_MODELS,ratesFor,reviewByteLimit,reviewRefusalLimit,MODELS,vendorOf,assertTradingModel,CLAUDE_TRADING_ENABLED,claudeTradingEnabled,setClaudeTradingForTests,settings,reservation,reservationAt,CLAUDE_OUTPUT,outputCap,usageEstimate,normalizeUsage,costDetails,budgetExceeded};

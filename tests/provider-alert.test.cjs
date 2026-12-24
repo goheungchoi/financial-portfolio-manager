@@ -59,5 +59,5 @@ test('Q5: the wait is in the state Home reads, with the next try and the details
   const {a:none}=world();assert.deepEqual(none.getState().providerWait,[]);
   // Home and the notice list read it (source checks; the screenshot is in the R3 evidence).
   const fs=require('node:fs'),path=require('node:path');const home=fs.readFileSync(path.join(__dirname,'../src/Dashboard.tsx'),'utf8'),main=fs.readFileSync(path.join(__dirname,'../electron/main.cjs'),'utf8');
-  assert.ok(home.includes('const blocks=[...waits.map(w=>w.summary)'));assert.ok(main.includes("id:'provider-wait-'+w.vendor"));
+  assert.ok(home.includes('const blocks=[...holds.map(h=>h.summary),...waits.map(w=>w.summary)'));assert.ok(main.includes("id:'provider-wait-'+w.vendor"));
 });

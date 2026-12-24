@@ -1,4 +1,4 @@
-import {isClaudeModel} from './model-company.mjs';
+import {isClaudeModel,modelName} from './model-company.mjs';
 // Agent model and effort in the Engine settings draft (step A3, review F1). The engine (electron/agent-models.cjs)
 // refuses a save when any agent's resolved model and effort do not go together; the only such pair among the models
 // that can be chosen is GPT-6 Astra with effort None. Changing the trading model or effort can create that pair for an
@@ -14,8 +14,8 @@ const noNoneModel=m=>m==='gpt-6-astra'||isClaudeModel(m);
 
 /** @type {Record<string,string>} */
 const AGENT_TITLES={scout:'Scout',narrative:'Market narrative',compacting:'Context compacting',reflection:'Reflection'};
-/** B3 review F1: why an agent on Claude will not run, and will not save, without a measured dry run on this account. @param {string} agent */
-export function claudeGateText(agent){return `${AGENT_TITLES[agent]??'An agent'} is set to Claude Opus 5.5, which needs a measured dry run on this account. Run one, or choose another model for it.`;}
+/** B3 review F1: why an agent on Claude will not run, and will not save, without a measured dry run on this account. @param {string} agent @param {string} [model] */
+export function claudeGateText(agent,model){return `${AGENT_TITLES[agent]??'An agent'} is set to ${model?modelName(model):'a Claude model'}, which needs a measured dry run on this account. Run one, or choose another model for it.`;}
 
 /** The model and effort an agent resolves to in a draft, before the engine's raise for the scout and the narrative. */
 export function resolved(config,agent){const [mk,ek]=AGENT_KEYS[agent];return {model:follows(config[mk])?config.openaiModel:config[mk],effort:follows(config[ek])?config.reasoningEffort:config[ek]};}

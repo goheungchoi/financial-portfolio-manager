@@ -214,6 +214,7 @@ Three independent brakes on *automatic* reviews. The user's own request passes t
 | **Format backoff** (`noteReviewOutcome`, `:690-694`) | 2 reviews in a row fail on the answer's format (`ai-errors.cjs` `FORMAT_CODES`) | 15 min, doubling, at most 6 h; a completed review clears it | `review_backoff` | **Automatic reviews paused**; the review throws `REVIEW_BACKOFF` (`:696`) |
 | **Provider wait** (`noteProviderOutcome`, `:631-646`) | Any AI call (decision, scout, narrative, compact, reflection — the `provider` setter wraps them all, `:687-689`) fails with a rate limit, server error, timeout or connection failure (`'rate'`) or used-up credit (`'quota'`) | rate: max(Retry-After + up to 20 %, 2 min × 2^(n−1)), at most 30 min; quota: 60 min. The first completed call to that provider ends it. An emergency review waits at most max(Retry-After, 2 min) on a rate wait (`providerWaitUntil`, `:649`). | `provider_backoff` (one row per vendor) | **AI provider wait** / **AI provider wait longer**; the review throws `REVIEW_PROVIDER_WAIT` (`:700`); **AI provider recovered** |
 | **Event hold** (`holdEvents`, `:1282`) | A review that reached no decision had one-off trigger events (a level, an agent trigger, a filing, an order update) | 5 min (`EVENT_RETRY_MS`) or the end of the provider wait, whichever is later; after a size failure, until it clears | memory only | **Trigger kept for a later review** (`:886`) |
+| **Model hold** (`noteModelOutcome`, `modelHold`; new Claude models M3) | A call to a model is refused with `AI_DATA_RETENTION`: a refusal that stands until the account or the choice of model changes | That model alone, from the first refusal, with no end time: automatic calls to it wait as in a provider wait (`providerWaitFor`), kept over a restart; no other model waits. Your own requests still go out. It ends when that model answers, when any agent's model is changed, at Start, and when you import a key. One alert per hold ("AI model held"), only if an agent uses the model; the stall alert then stays quiet. While the trading model is held no emergency loss review runs either, so with `lossAction` `review` the loss limit does nothing; the alert says so. A held compacting model does not stop a review: older results go by reference. Shown on Home and to the phone's /status | — | — |
 
 A fourth, optional: `maxConsecutiveFailures` (0 = off): that many failed reviews in a row stop auto trading
 (`guardrails.failed()`, `:887`; Part 2 §5.4).
@@ -246,7 +247,7 @@ also keeps the switches record and ends Stop everything (`watchStarted`); Stop l
 | 11 | A selected market has no funded balance (`e.funded`, else `reportedTotal>0`) | "{market}: no funded balance available. Choose a funded market in Engine settings." | `:24` |
 | 12 | A selected engine is processing an order | "An order is being processed. Try again after it completes." | `:24` |
 | 13 | The engine refuses its limits or the switch (`e.configure` / `e.enableAuto` throw) | the engine's own error (Part 2 §3.12) | `:25` |
-| 14 | The final settings save is refused (`a.configure({enabled:true,autoSubmit:true})`, `:27`). With a Claude trading model this runs the *saving* conditions of `claudeTradingRefusal` (`automation.cjs:990-1000`): not Claude Opus 5.5 (`CLAUDE_MODEL_NOT_FOR_TRADING`); **no completed Claude dry run that counts for this version** (`CLAUDE_TRADING_DRY_RUN`); Anthropic key missing (`CLAUDE_TRADING_KEY`); Anthropic consent off (`CLAUDE_TRADING_CONSENT`); the Claude daily limits do not cover one review (`CLAUDE_TRADING_LIMITS`). Also any Claude background agent without a completed Claude dry run on this account (`CLAUDE_DRY_RUN_REQUIRED:<agent>`, `agent-models.cjs:44`) and any generally invalid setting (`INVALID_SETTINGS`). | the refusal's `text` | `automation.cjs:195-196` |
+| 14 | The final settings save is refused (`a.configure({enabled:true,autoSubmit:true})`, `:27`). With a Claude trading model this runs the *saving* conditions of `claudeTradingRefusal` (`automation.cjs:990-1000`): not a Claude trading model (`CLAUDE_MODEL_NOT_FOR_TRADING`); **no completed dry run on that model that counts for this version** (`CLAUDE_TRADING_DRY_RUN`); Anthropic key missing (`CLAUDE_TRADING_KEY`); Anthropic consent off (`CLAUDE_TRADING_CONSENT`); the Claude daily limits do not cover one review (`CLAUDE_TRADING_LIMITS`). Also any Claude background agent without a completed Claude dry run on this account (`CLAUDE_DRY_RUN_REQUIRED:<agent>`, `agent-models.cjs:44`) and any generally invalid setting (`INVALID_SETTINGS`). | the refusal's `text` | `automation.cjs:195-196` |
 
 On any refusal after step 8 the engines' switches are put back as they were (`:28`). The UI wording for row 14 and
 whether the Start dialog pre-checks it: not determined (renderer not read for this).
@@ -291,7 +292,7 @@ notifies a guardrail event; used for the daily loss limit with `lossAction==='st
    → Console **Claude review not started**, one alert per cause, `CLAUDE_TRADING_BLOCKED`; nothing is sent to any
    provider and there is no fallback to OpenAI. Until the first review on Claude has completed, only the user's own,
    an external agent's and an emergency review run (**First Claude review waits for you**,
-   `CLAUDE_FIRST_REVIEW_PENDING`). A changed instruction fingerprint logs **Claude dry run advised** once and the
+   `CLAUDE_FIRST_REVIEW_PENDING`). Claude Opus 5.6 also needs its dry run on record here (3.7). A changed instruction fingerprint logs **Claude dry run advised** once and the
    review goes on.
 3. **Busy check and bookkeeping** (`:722`): `REVIEW_BUSY` if one runs; a review id; the settings revision, watch scope
    and cost-settings snapshot are captured for the staleness check.
@@ -358,7 +359,7 @@ emergency, proposal results).
 | Triggers | `Agent trigger met`; `Order update` / `Order update · retry`; `Emergency mode entered` / `Emergency mode cleared` (`Risk`) |
 | Answer checks | `Buy held back · trade plan`; `Opening held back · reversal not explained`; `Reversal not explained`; `Portfolio impact differs`; `Plan verdicts incomplete`; `Further order held back`; `Order held back · order still open`; `Execution withheld · restriction` / `· invalid restrictions` |
 | Orders (Part 2) | `Order priced`; `Order waits for the order book`; `Order not sent` / `Order not sent · batch`; `Order rejected by KIS`; `Approval required`; `Proposal result`; `Order submission`; `Pending decision kept`; `Guardrail · …` |
-| Provider | `AI provider wait` / `… longer`; `AI provider recovered`; `AI provider alert`; `AI review alert`; `Automatic reviews paused`; `Context compacting failed` |
+| Provider | `AI provider wait` / `… longer`; `AI provider recovered`; `AI provider alert`; `AI model held`; `AI model answers again`; `AI review alert`; `Automatic reviews paused`; `Context compacting failed` |
 | Claude | `Claude review not started`; `First Claude review waits for you`; `First Claude review completed`; `Claude dry run advised`; `Claude refused the enforced form; sent as text`; `Claude form over the size limit; sent as text`; `Claude answer: text part not accepted`; `Dry-run review · request refused` |
 | Background agents | `Scout plan` (`Agent`); `Scout failed`; `Scout run skipped · …` / `Scout run dropped · …` / `Scout retry dropped · …`; `Scout brief` (`Tool`); `Market narrative` (`Agent`); `Market narrative failed`; `Market narrative skipped · {slot}`; `Background AI paused` / `resumed`; `Replay`, `Replay finished`, `Replay failed` |
 | Desk | `Trade plan saved`; `Stop-loss armed from the plan`; `Stop-loss NOT armed from the plan`; `Plan stop armed without trailing`; `Conditional order · …`; `Trailing stops paused` |
@@ -436,9 +437,9 @@ running session only; saved settings are unchanged and it ends at restart. Tradi
 | `gpt-6-luna` | OpenAI | 0.1 | 0.5 | input × 0.1 | input × 1.25 | default; a dated snapshot id (`gpt-6-luna-20…`) is priced as this row (`rowKey`, `:19`) |
 | `gpt-6-sol` | OpenAI | 2 | 10 | same rule | same rule | |
 | `gpt-6-astra` | OpenAI | 10 | 50 | same rule | same rule | effort `none` not allowed (`settings`, `:30`) |
-| `claude-opus-5-5` | Anthropic | 4 | 20 | 0.2 | 5 / 8 | the only Claude model that may trade (`CLAUDE_TRADING_MODEL`, `:13`) |
-| `claude-opus-5-6` | Anthropic | 4 | 20 | 0.2 | 5 / 8 | not offered yet (`offered:false`): `settings` refuses it, so no agent, dry run or replay can use it |
-| `claude-sonnet-5-6` | Anthropic | 2 | 10 | 0.1 | 2.5 / 4 | not offered yet; its row allows every agent but trading |
+| `claude-opus-5-5` | Anthropic | 4 | 20 | 0.2 | 5 / 8 | may trade (`CLAUDE_TRADING_MODELS`: the Claude rows with no `agents` list) |
+| `claude-opus-5-6` | Anthropic | 4 | 20 | 0.2 | 5 / 8 | may trade; every other agent too. Needs 30-day data retention on the account. Longest answer assumed (`worstAnswerAssumed` 5,224: Opus 5.5's 4,353 and 20%) until its own is measured, so at most 21 orders a review (Opus 5.5: 22) |
+| `claude-sonnet-5-6` | Anthropic | 2 | 10 | 0.1 | 2.5 / 4 | every agent but trading; never a trading model, a dry run or a replay |
 | `claude-haiku-5-5` | Anthropic | 0.1 | 0.5 | 0.01 | 0.125 / 0.2 | compacting and the sector assignment (`agent-models.cjs:40`; sectors S2); above 100,000 prompt tokens every category is priced at the long rates (0.5 / 2.5 / 0.05 / 0.625 / 1) |
 
   A row also holds the model's name, the day its rates were read (`pricingDate`), the agents a Claude model may serve
@@ -465,7 +466,7 @@ running session only; saved settings are unchanged and it ends at restart. Tradi
   scout 300 s, narrative 240 s, reflection 240 s, compacting 450 s (`ai-router.cjs:11`, `CLAUDE_TIMEOUT_MS`). The
   worker's hard cap is 90 s, or the Claude timeout plus 15 s (`workerCapMs`, `ai-router.cjs:15`).
 - **Rules that restrict the choice**
-  - A Claude id other than Opus 5.5 cannot be the trading model (`assertTradingModel`, `ai-models.cjs:28`).
+  - Only the ids of `CLAUDE_TRADING_MODELS` (Claude Opus 5.5 and 5.6) can be a Claude trading model (`assertTradingModel`).
   - Trading on Claude is open by a code constant (`CLAUDE_TRADING_ENABLED=true`, `:24`), "in a release, never by a
     setting".
   - Any non-trading agent on a Claude model needs a completed Claude dry run on this account, when saved
@@ -504,11 +505,12 @@ running session only; saved settings are unchanged and it ends at restart. Tradi
   and an allowlist of headers (`:5-22`, `:311-314`). Same instructions, tools, validation and return shape as the
   OpenAI client (`:3-4`); the conversation is translated at the wire and never moves between vendors
   (`ai-client.cjs:71-74`, `fromAnthropic`/`fromOpenAI`). Claude specifics are in 3.7.
-- **Claude 5.6 answers and refusals** (new Claude models, stage M2; ready before the models are offered):
+- **Claude 5.6 answers and refusals** (new Claude models, stage M2):
   - `stop_reason` `schema_enforcement_failed` (HTTP 200, billed) → `AI_SCHEMA_FAILED`, for every agent: the answer is
     discarded before its text or tool calls are read, it is not sent again, and its cost is recorded.
   - The 400 for an account with a zero-data-retention arrangement (Claude Opus 5.6 needs 30-day retention, Sonnet 5.6 does
-    not; standard retention already meets it) → `AI_DATA_RETENTION`, not retried.
+    not; standard retention already meets it), matched on Anthropic's sentence → `AI_DATA_RETENTION`, not retried; the
+    model is then held (1.8, "Model hold").
   - The size limits have no margin for text Anthropic may add to the instructions: they are in bytes of the app's own
     data, far inside the models' 1M-token window.
   - Every form sent to Claude uses only the JSON Schema keywords the 5.6 models accept (tests/new-claude-models.test.cjs).
@@ -1132,14 +1134,18 @@ The size retry (`size-retry.cjs`) is about re-running a failed review, not about
   switch to Claude the state is `pending`; only the user's own, an external agent's or an emergency review runs until
   one completes ("First Claude review waits for you" → "First Claude review completed").
 
+**Importing a provider file** turns AI decisions on (`selectAiDecisions`, main.cjs). When that save is refused only for a missing
+dry run (`CLAUDE_TRADING_DRY_RUN`), the keys stay loaded, since the dry run needs them, and the settings stay as saved
+(Console "AI keys loaded; settings unchanged"). Any other refusal fails the import.
+
 **The dry-run requirement** (`claudeTradingDryRun`, `automation.cjs:976-979`; `claudeTradingRefusal`, `:990-1000`):
 
 | When | What is checked | Result if it fails |
 |---|---|---|
-| **Saving settings with a Claude trading model** (any save that is not purely "turn off", including Start's own save and the switch to Claude) | gate constant; model is Opus 5.5; **a completed Claude dry run that counts**; Anthropic key; Anthropic consent; daily limits cover one review (about 4 requests); when switching from another vendor, the user's confirmation (`claudeTradingConfirmed`, never stored) | the save is refused with the code and text of 1.9 row 14 |
-| **Each review** | gate constant; model is Opus 5.5; key; consent — **not** the dry run | "Claude review not started", `CLAUDE_TRADING_BLOCKED` |
+| **Saving settings with a Claude trading model** (any save that is not purely "turn off", including Start's own save and the switch to Claude) | gate constant; model is Claude Opus 5.5 or 5.6; **a completed dry run on that very model that counts** (one on Opus 5.5 does not open Opus 5.6, nor the reverse; the other agents need one on any Claude trading model); Anthropic key; Anthropic consent; daily limits cover one review (about 4 requests); when switching from another vendor, the user's confirmation (`claudeTradingConfirmed`, never stored; a change from one Claude trading model to the other asks for none and does not hold the first review) | the save is refused with the code and text of 1.9 row 14 |
+| **Each review** | gate constant; model is Claude Opus 5.5 or 5.6; key; consent. **Claude Opus 5.6**, and every Claude trading model added later (row flag `reviewNeedsDryRun`): also a completed dry run on that model for the account in use, whatever its instructions and age (`reviewDryRunMissing`), checked again once the account data is read and before a keep-alive. **Claude Opus 5.5: not the dry run**, as before, so an update cannot stop a current user's reviews. The account key is made from the KIS environment, account number and app secret: a mock account's dry run does not open the live one, and a new KIS app secret asks for a new dry run | "Claude review not started", `CLAUDE_TRADING_BLOCKED`; nothing is sent; one alert, then quiet; Home: "Run a dry run on <model>" |
 | **Each review, instructions changed since the dry run** | fingerprint of the dry run ≠ current | advice only: "Claude dry run advised", one line and one alert per fingerprint per run; the review goes on (`:714-717`) |
-| **Other agents on Claude** (scout, narrative, reflection, compacting), replay on Claude | any completed Claude dry run on this account (`completedClaudeDryRun`, no fingerprint match) | not run / refused (`CLAUDE_GATE_REASON`) |
+| **Other agents on Claude** (scout, narrative, reflection, compacting), replay on Claude (it sends no order) | any completed Claude dry run on this account, on whichever Claude model (`completedClaudeDryRun`, no fingerprint match) | not run / refused (`CLAUDE_GATE_REASON`) |
 
 A dry run **counts** for trading when it is completed on this account (`completedClaudeDryRun`, `:959-968`:
 review mode, a Claude model, not failed, a decision, at least one call, every Claude call completed with usage and a
@@ -1343,7 +1349,7 @@ call's share after release is an open item (project memory "Review cost").
 | `AI_BAD_REQUEST` | "The AI provider rejected the request format or a model setting." | not retried |
 | `AI_OUTPUT_LIMIT` | "The model reached its output allowance before completing a decision. Try a lower reasoning effort." | format (backoff) |
 | `AI_SCHEMA_FAILED` | "The model could not fit its answer to the required form, so the answer was not used. No order was submitted." | format (backoff) |
-| `AI_DATA_RETENTION` | "Your Anthropic account is set to keep no data, and this model needs 30-day data retention. Allow it for the workspace in the Claude Console, or choose another model." | not retried |
+| `AI_DATA_RETENTION` | "Your Anthropic account is set to keep no data, and this model needs 30-day data retention. Allow it for the workspace in the Claude Console, or choose another model." | not retried; the model is held (1.8) |
 | `AI_REFUSED` | "The model declined this request; no decision was executed." | format (backoff) |
 | `INVALID_AI_RESPONSE` | "The model returned an invalid decision. No order was submitted." | format (backoff) |
 | `VALIDATION_STATE_INVALID` | "The review could not be checked against its position memory, so its decision was not used." | check |
@@ -1461,7 +1467,7 @@ All are SQLite tables in the app's own database, mostly `(id, payload JSON)`. "W
 | `review_gate` | `scope`, `payload` (baseline at the last decision) | `reviewGate.settle` | `compare` |
 | `review_gate_log` | `id`, `at`, `payload` | `reviewGate.log`/`complete` | settings page summary (7 days) |
 | `review_backoff` | `id`=1, `payload {count, until, lastCode, lastRule}` | `noteReviewOutcome` | `review()`, attention panel |
-| `provider_backoff` | `vendor`, `payload` | `noteProviderOutcome`, `checkAiAlerts` | every automatic AI path |
+| `provider_backoff` | `vendor`, `payload` | `noteProviderOutcome`, `checkAiAlerts`; `noteModelOutcome` under `hold:<model>` | every automatic AI path |
 | `pending_decisions` | `id`, `scope`, `symbol`, `status`, `payload` | `pending.record` | gate, context |
 | `waits` | `id`, `scope`, `symbol`, `status`, `payload` | `waits.record`/`available` | gate, research guard, context |
 | `research_gaps` | `scope`, `symbol`, `payload` | `researchGaps.record` | context |

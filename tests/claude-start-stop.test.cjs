@@ -44,7 +44,7 @@ test('fix 2: the switch to Claude saves with a several-orders dry run on record;
     a.configure({enabled:true,autoSubmit:true});assert.equal(a.config.enabled,true,'Start\'s save goes through');}finally{M.setClaudeTradingForTests(false);}
   // automation.cjs: the Review F1 advice is shown when claudeTradingDryRun() is null, so it follows fix 2.
   const src=fs.readFileSync(path.join(__dirname,'../electron/automation.cjs'),'utf8');
-  assert.match(src,/this\.claudeAdviceShown!==fp&&!this\.claudeTradingDryRun\(\)/);});
+  assert.match(src,/this\.claudeAdviceShown!==fp&&!this\.claudeTradingDryRun\(this\.agentModel\('trading'\)\.openaiModel\)/);});
 
 test('fix 1: a refused save carries the sentence; Start returns it, the save path keeps the code',()=>{
   M.setClaudeTradingForTests(true);try{const {a}=onClaude();a.configure({enabled:false,autoSubmit:false});a.completedClaudeDryRun=()=>record('d50342a570a47586');

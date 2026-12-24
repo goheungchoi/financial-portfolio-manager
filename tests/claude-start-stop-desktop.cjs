@@ -6,6 +6,8 @@
 // - while running, the dry run stops counting (an older fingerprint): Stop still stops (refused since 1.5.65 before);
 // - Start is then refused and says why in a sentence, not the code;
 // - with the dry run counting again, Start and Stop work.
+// --mode=restored (2026-12-24, new Claude models): the app opens on a saved record that names Claude Opus 5.6 with no dry run on
+// it: Home asks for one, its button opens the Dry run box, and a review sends nothing.
 // Made-up data only; no credential file is read and no AI request is sent.
 const {app,dialog}=require('electron');const fs=require('node:fs');const path=require('node:path');const assert=require('node:assert/strict');
 if(!process.env.PORTFOLIO_SMOKE_DATA)throw new Error('Isolated UI data directory required');
@@ -17,8 +19,10 @@ const ACCOUNT='claude-start-fixture';const dbFile=path.join(process.env.PORTFOLI
 const {DatabaseSync}=require('node:sqlite');
 const dryRun=fingerprint=>{const at=Date.now()-3600000;return JSON.stringify({id:'fixture-dry-run',timestamp:at,mode:'review',summary:{account:{key:ACCOUNT}},
   review:{model:'claude-opus-5-5',decision:{action:'Hold'},calls:2,costUSD:0.33,appVersion:'1.5.66',instructions:{version:RI.ORDERS_VERSION,fingerprint},answerForm:'enforced',measurement:{requests:[{answerForm:'enforced'}],totals:{costUSD:0.33}}}});};
+const RESTORED=process.argv.includes('--mode=restored');
 const setDryRun=fingerprint=>{const db=new DatabaseSync(dbFile);try{db.prepare('UPDATE dry_runs SET payload=? WHERE id=?').run(dryRun(fingerprint),'fixture-dry-run');}finally{db.close();}};
 {const db=new DatabaseSync(dbFile);db.exec('CREATE TABLE IF NOT EXISTS dry_runs(id TEXT PRIMARY KEY,timestamp INTEGER NOT NULL,payload TEXT NOT NULL);CREATE TABLE IF NOT EXISTS ai_calls(id TEXT PRIMARY KEY,day TEXT NOT NULL,payload TEXT NOT NULL)');
+  if(RESTORED){db.exec('CREATE TABLE IF NOT EXISTS automation_settings(id INTEGER PRIMARY KEY CHECK(id=1),payload TEXT NOT NULL)');db.prepare('INSERT INTO automation_settings VALUES(1,?)').run(JSON.stringify({scope:'kis',provider:'openai',shareKisWithOpenAI:true,shareKisWithAnthropic:true,anthropicUnlimitedCalls:true,anthropicUnlimitedBudget:true,openaiModel:'claude-opus-5-6',reasoningEffort:'medium',narrativeEnabled:false,enabled:false,autoSubmit:false}));}
   db.prepare('INSERT INTO dry_runs VALUES(?,?,?)').run('fixture-dry-run',Date.now()-3600000,dryRun(ORDERS_FP));
   db.prepare('INSERT INTO ai_calls VALUES(?,?,?)').run('fixture-dry-run-call',new Date().toISOString().slice(0,10),JSON.stringify({reviewId:'fixture-dry-run',model:'claude-opus-5-5',status:'completed',usage:{inputTokens:1000,outputTokens:100},accountedMicro:330000}));db.close();}
 const domestic={accountKey:ACCOUNT,environment:'mock',source:'kis',cash:10000000,reportedTotal:10000000,holdings:[]};
@@ -47,6 +51,16 @@ app.once('browser-window-created',(_event,win)=>{win.webContents.setBackgroundTh
   const results={};
   await run('window.portfolio.importKis()');await run('window.portfolio.importProviders()');
   await until(`window.portfolio.getRuntime().then(s=>s.providerStatus.anthropicConnected===true&&s.connections.kis.status==='connected')`,'KIS and the providers connected');
+  if(RESTORED){
+    assert.equal((await runtime()).model,'claude-opus-5-6','the record as restored');
+    await run(`Array.from(document.querySelectorAll('.nav')).find(b=>b.dataset.tab==='Home')?.click()`);
+    const item='document.querySelector(`[data-id="claude-dry-run-needed"]`)';await until(`Boolean(${item})`,'the dry-run line on Home');
+    assert.match(await run(item+'.textContent'),/Run a dry run on Claude Opus 5\.6.*Open dry run/);
+    assert.match(await run(item+'.title'),/No review runs until it has one, emergency loss reviews included/);
+    const box='document.querySelector(`details[aria-label="Dry run"]`)';assert.equal(await run(box+'.open'),false);await capture('claude-dry-run-needed');
+    await run(item+'.querySelector("button").click()');await until(box+'.open','the Dry run box open');await capture('claude-dry-run-box');
+    await run('window.portfolio.reviewRuntime().catch(()=>{})');const db=new DatabaseSync(dbFile,{readOnly:true});const calls=db.prepare("SELECT COUNT(*) n FROM ai_calls WHERE id<>'fixture-dry-run-call'").get().n;db.close();assert.equal(calls,0,'no AI call was recorded');
+    console.log('Claude restored-record desktop passed');clearTimeout(timer);app.exit(0);return;}
   // The KIS scope first, as the user's saved settings: the dry run's account is read from the saved scope.
   assert.equal((await run(`window.portfolio.configureRuntime({scope:'kis',provider:'openai',shareKisWithOpenAI:true,shareKisWithAnthropic:true})`)).ok,true);
   const saved=await run(`window.portfolio.configureRuntime({openaiModel:'claude-opus-5-5',reasoningEffort:'medium',claudeTradingConfirmed:true,severalOpenOrders:true,ordersPerReview:3,anthropicUnlimitedCalls:true,anthropicUnlimitedBudget:true,enabled:false,autoSubmit:false,closedMarketReviews:'keep'})`);

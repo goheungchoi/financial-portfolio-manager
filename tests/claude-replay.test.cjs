@@ -85,7 +85,7 @@ test('R7: an OpenAI change replays as before; trading on Claude is refused witho
 
 test('the panel: a Claude replay is confirmed with its estimate and cap; failed rows say why; the summary says it cannot rank the models',()=>{
   const src=fs.readFileSync(path.join(__dirname,'../src/ReplayPanel.tsx'),'utf8');
-  for(const s of ["['claude-opus-5-5/medium','Claude Opus 5.5 · medium']",'aria-label="Replay confirmation"','The saved account data of these reviews goes to Anthropic. Nothing is traded.','The replay stops before a request that would take its measured spending past',
+  for(const s of ["...CLAUDE_TRADING.map((id):[string,string]=>[id+'/medium',`${modelName(id)} · medium`])",'aria-label="Replay confirmation"','The saved account data of these reviews goes to Anthropic. Nothing is traded.','The replay stops before a request that would take its measured spending past',
     'of room under your Anthropic daily limit while it runs','Answers not accepted: <b>{c.formatFailures}</b>','With this few reviews the results do not show which model is better.','{c.comparison}'])assert.ok(src.includes(s),s);
   const main=fs.readFileSync(path.join(__dirname,'../electron/main.cjs'),'utf8');assert.ok(main.includes("ipcMain.handle('replay:estimate'"));
 });

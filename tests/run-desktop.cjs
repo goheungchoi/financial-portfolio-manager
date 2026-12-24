@@ -36,6 +36,7 @@ const cases=[
   ["Sectors: Holdings rows and the allocation by sector, the editor's source lines, your label wins and clears, Assign again",'sectors-desktop.cjs',[],data('sectors')],
   ["Phone control: the switch and its confirmation, the PIN, each connection state from a stand-in worker, the lock and Unlock, Home's line, off",'phone-desktop.cjs',[],data('phone')],
   ['Claude trading with several orders: Start, Stop with a dry run that no longer counts, and the refusal sentence','claude-start-stop-desktop.cjs',[],data('claude-start-stop')],
+  ['A restored record on Claude Opus 5.6 with no dry run on it: Home asks for one, its button opens the box, a review sends nothing','claude-start-stop-desktop.cjs',['--mode=restored'],data('claude-restored')],
   ['Activity: opens with rows, totals with a corrected order, Today and not-sent, From, a failed refresh keeps rows, both themes','activity-desktop.cjs',[],data('activity')],
   ["Scripts: the Scout panel's Screens section with a partly read history and a failed run's scripts",'s5-desktop.cjs',['--mode=screens'],data('s5-screens')],
   ["Scripts: the Screens section with nothing stored yet",'s5-desktop.cjs',['--mode=screens-empty'],data('s5-screens-empty')],

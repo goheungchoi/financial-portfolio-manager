@@ -135,7 +135,7 @@ test('D-3: the switch to Claude makes the first review wait for your press; emer
     a.configure({openaiModel:'gpt-6-sol',reasoningEffort:'medium'});assert.equal(a.claudeFirstReview(),null,'switching back clears it');
     a.configure({...CLAUDE,claudeTradingConfirmed:true});assert.equal(a.claudeFirstReview().state,'pending','a new switch asks again');
   }finally{M.setClaudeTradingForTests(null);}
-  const src=require('fs').readFileSync(require('path').join(__dirname,'../electron/main.cjs'),'utf8');assert.match(src,/id:'claude-first-review',tone:'action',title:'First review on Claude Opus 5\.5 not run yet'.*action:'Run first review',run:'review'/,'Home shows the item with its button');
+  const src=require('fs').readFileSync(require('path').join(__dirname,'../electron/main.cjs'),'utf8');assert.match(src,/id:'claude-first-review',tone:'action',title:`First review on \$\{require\('\.\/ai-models\.cjs'\)\.displayName\(automation\.agentModel\('trading'\)\.openaiModel\)\} not run yet`.*action:'Run first review',run:'review'/,'Home shows the item with its button');
 });
 
 test('D-3: the confirmation says what goes to Anthropic, no fallback, the shared wait, the measured cost, the limits and the helpers',async()=>{
@@ -193,12 +193,12 @@ test('H-1: Haiku 5.5 is priced by prompt length, counting cache reads and writes
   for(const e of ['low','medium','high'])M.settings({openaiModel:'claude-haiku-5-5',reasoningEffort:e});assert.throws(()=>M.settings({openaiModel:'claude-haiku-5-5',reasoningEffort:'none'}),/INVALID_MODEL_SETTINGS/);
 });
 
-test('H-1: only Claude Opus 5.5 trades: Haiku is refused first at save and at review time; Haiku only for compacting',async()=>{
+test('H-1: only the Claude trading models trade: Haiku is refused first at save and at review time; Haiku only for compacting',async()=>{
   assert.throws(()=>M.assertTradingModel('claude-haiku-5-5'),/CLAUDE_MODEL_NOT_FOR_TRADING/);M.assertTradingModel('claude-opus-5-5');
   const {a,events}=harness();a.completedClaudeDryRun=()=>null;assert.throws(()=>a.configure({openaiModel:'claude-haiku-5-5',reasoningEffort:'medium',claudeTradingConfirmed:true}),/^Error: CLAUDE_MODEL_NOT_FOR_TRADING$/,'before the D-1 conditions (no dry run here) and the confirmation');
-  a.config.openaiModel='claude-haiku-5-5';await assert.rejects(a.review('Scheduled review'),/CLAUDE_TRADING_BLOCKED/);assert.equal(events.filter(e=>e.title==='Claude review not started').at(-1).body,'Only Claude Opus 5.5 can be the trading model.');
+  a.config.openaiModel='claude-haiku-5-5';await assert.rejects(a.review('Scheduled review'),/CLAUDE_TRADING_BLOCKED/);assert.equal(events.filter(e=>e.title==='Claude review not started').at(-1).body,'Only Claude Opus 5.5 and Claude Opus 5.6 can be the trading model.');
   const src=require('fs').readFileSync(require('path').join(__dirname,'../electron/main.cjs'),'utf8');assert.ok(src.includes('settingsErrorCode(error)')&&require('../electron/automation.cjs').settingsErrorCode(new Error('CLAUDE_MODEL_NOT_FOR_TRADING'))==='CLAUDE_MODEL_NOT_FOR_TRADING','main passes the code');
-  assert.match(require('fs').readFileSync(require('path').join(__dirname,'../src/RuntimeSettings.tsx'),'utf8'),/CLAUDE_MODEL_NOT_FOR_TRADING:'Only Claude Opus 5\.5 can be the trading model\.'/);
+  assert.match(require('fs').readFileSync(require('path').join(__dirname,'../src/RuntimeSettings.tsx'),'utf8'),/CLAUDE_MODEL_NOT_FOR_TRADING:'Only Claude Opus 5\.5 and Claude Opus 5\.6 can be the trading model\.'/);
   const b=harness();b.a.completedClaudeDryRun=()=>dry({appVersion:'1.5.61'});b.a.configure({routineModel:'claude-haiku-5-5',routineEffort:'low'});assert.equal(b.a.agentModel('compacting').openaiModel,'claude-haiku-5-5');
   for(const k of ['scoutModel','narrativeModel','reflectionModel'])assert.throws(()=>b.a.configure({[k]:'claude-haiku-5-5'}),/INVALID_MODEL_SETTINGS/,k);
   assert.equal(b.a.claudeReservation('claude-opus-5-5',{}).compactUpToUSD,0.3,'the condensing figure is Haiku\'s: 400 KB at the long rates');
@@ -218,5 +218,5 @@ test('H-1: the confirmation names compacting on Claude Haiku 5.5; the decision m
   const {claudeConfirmLines}=await import('../src/claudeConfirmLines.mjs');const lines=claudeConfirmLines({intervalMinutes:30,scope:'both',anthropicUnlimitedBudget:true,anthropicUnlimitedCalls:true,routineModel:'claude-haiku-5-5'},{});
   assert.ok(lines.includes('Context compacting uses Claude Haiku 5.5.'));assert.ok(!lines.some(l=>/still uses OpenAI/.test(l)));
   const es=require('fs').readFileSync(require('path').join(__dirname,'../src/EngineSettings.tsx'),'utf8');assert.ok(es.includes('<option value="openai">AI model</option>'));assert.ok(!es.includes('<option value="openai">OpenAI</option>'));
-  assert.ok(es.includes("{agent==='compacting'&&<option value=\"claude-haiku-5-5\""),'Haiku is offered on the compacting card only');
+  {const S=await import('../src/model-company.mjs');assert.ok(es.includes('claudeModelsFor(agent).map('));for(const g of ['scout','narrative','compacting','reflection'])assert.equal(S.claudeModelsFor(g).includes('claude-haiku-5-5'),g==='compacting','Haiku is offered on the compacting card only');}
 });

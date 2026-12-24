@@ -88,7 +88,8 @@ function mapError(error){
   if(status===400&&/prompt is too long/i.test(text))return 'AI_CONTEXT_LIMIT';
   // New Claude models M2: Claude Opus 5.6 needs 30-day data retention on the account (api-and-data-retention: a 400
   // invalid_request_error, "... must have data retention enabled."). A setting of the account, so never retried.
-  if(status===400&&/data retention/i.test(text))return 'AI_DATA_RETENTION';
+  // The documented sentence, not any 400 that mentions retention (M1/M2 review, point 1).
+  if(status===400&&/in order to access this model, your organization or workspace must have data retention enabled/i.test(text))return 'AI_DATA_RETENTION';
   if(status===400||type==='invalid_request_error')return 'AI_BAD_REQUEST';
   if(status>=500||type==='api_error'||type==='overloaded_error')return 'AI_REQUEST_FAILED';
   // Any other 4xx is a request the API will refuse again: not retried (A3 review, finding 3).
@@ -367,7 +368,7 @@ class AnthropicClient {
     // change). Without research no second call is made, and the context stays the plain string it was.
     const input=options.continuation??[{role:'user',content:options.research?[{type:'text',text:JSON.stringify(context),cache_control:{type:'ephemeral'}}]:JSON.stringify(context)}];// The first request is measured as review-context.cjs shape measured it (the plain form, without the cache mark), so
     // the check refuses exactly what shape refuses: the refusal limit (A1, 2026-12-09), not the shaping limit.
-    const inputBytes=options.continuation?Buffer.byteLength(JSON.stringify(input)):require('./review-context.cjs').wire(context),limitBytes=M.reviewRefusalLimit(options,options?.openaiModel??'claude-opus-5-5');
+    const inputBytes=options.continuation?Buffer.byteLength(JSON.stringify(input)):require('./review-context.cjs').wire(context),limitBytes=M.reviewRefusalLimit(options,options?.openaiModel??require('./ai-models.cjs').CLAUDE_TRADING_MODELS[0]);
     if(inputBytes>limitBytes){const e=new Error(options.continuation?'CONTINUATION_OVER_BUDGET':'CONTEXT_OVER_BUDGET');e.detail={limit:'app bytes',stage:options.continuation?'research continuation (request check)':'first request (request check)',wireBytes:inputBytes,limitBytes,largest:options.continuation?options.continuation.map((it,i)=>[`item ${i} ${it.type??it.role}`,Buffer.byteLength(JSON.stringify(it))]).sort((a,b)=>b[1]-a[1]).slice(0,5).map(([k,b])=>`${k}:${b}`):require('./review-context.cjs').report(context,limitBytes).largest};throw e;}
     try {
       const messages=toMessages(input);

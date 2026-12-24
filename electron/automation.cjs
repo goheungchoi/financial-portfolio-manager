@@ -13,7 +13,7 @@ function refusedNote(d,code,error=null){const what=`${d.action} ${d.quantity} ${
   if(['BUYBACK_BLOCKED','BUYBACK_UNKNOWN'].includes(code)&&typeof error?.detail==='string'&&error.detail)return `Not sent: ${what}: ${error.detail.replace(/^Not sent: /,'')}`;
   return `Not sent: ${what}: ${require('./activity-today.cjs').reasonText(code,error?.detail)}.`;}
 // Review at the open (review 1, item 3): the refusals at a review's entry, in words.
-const OPEN_REFUSED={REVIEW_BACKOFF:'automatic reviews are paused after failed answers',REVIEW_PROVIDER_WAIT:'the AI provider asked the app to wait',CLAUDE_TRADING_BLOCKED:'the Claude review cannot start',CLAUDE_FIRST_REVIEW_PENDING:'the first Claude review has not run',REVIEW_BUSY:'another review was running'};
+const OPEN_REFUSED={REVIEW_BACKOFF:'automatic reviews are paused after failed answers',REVIEW_PROVIDER_WAIT:'the AI provider asked the app to wait, or the model is held',CLAUDE_TRADING_BLOCKED:'the Claude review cannot start',CLAUDE_FIRST_REVIEW_PENDING:'the first Claude review has not run',REVIEW_BUSY:'another review was running'};
 const ORDER_EVENTS=['Filled','Partially filled','Canceled','Rejected'],PENDING_ORDER=['Accepted','Partially filled'],ORDER_BACKSTOP_MS=120*60000,EVENT_RETRY_MS=5*60000,BATCH_LIMIT_MS=5*60000,ORDERS_PER_REVIEW_MAX=22,OPEN_REVIEW_DELAY_MS=60000,OPEN_REVIEW_QUOTE_WAIT_MS=5*60000,NEW_ORDER_WAIT_MS=30*60000,UNIVERSE_PER_MARKET=20,EVIDENCE_TRIGGERS=['Price movement trigger','News event trigger','Agent trigger','Order update','Market open · waiting decisions'];const {seoulDate}=require('./kis-activity.cjs');
 // creditProtectionApproved: the user approved Stage 3 (audit 2026-11-04); until then no credit close is automatic.
 const SHORT_CASH_WAIT='a short is open and KIS\'s orderable cash could not be read';
@@ -254,7 +254,9 @@ class Automation {
     // with enabled off disarms. Before, every Engine settings save sent the saved enabled:true and re-armed a session
     // paused after a restart without Start.
     const switchesChanged=next.conditionalAutoSubmit!==this.config.conditionalAutoSubmit||next.autoSubmit!==this.config.autoSubmit;
-    this.config=next;this.revision=(this.revision??0)+1;this.saveConfig();this.savedAt=Date.now();if(Object.hasOwn(value,'enabled')&&!next.enabled)this.sessionArmed=false;
+    // New Claude models M3: another model for any agent, or Start, ends the holds (one more try each).
+    const endHolds=value.enabled===true||JSON.stringify(require('./agent-models.cjs').agentModels(next))!==JSON.stringify(require('./agent-models.cjs').agentModels(this.config));
+    this.config=next;this.revision=(this.revision??0)+1;this.saveConfig();if(endHolds)this.clearModelHolds();this.savedAt=Date.now();if(Object.hasOwn(value,'enabled')&&!next.enabled)this.sessionArmed=false;
     // Orders while stopped, B-3: a switch saved while auto trading runs is the last running value.
     if(switchesChanged)this.refreshWatchRecord();
     // Claude trading D-3 (D-0 note section 8; review C): the switch to Claude makes the first review wait for your press;
@@ -422,7 +424,7 @@ class Automation {
     const model=this.config.openaiModel;if(model!==e.model||this.vendorOf(model)!=='anthropic'||require('./ai-models.cjs').decisionMaker(this.config)!=='ai'||!this.config.enabled||!this.sessionArmed||this.config.scope==='paper')return;
     if(this.prefixStamp()!==e.stamp){e.stopped='settings changed';return;}
     const next=this.nextReviewAt();if(!next||next<=now||next-now>3600000||!this.scoutMarkets().some(m=>this.sessionOpen(m,next)))return;
-    if(this.providerWaitFor(model))return;const reserve=keepAliveReserve(model);if(this.budgetBlocked(model,reserve))return;
+    if(this.providerWaitFor(model)||this.reviewDryRunMissing(model,{unknown:true}))return;const reserve=keepAliveReserve(model);if(this.budgetBlocked(model,reserve))return;
     this.keepAliveBusy=true;void this.keepAlive(e,model,reserve,base+3600000).catch(()=>{e.stopped??='unexpected';}).finally(()=>{this.keepAliveBusy=false;});}
   async keepAlive(e,model,reserve,deadline){const id=randomUUID(),day=seoulDate(),at=Date.now();
     try{this.reserveCall({openaiModel:model},reserve,id,day,JSON.stringify({kind:'keep-alive',model,reservedMicro:reserve,status:'pending',timestamp:at}));}catch{return;}
@@ -538,7 +540,7 @@ class Automation {
   backgroundAi(){const c=this.config;return {paused:Boolean(this.backgroundPaused),enabled:[c.scoutEnabled&&'scout',c.reflectionEnabled&&'reflections',c.narrativeEnabled&&'market narrative'].filter(Boolean)};}
   // claudeTrading (D-3): what the settings window and Home need for trading on Claude: whether the gate is open, whether
   // a dry run allows the switch, and the first review's state.
-  getState(){this.syncLearning();return {keepAlive:this.keepAliveView(),...(()=>{try{const m=this.unopenedMarkets();const n=this.unopenedNow(m);return m.length?{unopenedMarkets:m,...(n.length?{unopenedNow:n}:{})}:{};}catch{return {};}})(),kisFeed:(()=>{try{return this.kisFeed?.()??null;}catch{return null;}})(),shortsCanOpen:(()=>{try{return this.shortFactsInForce();}catch{return false;}})(),modelNames:require('./ai-models.cjs').modelNames(),modelCompanies:Object.fromEntries(Object.entries(require('./ai-models.cjs').MODELS).map(([m,r])=>[m,r.vendor])),claudeTrading:{enabled:require('./ai-models.cjs').claudeTradingEnabled(),dryRunReady:Boolean(this.stateCached?this.stateCached('claudeTradingDryRun',()=>{try{return this.claudeTradingDryRun();}catch{return null;}}):this.claudeTradingDryRun()),firstReview:this.claudeFirstReview()?.state??null},claudeReservation:this.stateCached?this.stateCached('claudeReservation',()=>{try{return this.claudeReservation('claude-opus-5-5',vendorLimits(this.config,'anthropic'));}catch{return null;}}):null,claudeDryRun:this.completedClaudeDryRunCached(),agentModels:require('./agent-models.cjs').agentModels(this.config),usageByVendor:this.usageByVendor(),backgroundAi:this.backgroundAi(),lastErrorAt:this.lastError?this.lastErrorAt??null:null,reviewBackoff:this.reviewBackoffState(),providerWait:this.providerWaitState(),accountEnvironment:this.live?.getConnection?.()?.snapshot?.environment??null,calendar:this.calendarState(),regime:this.regimeState(),exposure:this.exposureState(),narrative:this.narrativeState(),desk:this.deskState(),scout:this.scoutState(),tokenSaving:{...this.tokenSavingState(),reviewGate:this.reviewGateState()},watchlistAlerts:this.watchlistAlertsState(),newsEvents:this.stateCached('newsEvents',()=>this.newsEvents.list(100)),lastNewsTrigger:this.lastNewsTrigger??null,guardrails:this.guardrails.state(this.config,Date.now(),{autoOrders:this.stateCached('autoOrdersToday',()=>this.guardrails.autoOrdersToday())}),digests:this.digest.list(),lessonTrials:this.trials.list(),reviewInterval:this.reviewInterval.get(this.watchScope(),this.config,{lastStart:this.reviewStart}),reflections:this.reflections.state(),aiCalls:this.db.prepare('SELECT payload FROM ai_calls ORDER BY rowid DESC LIMIT 20').all().map(r=>JSON.parse(r.payload)),learning:{...this.memory.summary(),lastRun:this.learningLastRun??null,error:this.learningError??null},watches:this.watches.list(this.watchScope()),outcomes:this.outcomes.list(),execution:this.executionState(),emergency:this.emergencyState(),config:this.config,sessionArmed:this.sessionArmed,savedAt:this.savedAt,heartbeat:Date.now(),scheduler:this.schedulerStatus(),lastAttempt:this.lastRun||null,lastSuccess:this.lastSuccess||null,lastError:this.lastError,lastErrorDetail:this.lastErrorDetail??null,nextReview:this.nextReviewAt(),providerStatus:this.providerStatus,busy:this.busy,news:this.news,newsUpdatedAt:this.newsUpdatedAt??null,newsError:this.newsError,account:this.accountTag(),orderLimits:this.orderLimits(),reviews:this.stateCached('reviews',()=>this.reviewHistory(50)),allReviews:this.stateCached('allReviews',()=>this.reviewHistory(50,true)),lessons:this.memory.list(),usage:this.db.prepare('SELECT calls,reservedMicro FROM ai_usage WHERE day=?').get(seoulDate())??{calls:0,reservedMicro:0}};}
+  getState(){this.syncLearning();return {keepAlive:this.keepAliveView(),...(()=>{try{const m=this.unopenedMarkets();const n=this.unopenedNow(m);return m.length?{unopenedMarkets:m,...(n.length?{unopenedNow:n}:{})}:{};}catch{return {};}})(),kisFeed:(()=>{try{return this.kisFeed?.()??null;}catch{return null;}})(),shortsCanOpen:(()=>{try{return this.shortFactsInForce();}catch{return false;}})(),modelNames:require('./ai-models.cjs').modelNames(),modelCompanies:Object.fromEntries(Object.entries(require('./ai-models.cjs').MODELS).map(([m,r])=>[m,r.vendor])),...this.claudeTradingState(),claudeReservation:this.stateCached?this.stateCached('claudeReservation',()=>{try{const {CLAUDE_TRADING_MODELS:list}=require('./ai-models.cjs');return this.claudeReservation(list.includes(this.config.openaiModel)?this.config.openaiModel:list[0],vendorLimits(this.config,'anthropic'));}catch{return null;}}):null,claudeDryRun:this.completedClaudeDryRunCached(),modelHolds:this.modelHoldState(),agentModels:require('./agent-models.cjs').agentModels(this.config),usageByVendor:this.usageByVendor(),backgroundAi:this.backgroundAi(),lastErrorAt:this.lastError?this.lastErrorAt??null:null,reviewBackoff:this.reviewBackoffState(),providerWait:this.providerWaitState(),accountEnvironment:this.live?.getConnection?.()?.snapshot?.environment??null,calendar:this.calendarState(),regime:this.regimeState(),exposure:this.exposureState(),narrative:this.narrativeState(),desk:this.deskState(),scout:this.scoutState(),tokenSaving:{...this.tokenSavingState(),reviewGate:this.reviewGateState()},watchlistAlerts:this.watchlistAlertsState(),newsEvents:this.stateCached('newsEvents',()=>this.newsEvents.list(100)),lastNewsTrigger:this.lastNewsTrigger??null,guardrails:this.guardrails.state(this.config,Date.now(),{autoOrders:this.stateCached('autoOrdersToday',()=>this.guardrails.autoOrdersToday())}),digests:this.digest.list(),lessonTrials:this.trials.list(),reviewInterval:this.reviewInterval.get(this.watchScope(),this.config,{lastStart:this.reviewStart}),reflections:this.reflections.state(),aiCalls:this.db.prepare('SELECT payload FROM ai_calls ORDER BY rowid DESC LIMIT 20').all().map(r=>JSON.parse(r.payload)),learning:{...this.memory.summary(),lastRun:this.learningLastRun??null,error:this.learningError??null},watches:this.watches.list(this.watchScope()),outcomes:this.outcomes.list(),execution:this.executionState(),emergency:this.emergencyState(),config:this.config,sessionArmed:this.sessionArmed,savedAt:this.savedAt,heartbeat:Date.now(),scheduler:this.schedulerStatus(),lastAttempt:this.lastRun||null,lastSuccess:this.lastSuccess||null,lastError:this.lastError,lastErrorDetail:this.lastErrorDetail??null,nextReview:this.nextReviewAt(),providerStatus:this.providerStatus,busy:this.busy,news:this.news,newsUpdatedAt:this.newsUpdatedAt??null,newsError:this.newsError,account:this.accountTag(),orderLimits:this.orderLimits(),reviews:this.stateCached('reviews',()=>this.reviewHistory(50)),allReviews:this.stateCached('allReviews',()=>this.reviewHistory(50,true)),lessons:this.memory.list(),usage:this.db.prepare('SELECT calls,reservedMicro FROM ai_usage WHERE day=?').get(seoulDate())??{calls:0,reservedMicro:0}};}
   localDecision(context) {
     if(context.currency==='USD'||context.currency==='MULTI')return {action:'Hold',symbol:'',quantity:0,explanation:'U.S. portfolio requires an AI review or a manual proposal; the domestic demonstration rule does not trade USD assets.'};
     if(context.orders.some(order=>['Pending','Partially filled','Accepted','Submitting','Uncertain'].includes(order.status)))return {action:'Hold',symbol:'',quantity:0,explanation:'Wait for pending orders to reconcile before another rebalance.'};
@@ -570,11 +572,13 @@ class Automation {
   // or the schedule, nor feeds the journal, lessons or learning. AI cost is accounted as usual.
   // Building the inputs still refreshes market data and reconciles open orders with KIS, as every review does.
   // options.model: {openaiModel, reasoningEffort} to run one dry-run review on another model while the saved settings
-  // stay as they are (Anthropic A5: one read-only review on Claude Opus 5.5). Validated by settings(); it needs that
+  // stay as they are (Anthropic A5: one read-only review on a Claude trading model). Validated by settings(); it needs that
   // vendor's key and the one data-sharing switch, which covers whichever provider receives the account (decision D4).
   async dryRun(mode='inputs',options={}){
     if(!['inputs','review'].includes(mode))throw new Error('INVALID_REQUEST');if(this.busy)throw new Error('REVIEW_BUSY');
-    let override=null;if(options?.model!=null){if(mode!=='review'||typeof options.model!=='object')throw new Error('INVALID_REQUEST');override={openaiModel:String(options.model.openaiModel??''),reasoningEffort:String(options.model.reasoningEffort??'')};try{require('./ai-models.cjs').settings(override);}catch{throw new Error('INVALID_MODEL_SETTINGS');}}
+    let override=null;if(options?.model!=null){if(mode!=='review'||typeof options.model!=='object')throw new Error('INVALID_REQUEST');override={openaiModel:String(options.model.openaiModel??''),reasoningEffort:String(options.model.reasoningEffort??'')};const M=require('./ai-models.cjs');try{M.settings(override);}catch{throw new Error('INVALID_MODEL_SETTINGS');}
+      // A dry run is a trading review: on Claude, only on a model that may trade.
+      if(M.vendorOf(override.openaiModel)==='anthropic'&&!M.CLAUDE_TRADING_MODELS.includes(override.openaiModel))throw new Error('INVALID_MODEL_SETTINGS');}
     if(this.config.scope==='paper')throw new Error('DRY_RUN_NEEDS_KIS');if(mode==='review'&&(require('./ai-models.cjs').decisionMaker(this.config)!=='ai'||this.missingKey((override??this.config).openaiModel)))throw new Error('AI_NOT_CONNECTED');
     // B1: the provider the dry run's model sends to must have its own consent (a Claude dry run needs the Anthropic one).
     if(mode==='review'&&!this.consentFor((override??this.agentModel('trading')).openaiModel))throw new Error('DATA_SHARING_NOT_ENABLED');
@@ -1260,8 +1264,8 @@ class Automation {
   dryRuns(limit=5){return this.db.prepare('SELECT payload FROM dry_runs ORDER BY timestamp DESC LIMIT ?').all(limit).map(r=>{const {snapshot,...rest}=JSON.parse(r.payload);return rest;});}
   // What a dry-run review would cost before it starts: today's AI use against the limits, and an estimate from the
   // recent completed reviews on the model it would run on (a review is one or more requests). model: the dry run's
-  // override (release gate R1: Claude Opus 5.5 gets its own measured cost, or none until a review on it completed).
-  dryRunEstimate({model=null}={}){const m=model==='claude-opus-5-5'?model:this.config.openaiModel,claude=m.startsWith('claude-');
+  // override (release gate R1: a Claude trading model gets its own measured cost, or none until a review on it completed).
+  dryRunEstimate({model=null}={}){const m=require('./ai-models.cjs').CLAUDE_TRADING_MODELS.includes(model)?model:this.config.openaiModel,claude=m.startsWith('claude-');
     const same=c=>claude?String(c.model??'').startsWith(m):c.model===m;
     const day=seoulDate(),vendor=this.vendorOf(m),usage=this.vendorUsage(vendor,day),limits=vendorLimits(this.config,vendor);
     // Claude trading D-2 (D-0 note section 0): live reviews first; for Claude with no live review yet, its dry runs (kind
@@ -1385,7 +1389,7 @@ class Automation {
   providerWaitUntil(vendor,{emergency=false}={},now=Date.now()){let b;try{b=this.providerBackoff(vendor);}catch{return 0;}if(!b.count||!(b.until>now))return 0;
     const until=emergency&&b.kind==='rate'?Math.min(b.until,b.lastAt+Math.max(120000,(b.retryAfterSec??0)*1000)):b.until;return until>now?until:0;}
   // One line for a skipped run: which provider, why it waits, and when it tries again (KST).
-  providerWaitText(model,until){let v=null;try{v=this.vendorOf(model);}catch{}const b=v?this.providerBackoff(v):{};const name=VENDOR_NAMES[v]??'The AI provider';
+  providerWaitText(model,until){{const h=this.modelHoldState().find(x=>x.model===model);if(h)return h.summary;}let v=null;try{v=this.vendorOf(model);}catch{}const b=v?this.providerBackoff(v):{};const name=VENDOR_NAMES[v]??'The AI provider';
     return `${name} is ${b.kind==='quota'?'refusing requests: the account credit or spend limit is used up':'limiting requests or unavailable'}; automatic runs wait until ${new Date(until).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit',timeZone:'Asia/Seoul'})} KST.`;}
   // R3 (fix design 6, review Q1, Q3, Q5, Q6 and the R2/R3 notes): what a wait means, in a few words and with its code.
   // A connection failure without a provider record (AI_REQUEST_FAILED) is also the fallback for an unknown local failure,
@@ -1412,17 +1416,46 @@ class Automation {
       if(!(b.kind==='quota'||why.unknown||b.count>=3))continue;
       const message=`AI reviews are failing: ${why.text} (${why.code}) since ${hm(b.firstAt)} KST; last completed review ${at(last)}. ${b.kind==='quota'?'Add credit or raise the limit on the provider account.':`Next try ${hm(b.until)} KST.`} Stops and loss limits still run.`;
       this.setProviderBackoff(vendor,{...b,alertedAt:now});alerted=true;this.log(randomUUID(),'System','AI provider alert',message+(b.lastRefusal?.message?` Message: ${b.lastRefusal.message}`:''));try{this.notify?.(`ai-outage:${vendor}:${b.firstAt}`,message);}catch{}}
+    // A held trading model was alerted when it was held: no second alert for the reviews it stops.
+    if(require('./ai-models.cjs').decisionMaker(this.config)==='ai'&&this.modelHold(this.agentModel('trading').openaiModel)?.alertedAt)alerted=true;
     if(!(this.lastErrorAt>(this.lastSuccess||0)))this.stallFrom=null;else this.stallFrom??=this.lastErrorAt;
     if(!alerted&&this.stallFrom&&now-this.stallFrom>=30*60000&&now-(last??0)>=30*60000&&this.stallAlertedFor!==this.stallFrom){this.stallAlertedFor=this.stallFrom;
       const message=`No AI review has completed for 30 minutes while ${open.map(m=>m==='US'?'the U.S. market':'the Korean market').join(' and ')} is open (last completed review ${at(last)}; last error ${this.lastError??'unknown'}). Stops and loss limits still run.`;
       this.log(randomUUID(),'System','AI review alert',message);try{this.notify?.(`ai-stalled:${this.stallFrom}`,message);}catch{}}
   }catch{}}
-  providerWaitFor(model,opts={}){let vendor;try{vendor=this.vendorOf(model);}catch{return 0;}return vendor?this.providerWaitUntil(vendor,opts):0;}
+  providerWaitFor(model,opts={}){let vendor;try{vendor=this.vendorOf(model);}catch{return 0;}if(!vendor)return 0;
+    // A held model (below) waits with no end of its own: the time is only when a caller asks again.
+    const until=this.providerWaitUntil(vendor,opts);return this.modelHold(model)?Math.max(until,Date.now()+EVENT_RETRY_MS):until;}
+  // New Claude models M3 (M1/M2 review, point 2): a refusal that stands until the account or the choice of model changes
+  // (AI_DATA_RETENTION) holds the automatic requests to that model alone, from its first refusal; no other model is held.
+  // Your own requests still go out, and one that is answered ends the hold; so do a change of an agent's model, Start and a
+  // key you import. One alert per hold, and only when an agent uses the model (a dry run says its own failure). Kept in
+  // the provider_backoff table under 'hold:<model>', so a restart does not send the refused request again.
+  modelHold(model){try{const h=this.providerBackoff('hold:'+model);return h.heldAt?h:null;}catch{return null;}}
+  noteModelOutcome(model,error,now=Date.now()){try{const held=this.modelHold(model),name=require('./ai-models.cjs').displayName(model);
+    if(!error){if(held){this.setProviderBackoff('hold:'+model,{count:0,until:0});this.log(randomUUID(),'System','AI model answers again',`${name} answered a request; automatic requests to it continue.`);}return;}
+    if(error.message!=='AI_DATA_RETENTION')return;const h=held??{count:0,until:0,model,code:error.message,heldAt:now,...(error.providerError?.requestId?{requestId:error.providerError.requestId}:{})};
+    const alert=!h.alertedAt&&this.agentsOn(model).length>0;if(held&&!alert)return;this.setProviderBackoff('hold:'+model,alert?{...h,alertedAt:now}:h);
+    const text=this.modelHoldWords(model);
+    this.log(randomUUID(),'System','AI model held',text);if(alert)try{this.notify?.(`ai-model-held:${model}:${h.heldAt}`,text);}catch{}}catch{}}
+  // What a hold stops, in the user's own settings, and how it ends. A held trading model runs no automatic review, so the loss
+  // limit does only what lossAction does without one: with "Review more often" (the default) that is nothing.
+  modelHoldWords(model){const agents=this.agentsOn(model),trading=agents.includes('trading')&&require('./ai-models.cjs').decisionMaker(this.config)==='ai';
+    const loss={'block-buys':'The daily loss limit still blocks new AI buys.',stop:'The daily loss limit still stops auto trading.'}[this.config.lossAction]??'Your loss-limit response is "Review more often", so reaching the daily loss limit does nothing meanwhile.';
+    const names={scout:'the scout',narrative:'the market narrative',compacting:'context compacting',reflection:'reflection'};
+    const stops=trading?`No automatic review runs until this is cleared, emergency loss reviews included. Armed stops still work while auto trading runs. ${loss}`
+      :agents.length?`Held: ${agents.map(a=>names[a]??a).join(', ')}. Reviews still run.`:'No agent uses it.';
+    return `${require('./ai-models.cjs').displayName(model)} is held: your Anthropic account is set to keep no data. ${stops} To clear it, choose another model; or allow 30-day data retention for the workspace in the Claude Console, then stop and start auto trading or import your Anthropic key again${trading?' (or run a review yourself)':''}.`;}
+  clearModelHolds(){try{for(const id of Object.keys(require('./ai-models.cjs').MODELS))if(this.modelHold(id))this.setProviderBackoff('hold:'+id,{count:0,until:0});}catch{}}
+  agentsOn(model){return Object.entries(require('./agent-models.cjs').agentModels(this.config)).filter(([,m])=>m.openaiModel===model).map(([a])=>a);}
+  // The holds that matter now: the held models an agent uses.
+  modelHoldState(){const out=[];try{const {MODELS,displayName}=require('./ai-models.cjs');for(const id of Object.keys(MODELS)){const h=this.modelHold(id);if(!h)continue;const agents=this.agentsOn(id);if(!agents.length)continue;
+    out.push({model:id,name:displayName(id),code:h.code,since:h.heldAt,agents,summary:this.modelHoldWords(id),...(h.requestId?{requestId:h.requestId}:{})});}}catch{}return out;}
   // Every AI call goes through this wrapper, which records its outcome for the provider wait; nothing else changes.
   get provider(){return this.guardedProvider;}
   set provider(p){this.rawProvider=p;if(!p||typeof p.request!=='function'){this.guardedProvider=p;return;}const self=this,AI=new Set(['decision','scout','narrative','compact','reflection']);
-    const g=Object.create(p);g.request=async(op,payload)=>{let vendor=null;if(AI.has(op))try{vendor=require('./ai-models.cjs').vendorOf(payload?.options?.openaiModel);}catch{}
-      let result;try{result=await p.request(op,payload);}catch(error){if(vendor)self.noteProviderOutcome(vendor,error);throw error;}if(vendor)self.noteProviderOutcome(vendor,null);return result;};this.guardedProvider=g;}
+    const g=Object.create(p);g.request=async(op,payload)=>{let vendor=null;if(AI.has(op))try{vendor=require('./ai-models.cjs').vendorOf(payload?.options?.openaiModel);}catch{}const model=AI.has(op)||op==='classify'?payload?.options?.openaiModel:null;
+      let result;try{result=await p.request(op,payload);}catch(error){if(vendor)self.noteProviderOutcome(vendor,error);if(model)self.noteModelOutcome(model,error);throw error;}if(vendor)self.noteProviderOutcome(vendor,null);if(model)self.noteModelOutcome(model,null);return result;};this.guardedProvider=g;}
   noteReviewOutcome(code,error=null,now=Date.now()){const E=require('./ai-errors.cjs');
     if(code==null){if(this.reviewBackoff().count)this.setReviewBackoff({count:0,until:0,clearedAt:now});return;}
     if(!E.FORMAT_CODES.includes(code))return;const prev=this.reviewBackoff(),count=(prev.count??0)+1,until=count>=2?now+Math.min(6*3600000,15*60000*2**(count-2)):0;
@@ -1438,18 +1471,18 @@ class Automation {
     // consent no longer holds does not review. Nothing is sent to any provider (no fallback); the Journal and an alert
     // say why once per cause; the trigger's events are kept and held as for a failed review. Every trigger, yours too.
     if(require('./ai-models.cjs').decisionMaker(this.config)==='ai'&&this.vendorOf(this.agentModel('trading').openaiModel)==='anthropic'){const why=this.claudeTradingRefusal(this.config);
-      if(why){if(this.claudeRefusalShown!==why.code){this.claudeRefusalShown=why.code;this.log(randomUUID(),'System','Claude review not started',why.text);try{this.notify?.('claude-review-'+why.code,`Claude review not started: ${why.text}`);}catch{}}
+      if(why){this.noteClaudeRefusal(why);
         if(EVIDENCE_TRIGGERS.includes(trigger)&&this.triggerEvidence){const scope=this.watchScope(),evidence=this.triggerEvidence;this.restoreEvents(scope,evidence);this.holdEvents(scope,require('./size-retry.cjs').eventKeys(evidence),Date.now()+EVENT_RETRY_MS);}
         throw new Error('CLAUDE_TRADING_BLOCKED');}
       this.claudeRefusalShown=null;
       // D-3: until the first review on Claude has completed, only your own request, an external agent's and an emergency
       // review run; the others are held, their events kept, and said once.
       if(this.claudeFirstReview()?.state==='pending'&&!['User request','External agent','Emergency loss response'].includes(trigger)){
-        if(!this.claudeFirstShown){this.claudeFirstShown=true;this.log(randomUUID(),'System','First Claude review waits for you','Automatic reviews wait until you run the first review on Claude Opus 5.5 (Home → Run first review) and it completes. Armed stops keep running.');}
+        if(!this.claudeFirstShown){this.claudeFirstShown=true;this.log(randomUUID(),'System','First Claude review waits for you',`Automatic reviews wait until you run the first review on ${require('./ai-models.cjs').displayName(this.agentModel('trading').openaiModel)} (Home → Run first review) and it completes. Armed stops keep running.`);}
         if(EVIDENCE_TRIGGERS.includes(trigger)&&this.triggerEvidence)this.restoreEvents(this.watchScope(),this.triggerEvidence);throw new Error('CLAUDE_FIRST_REVIEW_PENDING');}
       // Review F1: after an update whose instructions differ from those of the last Claude dry run, reviewing goes on; one
       // Journal line and one alert (once per instruction fingerprint in a run) advise a new dry run.
-      try{const fp=require('./review-instructions.cjs').fingerprint(undefined,{short:this.instructionsShort()});if(this.claudeAdviceShown!==fp&&!this.claudeTradingDryRun()){this.claudeAdviceShown=fp;const text='The review instructions changed in this version; a Claude dry run on it is advised (Dashboard → Dry run).';
+      try{const fp=require('./review-instructions.cjs').fingerprint(undefined,{short:this.instructionsShort()});if(this.claudeAdviceShown!==fp&&!this.claudeTradingDryRun(this.agentModel('trading').openaiModel)){this.claudeAdviceShown=fp;const text='The review instructions changed in this version; a Claude dry run on it is advised (Dashboard → Dry run).';
         this.log(randomUUID(),'System','Claude dry run advised',text);try{this.notify?.('claude-dry-run-advised',text);}catch{}}}catch{}}
     // The evidence that started this review, captured before anything is awaited: a later trigger replaces
     // this.triggerEvidence, and a review that fails before its context is built (account data) still puts it back.
@@ -1460,6 +1493,8 @@ class Automation {
       costRevision=this.costSnapshot();
       let emergency,usValue,execution,lessonIds;({context,emergency,usValue,execution,lessonIds}=await this.assembleReviewContext({watchScope,trigger,externalDecision,setStage:value=>{stage=value;},evidence:entryEvidence}));
       this.observeEmergency(emergency);if(emergency.active)this.lastEmergencyAttempt=Date.now();
+      // The account may have connected or changed since the check above: once more, before anything is sent. No account: refused.
+      if(require('./ai-models.cjs').decisionMaker(this.config)==='ai'){const m=this.agentModel('trading').openaiModel;if(this.reviewDryRunMissing(m,{unknown:true})){this.noteClaudeRefusal({code:'CLAUDE_TRADING_DRY_RUN',text:this.reviewDryRunText(m)});throw new Error('CLAUDE_TRADING_BLOCKED');}}
       // Token saving: an unchanged scheduled review is skipped before any provider call.
       const saver=require('./token-saver.cjs');const hash=saver.fingerprint(context);
       this.noteSessions(context);
@@ -1595,7 +1630,7 @@ class Automation {
       // The baseline is also what focused routine reviews compare with, so it is kept while they are on, gate or no gate.
       if(gateMode!=='off'||this.config.routineReviews==='focused')try{this.reviewGate.settle(watchScope,require('./review-gate.cjs').decisionState(context),{decision:{action:result.decision?.action,symbol:result.decision?.symbol,orderId:order?.id??proposal?.id??null,...(batchRows?{placed:batchRows.filter(r=>r.item>0&&(r.order?.id||r.proposal?.id)).map(r=>({symbol:r.symbol,action:r.action}))}:{})},contextAt:startedAt,events:(gateMode!=='off'?gateEvents:this.newsEvents.list(300)).filter(e=>e.firstSeenAt<=startedAt)});}catch{}
       // D-3: the first completed review on Claude ends the wait; automatic reviews continue.
-      if(this.vendorOf(this.agentModel('trading').openaiModel)==='anthropic'&&this.claudeFirstReview()?.state==='pending'){const fr=this.claudeFirstReview();this.setClaudeFirstReview({...fr,state:'done',doneAt:Date.now()});this.claudeFirstShown=false;this.log(randomUUID(),'System','First Claude review completed','Automatic reviews on Claude Opus 5.5 continue at your interval.');}
+      if(this.vendorOf(this.agentModel('trading').openaiModel)==='anthropic'&&this.claudeFirstReview()?.state==='pending'){const fr=this.claudeFirstReview();this.setClaudeFirstReview({...fr,state:'done',doneAt:Date.now()});this.claudeFirstShown=false;this.log(randomUUID(),'System','First Claude review completed',`Automatic reviews on ${require('./ai-models.cjs').displayName(this.agentModel('trading').openaiModel)} continue at your interval.`);}
       this.noteReviewOutcome(null);this.lastRun=Date.now();this.lastStart=startedAt;this.reviewStart=startedAt;this.lastSuccess=this.lastRun;this.guardrails.succeeded();this.lastError=null;this.failedInput=null;this.eventHold=null;this.lastErrorDetail=null;{const base=this.tradedBaselineQuotes(context.quotes);this.lastPrices=new Map(base.map(row=>[row.symbol,row.price]));this.watches.rebase(watchScope,base);this.tradedBaselines=new Map(this.reviewTraded??[]);}this.lastWatchScope=watchScope;this.log(id,'System','Review completed',result.usage?JSON.stringify(result.usage):'No provider tokens used.');if(result.metrics)this.log(id,'System','Research metrics',JSON.stringify(result.metrics));return review;
     }catch(error){this.lastRun=Date.now();this.lastStart=this.lastRun;this.reviewStart=startedAt;if(this.cacheHourReview?.id===id&&!this.cacheHourReview.ok)this.keepAliveEntry=null;this.lastErrorAt=this.lastRun;this.lastError=require('./ai-errors.cjs').publicCode(error)??(['AI_NOT_CONNECTED','AI_BUDGET_EXHAUSTED','EXTERNAL_DECISION_REQUIRED','PROVIDER_REQUEST_FAILED','AI_REQUEST_FAILED','DATA_SHARING_NOT_ENABLED','KIS_TRADING_DISABLED','STALE_DECISION','SESSION_CLOSED','AUTH_FAILED','RATE_LIMITED','REQUEST_FAILED','BROKER_REJECTED','FEATURE_UNAVAILABLE','INCOMPLETE_BALANCE'].includes(error.message)?error.message:'REVIEW_FAILED');this.lastErrorDetail=require('./ai-errors.cjs').detail(this.lastError,stage,error)+require('./ai-errors.cjs').sizeDetail(error);
       // B(2), 2026-11-19: a failure from a KIS request names its code, KIS's own code and the request, whatever the review's
@@ -1680,6 +1715,10 @@ class Automation {
   // cached value is keyed by historyVersion, which carries the account identity through watchScope.
   claudeGateClosed(agent){return this.vendorOf(this.agentModel(agent).openaiModel)==='anthropic'&&!this.completedClaudeDryRunCached();}
   completedClaudeDryRunCached(){return this.stateCached?this.stateCached('claudeDryRun',()=>{try{return this.completedClaudeDryRun();}catch{return null;}}):null;}
+  // The trading models' dry runs for the screens (M4): ready by model (dryRunReady: any of them), and each one's record.
+  claudeTradingState(){const read=()=>{try{return this.claudeDryRuns();}catch{return {};}};const runs=this.stateCached?this.stateCached('claudeDryRuns',read):read();
+    const ready=Object.fromEntries(Object.entries(runs).map(([id,r])=>[id,Boolean(this.dryRunAllowsTrading(r))]));
+    return {claudeTrading:{enabled:require('./ai-models.cjs').claudeTradingEnabled(),dryRunReady:Object.values(ready).some(Boolean),ready,firstReview:this.claudeFirstReview()?.state??null},claudeDryRuns:runs};}
   claudeReservation(model,limits){const M=require('./ai-models.cjs');const cfg={openaiModel:model,reasoningEffort:'medium'};
     let bytes=null;try{const row=this.db.prepare("SELECT payload FROM events WHERE json_extract(payload,'$.title')='Review size' ORDER BY seq DESC LIMIT 1").get();const w=row?JSON.parse(JSON.parse(row.payload).body??'{}').wireBytes:null;if(Number.isInteger(w)&&w>0)bytes=w;}catch{}
     const first=M.reservationAt(cfg,Math.min(bytes??M.reviewRefusalLimit({},cfg),M.reviewRefusalLimit({},cfg)));// Haiku compacting H-1: the condensing figure is the compacting model's when it is a Claude model (Haiku or Opus).
@@ -1696,10 +1735,13 @@ class Automation {
   // measurement, for the Dry-run panel (Claude refused-request design 1). Null when none was recorded.
   dryRunFailure(since){try{const row=this.db.prepare('SELECT payload FROM dry_runs WHERE timestamp>=? ORDER BY timestamp DESC LIMIT 1').get(since);if(!row)return null;const r=JSON.parse(row.payload);if(!r.review?.failed)return null;
     return {failed:r.review.failed,providerError:r.review.providerError??null,answerRule:r.review.answerRule??null,measurement:r.review.measurement??null};}catch{return null;}}
-  completedClaudeDryRun(){const tag=this.accountTag();if(!tag?.key)return null;
-    const rows=this.db.prepare('SELECT payload FROM dry_runs ORDER BY timestamp DESC LIMIT 50').all();
+  // model (new Claude models M4): only a run on that model counts; none given: a run on any Claude model.
+  // all: every record of that model, not only the newest 50 (the check at review time must not forget an old dry run).
+  completedClaudeDryRun(model=null,{all=false}={}){const tag=this.accountTag();if(!tag?.key)return null;
+    const rows=all?this.db.prepare("SELECT payload FROM dry_runs WHERE CASE WHEN json_valid(payload) THEN json_extract(payload,'$.review.model') END=? ORDER BY timestamp DESC").all(model)
+      :this.db.prepare('SELECT payload FROM dry_runs ORDER BY timestamp DESC LIMIT 50').all();
     for(const row of rows){let r;try{r=JSON.parse(row.payload);}catch{continue;}const v=r.review;
-      if(r.mode!=='review'||!v||!String(v.model??'').startsWith('claude-')||v.failed||!v.decision?.action||!(v.calls>=1)||!v.measurement)continue;
+      if(r.mode!=='review'||!v||!String(v.model??'').startsWith('claude-')||model&&v.model!==model||v.failed||!v.decision?.action||!(v.calls>=1)||!v.measurement)continue;
       if(r.summary?.account?.key!==tag.key)continue;
       const calls=this.db.prepare('SELECT payload FROM ai_calls').all().map(c=>JSON.parse(c.payload)).filter(c=>c.reviewId===r.id&&String(c.model??'').startsWith('claude-'));
       if(!calls.length||calls.some(c=>c.status!=='completed'||!c.usage||!Number.isFinite(c.accountedMicro)))continue;
@@ -1713,7 +1755,11 @@ class Automation {
   // 2026-11-18 (artifacts/reviews/2026-11-18-claude-dry-run-start): a dry run that offered several orders records the
   // set's several-orders fingerprint (M-6 part 2); it counts too. Its inputs hold the single-order inputs unchanged and in
   // order, so a match vouches for both. Before, only the single-order fingerprint counted, so no such dry run ever did.
-  claudeTradingDryRun(){const r=this.completedClaudeDryRun();if(!r)return null;
+  // New Claude models M4: trading on a Claude model needs a dry run on that very model; one on Opus 5.5 does not open Opus 5.6.
+  claudeTradingDryRun(model=null){return this.dryRunAllowsTrading(this.completedClaudeDryRun(model));}
+  // The state's records by trading model, for the settings hint and the confirmation's cost line.
+  claudeDryRuns(){return Object.fromEntries(require('./ai-models.cjs').CLAUDE_TRADING_MODELS.map(id=>[id,this.completedClaudeDryRun(id)]));}
+  dryRunAllowsTrading(r){if(!r)return null;
     // B3e: the instructions in force: with the short part while shorts are enabled, so switching them on asks a new dry run.
     // The interval range (2026-12-17, the planner's ruling): the range sentence and tool description are mapped to their
     // base text here only, so a dry run made with either counts for both, in both directions. Nothing else is mapped.
@@ -1723,23 +1769,37 @@ class Automation {
   // Why a Claude trading model may not trade, or null (D-0 note section 2). cfg: the settings being saved, or the saved
   // ones at review time. Conditions 4 (the limits cover one review) and 5 (the confirmation) apply only when saving; 5 only
   // when switching from another vendor's model.
-  // At review time (review F1) only the gate, the key and the consent are checked: the dry run is a condition of the
-  // switch, never of later reviews, so an update that changes the instructions does not stop trading (claudeTradingAdvice).
+  // At review time (review F1) the gate, the key and the consent are checked. The instructions of the dry run never are, so an
+  // update that changes them does not stop trading (claudeTradingAdvice). For Opus 5.5 the dry run is a condition of the switch
+  // only; a model whose row says reviewNeedsDryRun also needs one on record at each review (reviewDryRunMissing).
   // The first review on Claude (D-3): {state:'pending'|'done', since, doneAt?} or null, kept apart from the settings so no
   // settings save can set it. Never throws.
   // Review F1: read from the table once per run, then kept in memory; setClaudeFirstReview writes through.
   claudeFirstReview(){if(this.claudeFirstCache===undefined){try{const r=this.db.prepare('SELECT payload FROM claude_trading_state WHERE id=1').get();this.claudeFirstCache=r?JSON.parse(r.payload):null;}catch{return null;}}return this.claudeFirstCache;}
   setClaudeFirstReview(value){this.claudeFirstCache=value??null;try{if(value==null)this.db.prepare('DELETE FROM claude_trading_state WHERE id=1').run();else this.db.prepare('INSERT INTO claude_trading_state VALUES(1,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload').run(JSON.stringify(value));}catch{}}
+  // The dry run a trading review needs when it runs (review 1 of M3 + M4): true when the model's row asks for one and none is
+  // completed on this model for the account in use. Not the instruction fingerprint: an update must not stop reviews. Found
+  // once, it is remembered for the run (these records are never deleted). unknown: the answer while no account is connected.
+  reviewDryRunMissing(model=this.agentModel('trading').openaiModel,{unknown=false}={}){if(require('./ai-models.cjs').MODELS[model]?.reviewNeedsDryRun!==true)return false;
+    const key=this.accountTag()?.key;if(!key)return unknown;const id=model+'|'+key;if(this.dryRunSeen?.has(id))return false;
+    let found=null;try{found=this.completedClaudeDryRun(model,{all:true});}catch{}if(found)(this.dryRunSeen??=new Set()).add(id);return !found;}
+  // Home's line for it, or null: only while the trading reviews are the AI's.
+  reviewDryRunNeeded(){try{if(require('./ai-models.cjs').decisionMaker(this.config)!=='ai')return null;const model=this.agentModel('trading').openaiModel;if(!this.reviewDryRunMissing(model))return null;
+    return {name:require('./ai-models.cjs').displayName(model),text:this.reviewDryRunText(model)};}catch{return null;}}
+  reviewDryRunText(model){const name=require('./ai-models.cjs').displayName(model);return `${name} has no completed dry run on this account. No review runs until it has one, emergency loss reviews included; armed stops still work while auto trading runs. Run one (Dashboard → Dry run → ${name}), or choose another model.`;}
+  noteClaudeRefusal(why){if(this.claudeRefusalShown===why.code)return;this.claudeRefusalShown=why.code;this.log(randomUUID(),'System','Claude review not started',why.text);try{this.notify?.('claude-review-'+why.code,`Claude review not started: ${why.text}`);}catch{}}
   claudeTradingRefusal(cfg,{saving=false,switching=false}={}){const model=cfg.openaiModel;
     if(!saving&&!require('./ai-models.cjs').claudeTradingEnabled())return {code:'CLAUDE_NOT_ENABLED_FOR_TRADING',text:'Claude models run dry-run reviews only for now; trading on Claude is not enabled yet.'};
-    // Haiku compacting H-1 (review C): only Claude Opus 5.5 trades; another Claude id in saved settings does not review.
-    if(model!==require('./ai-models.cjs').CLAUDE_TRADING_MODEL)return {code:'CLAUDE_MODEL_NOT_FOR_TRADING',text:'Only Claude Opus 5.5 can be the trading model.'};
-    if(saving&&!this.claudeTradingDryRun())return {code:'CLAUDE_TRADING_DRY_RUN',text:'Trading on Claude Opus 5.5 needs a dry run on this version first: Dashboard → Dry run → Claude Opus 5.5.'};
+    // Haiku compacting H-1 (review C): only the Claude trading models trade; another Claude id in saved settings does not review.
+    const M=require('./ai-models.cjs'),name=M.displayName(model);
+    if(!M.CLAUDE_TRADING_MODELS.includes(model))return {code:'CLAUDE_MODEL_NOT_FOR_TRADING',text:`Only ${M.claudeTradingNames()} can be the trading model.`};
+    if(saving&&!this.claudeTradingDryRun(model))return {code:'CLAUDE_TRADING_DRY_RUN',text:`Trading on ${name} needs a dry run on this version first: Dashboard → Dry run → ${name}.`};
     if(this.missingKey(model))return {code:'CLAUDE_TRADING_KEY',text:'Load your Anthropic key in Connections first.'};
     if(cfg.shareKisWithAnthropic!==true)return {code:'CLAUDE_TRADING_CONSENT',text:'Allow sharing KIS data with Anthropic in Connections first.'};
     if(saving){const r=this.claudeReservation(model,vendorLimits(cfg,'anthropic'));const calls=cfg.anthropicUnlimitedCalls===true||cfg.anthropicCallsPerDay>=(r?.requestsUpTo??4);const usd=cfg.anthropicUnlimitedBudget===true||(Number.isFinite(r?.upToUSD)&&cfg.anthropicUSDPerDay>=r.upToUSD);
       if(!calls||!usd)return {code:'CLAUDE_TRADING_LIMITS',text:`Your Claude daily limits do not cover one review (about $${r?.upToUSD??'?'} and up to ${r?.requestsUpTo??4} requests). Raise them in Engine settings.`};
-      if(switching&&cfg.claudeTradingConfirmed!==true)return {code:'CLAUDE_TRADING_CONFIRM',text:'Confirm trading on Claude Opus 5.5 first.'};}
+      if(switching&&cfg.claudeTradingConfirmed!==true)return {code:'CLAUDE_TRADING_CONFIRM',text:`Confirm trading on ${name} first.`};}
+    if(!saving&&this.reviewDryRunMissing(model))return {code:'CLAUDE_TRADING_DRY_RUN',text:this.reviewDryRunText(model)};
     return null;}
   // The vendor name whose key a model needs, when that key is not connected; null when it is (Anthropic A5). A status
   // without per-vendor flags (before the provider file is read, or a test double) counts aiConnected as OpenAI.
@@ -2866,7 +2926,7 @@ class Automation {
     return pr.regime({vix:closes.VIX?.at(-1)?.close??series('US_VIX')?.value??null,vix5dChangePct:ch(closes.VIX,5),hySpread:hy?.value??null,hySpreadChange:hy?.change??null,advanceRatioPct:market?.breadth?.find(b=>b.index==='KOSPI')?.advanceRatioPct??null,kospiVs50dPct:sma50?(kospi.at(-1).close/sma50-1)*100:null,sox20dPct:ch(closes.SOX,20),oil20dPct:oilHist.length>=2?(oilHist.at(-1).value/oilHist[0].value-1)*100:null,breadth});
   }
   // Replays saved reviews with a change next to an unchanged baseline; no tools, no orders. Each call is metered.
-  // C1 (artifacts/reviews/2026-11-13-c1-replay/review.md): the change may be Claude Opus 5.5 (medium) once a Claude dry run
+  // C1 (artifacts/reviews/2026-11-13-c1-replay/review.md): the change may be a Claude trading model (medium) once a Claude dry run
   // has completed on this account, with the Anthropic key and its sharing switch; every refusal comes before any request,
   // the OpenAI baseline included (R5). A Claude run fails a row, not the run, on an answer the app does not accept or a
   // refusal (R6), and stops before a request that would take its measured spending past its cap (R3).
@@ -2875,7 +2935,7 @@ class Automation {
     const models=require('./ai-models.cjs');const modelConfig=this.agentModel('trading');
     // A model change: the variant runs on another model and effort, the baseline on the configured one.
     let model=null;if(options.model&&typeof options.model==='object'){const m={openaiModel:String(options.model.openaiModel??''),reasoningEffort:String(options.model.reasoningEffort??'')};
-      let vendor=null;try{models.settings(m);vendor=models.vendorOf(m.openaiModel);if(vendor==='anthropic'?m.openaiModel!=='claude-opus-5-5'||m.reasoningEffort!=='medium':vendor!=='openai')throw 0;}catch{throw new Error('INVALID_MODEL_SETTINGS');}
+      let vendor=null;try{models.settings(m);vendor=models.vendorOf(m.openaiModel);if(vendor==='anthropic'?!models.CLAUDE_TRADING_MODELS.includes(m.openaiModel)||m.reasoningEffort!=='medium':vendor!=='openai')throw 0;}catch{throw new Error('INVALID_MODEL_SETTINGS');}
       if(vendor==='anthropic'&&!this.completedClaudeDryRun())throw new Error('CLAUDE_DRY_RUN_REQUIRED');
       // Audit item 16: the variant's own vendor's key and sharing switch, whichever vendor (before: Claude's only).
       this.vendorAllowed(m.openaiModel);
