@@ -418,6 +418,14 @@ test('STALE_DECISION fix S-1: derived cost figures moving mid-review do not make
   w=world();w.queue.push(()=>{w.c.profile.save({...w.c.profile.get(),residency:'resident'});return hold;});
   await assert.rejects(w.automation.review('User request'));assert.match(w.automation.lastErrorDetail,/Changed: cost settings: taxProfile\./);
 });
+// New Claude models M2: a conversation (with its thinking) never moves to another model inside one review.
+test('one review, one model: a trading model changed between two rounds ends the review before the next request',async()=>{
+  const round={toolCalls:[call('save_note',{action:'set',symbol:'005930',note:'Wait.',expiresInDays:14},'c1')],continuation:[{role:'user',content:'x'}],usage:{inputTokens:1,outputTokens:1}};
+  const sent=s=>s.filter(([op])=>op==='decision').map(([,p])=>p.options.openaiModel);
+  {const {automation:a,queue,supplied}=harness();queue.push(()=>{a.configure({openaiModel:'gpt-6-luna'});return round;});
+    await assert.rejects(a.review('User request'));assert.equal(a.lastError,'STALE_DECISION');assert.deepEqual(sent(supplied),['gpt-6-sol'],'the second round was not sent');}
+  const {automation:a,queue,supplied}=harness();queue.push(()=>round);await a.review('User request');assert.deepEqual(sent(supplied),['gpt-6-sol','gpt-6-sol'],'unchanged: both rounds on the same model');
+});
 test('a stale review names the guard that tripped: settings or cost settings by key, never values',async()=>{
   const hold={decision:{action:'Hold',symbol:'',quantity:0,explanation:'Hold.',credit:'none',loanDate:''},usage:{inputTokens:1,outputTokens:1},provider:'openai'};
   let {automation:a,queue}=harness();queue.push(()=>{a.configure({reasoningEffort:'medium'});return hold;});

@@ -8,7 +8,7 @@
 // words. The lost-order commands (P5): /orders lists the orders whose KIS reply was lost; /link and /nottaken, after the
 // PIN, run the desktop's linkUncertain and markNotTaken on one of them.
 const L=require('./auto-launch.cjs');const {PROVISIONAL_NOTE}=require('./phone-snapshot.cjs');
-const MODEL_NAMES={'gpt-6-luna':'GPT-6 Luna','gpt-6-sol':'GPT-6 Sol','gpt-6-astra':'GPT-6 Astra','claude-opus-5-5':'Claude Opus 5.5','claude-haiku-5-5':'Claude Haiku 5.5'};
+const MODEL_NAMES=require('./ai-models.cjs').modelNames();
 const CHANGED='Settings or account changed. Check the updated account label and try again.';
 const START_CONFIRM='Confirm below, then enter your PIN. This request ends in 2 minutes.';
 const NOT_YET='Phone control is being built: this command is not active yet.';

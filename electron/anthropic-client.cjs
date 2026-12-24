@@ -86,6 +86,9 @@ function mapError(error){
   if(status===429||type==='rate_limit_error')return 'AI_RATE_LIMITED';
   if(status===413||type==='request_too_large')return 'CONTEXT_TOO_LARGE';
   if(status===400&&/prompt is too long/i.test(text))return 'AI_CONTEXT_LIMIT';
+  // New Claude models M2: Claude Opus 5.6 needs 30-day data retention on the account (api-and-data-retention: a 400
+  // invalid_request_error, "... must have data retention enabled."). A setting of the account, so never retried.
+  if(status===400&&/data retention/i.test(text))return 'AI_DATA_RETENTION';
   if(status===400||type==='invalid_request_error')return 'AI_BAD_REQUEST';
   if(status>=500||type==='api_error'||type==='overloaded_error')return 'AI_REQUEST_FAILED';
   // Any other 4xx is a request the API will refuse again: not retried (A3 review, finding 3).
@@ -237,11 +240,12 @@ class AnthropicClient {
   // (one call record; the refusal costs nothing), remembered for the rest of the KST day. Any other error as before.
   // tooLarge (M-4, D2): the enforced form for this request counts over the guard: it is not sent; the text form is, this
   // once (not remembered for the day: the next request may be within the guard).
-  async withFallback(kind,run,{tooLarge=false}={}){const day=seoulDay(this.clock());if(this.#textDay[kind]===day)return run('text');
+  // Remembered per kind and model (new Claude models M2): a refusal on one model says nothing about another's limits.
+  async withFallback(kind,run,{tooLarge=false,model=''}={}){const day=seoulDay(this.clock()),slot=kind+'/'+model;if(this.#textDay[slot]===day)return run('text');
     if(tooLarge)return {...await run('text'),formFallback:true,formTooLarge:true};
-    try{return await run('enforced');}catch(error){if(!grammarRefused(error))throw error;this.#textDay[kind]=day;
+    try{return await run('enforced');}catch(error){if(!grammarRefused(error))throw error;this.#textDay[slot]=day;
       try{return {...await run('text'),formFallback:true};}catch(retry){if(retry&&typeof retry==='object')retry.formFallback=true;throw retry;}}}
-  textFormToday(kind){return this.#textDay[kind]===seoulDay(this.clock());}
+  textFormToday(kind,model=null){const day=seoulDay(this.clock());return Object.entries(this.#textDay).some(([slot,at])=>at===day&&(model==null?slot.startsWith(kind+'/'):slot===kind+'/'+model));}
   // One SDK client per call: its fetch measures this call's request parts and response size, keeps redirect:'error',
   // and hands the SDK a plain Response built from the body text (the transport may return a Response-like object).
   // B1: the key Test (key-test.cjs) through the SDK's model list: no tokens, one attempt (maxRetries 0), the same
@@ -262,7 +266,9 @@ class AnthropicClient {
   // the HTTP status and the error type only.
   // notBefore: the start of the review that wrote the engine's entry (an older skeleton is not that entry: STALE).
   // deadline: the end of the entry's hour (a keep-alive that waited behind another request past it would write: LATE).
-  async keepAlive({notBefore=null,deadline=null}={}){const p=this.keepAlivePrefix;if(!p)return {skipped:'NO_PREFIX'};
+  // model: the engine's trading model; a skeleton of another model is never sent (OTHER_MODEL), as caches are per model.
+  async keepAlive({notBefore=null,deadline=null,model=null}={}){const p=this.keepAlivePrefix;if(!p)return {skipped:'NO_PREFIX'};
+    if(model!=null&&JSON.parse(p.skeleton).model!==model)return {skipped:'OTHER_MODEL'};
     if(Number.isFinite(notBefore)&&p.at<notBefore)return {skipped:'STALE'};if(Number.isFinite(deadline)&&this.clock()>=deadline)return {skipped:'LATE'};const call={responseChars:null,sizes:null};
     const body={...JSON.parse(p.skeleton),max_tokens:1,messages:[{role:'user',content:KEEP_ALIVE_TEXT}]};
     let reply;try{reply=await this.client(this.timeoutMs.keepAlive,call).beta.messages.create(body);}
@@ -302,6 +308,7 @@ class AnthropicClient {
       const base={usage:reportedUsage,provider:'ai',vendor:'anthropic',model:returnedModel,responseChars:call.responseChars,droppedThinking:(reply.input_transformations??[]).filter(t=>t?.type==='thinking_dropped').length,stopReason:typeof reply.stop_reason==='string'?reply.stop_reason.slice(0,30):null,requestSizes:call.sizes};
       if(reply.stop_reason==='refusal'){const category=String(reply.stop_details?.category??'').replace(/[^a-z_]/g,'').slice(0,30);throw Object.assign(new Error('AI_REFUSED'),{stopReason:'refusal',detail:{rule:`a refusal${category?` (${category})`:''}`}});}
       if(reply.stop_reason==='max_tokens')throw Object.assign(new Error('AI_OUTPUT_LIMIT'),{stopReason:'max_tokens'});
+      if(reply.stop_reason==='schema_enforcement_failed')throw Object.assign(new Error('AI_SCHEMA_FAILED'),{stopReason:'schema_enforcement_failed'});
       const calls=blocks.filter(b=>b?.type==='tool_use');
       if(calls.length){
         const names=calls.map(c=>String(c.name).slice(0,40)),invalid=rule=>fail(rule,{toolCount:calls.length,tools:[...new Set(names)].slice(0,8),status:'tool_use'});
@@ -325,7 +332,7 @@ class AnthropicClient {
   async reflect(context,options={}){const {parsed,...r}=await this.structured({kind:'reflect',system:require('./ai-client.cjs').REFLECTION_INSTRUCTIONS,input:[{role:'user',content:JSON.stringify(context)}],schema:require('./reflection.cjs').SCHEMA,options,maxBytes:70000});return {...r,reflection:require('./reflection.cjs').validate(parsed)};}
   async scout(context,options={}){const scout=require('./scout.cjs'),RI=require('./review-instructions.cjs');const input=options.continuation??[{role:'user',content:JSON.stringify(context)}];
     // The scout's own schema counts 28 with its tools: enforced as it is, with the same fallback (enforced-form design 6).
-    const r=await this.withFallback('scout',form=>this.structured({kind:'scout',system:RI.scoutText(RI.scoutPartsFor(context)),input,schema:scout.SCHEMA,options,maxBytes:options.maxBytes??scout.SCOUT_REQUEST_BYTES,tools:require('./ai-client.cjs').scoutTools(),final:Boolean(options.final),textFormat:form==='text'}));
+    const r=await this.withFallback('scout',form=>this.structured({kind:'scout',system:RI.scoutText(RI.scoutPartsFor(context)),input,schema:scout.SCHEMA,options,maxBytes:options.maxBytes??scout.SCOUT_REQUEST_BYTES,tools:require('./ai-client.cjs').scoutTools(),final:Boolean(options.final),textFormat:form==='text'}),{model:options.openaiModel});
     if(r.toolCalls)return r;const {parsed,...rest}=r;
     // answer and skippedTargets (2026-11-18): the plan as the model wrote it and the targets the check left out, so a refused
     // plan can be logged (scout.cjs runScout); neither is saved with the plan.
@@ -349,7 +356,7 @@ class AnthropicClient {
     return new S({...LOCKED,apiKey:this.#key,maxRetries:0,timeout,fetch:fetchFn});
   }
   async decide(context,options={}){const more=C.furtherOrders(options);const tooLarge=grammarCount(flatDecisionSchema(Boolean(context.scoutBrief),Boolean(context.scoutPlan?.targets?.length),C.trailOn(context),more))>GRAMMAR_LIMIT;
-    return this.withFallback('decide',form=>this.decideAs(context,options,form),{tooLarge});}
+    return this.withFallback('decide',form=>this.decideAs(context,options,form),{tooLarge,model:options.openaiModel});}
   async decideAs(context,options={},form='enforced') {
     const RI=require('./review-instructions.cjs');
     const selected=M.settings(options);if(M.vendorOf(selected.model)!=='anthropic')throw new Error('INVALID_MODEL_SETTINGS');
@@ -407,6 +414,9 @@ class AnthropicClient {
       const base={usage:reportedUsage,provider:'ai',vendor:'anthropic',model:returnedModel,responseChars:call.responseChars,droppedThinking,stopReason:typeof reply.stop_reason==='string'?reply.stop_reason.slice(0,30):null,requestSizes:call.sizes};
       if(reply.stop_reason==='refusal'){const category=String(reply.stop_details?.category??'').replace(/[^a-z_]/g,'').slice(0,30);throw Object.assign(new Error('AI_REFUSED'),{stopReason:'refusal',requestSizes:call.sizes,detail:{rule:`a refusal${category?` (${category})`:''}`}});}
       if(reply.stop_reason==='max_tokens')throw Object.assign(new Error('AI_OUTPUT_LIMIT'),{stopReason:'max_tokens',requestSizes:call.sizes,usage:reportedUsage});
+      // New Claude models M2: an answer that did not match the enforced form (HTTP 200, billed). It is discarded before its
+      // text or tool calls are read: a failed review, no order, no resend; its cost is recorded.
+      if(reply.stop_reason==='schema_enforcement_failed')throw Object.assign(new Error('AI_SCHEMA_FAILED'),{stopReason:'schema_enforcement_failed',requestSizes:call.sizes,usage:reportedUsage});
       const calls=blocks.filter(b=>b?.type==='tool_use');
       if(calls.length){
         // The same bounded tool protocol as AiClient.decide: research on, not the final round, the ceiling, offered

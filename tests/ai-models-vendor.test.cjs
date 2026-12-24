@@ -54,7 +54,7 @@ test('each model names its vendor; unknown models are refused',()=>{
   assert.equal(m.vendorOf('claude-opus-5-5'),'anthropic');
   for(const bad of ['claude-opus-5-5-20260101','claude-opus-5','claude-haiku-5-5-20261007','claude-sonnet-5-5','gpt-7',undefined,null,'',42])assert.throws(()=>m.vendorOf(bad),/INVALID_MODEL_SETTINGS/,String(bad));
   assert.equal(m.MODELS['claude-opus-5-5'].vendor,'anthropic');assert.ok(Object.entries(m.MODELS).every(([k,r])=>r.vendor===(k.startsWith('claude-')?'anthropic':'openai')));
-  assert.deepEqual(Object.keys(m.MODELS).filter(k=>k.startsWith('claude-')),['claude-opus-5-5','claude-haiku-5-5'],'Opus 5.5 (step A1) and Haiku 5.5 (Haiku compacting H-1, context compacting only)');
+  assert.deepEqual(Object.keys(m.MODELS).filter(k=>k.startsWith('claude-')),['claude-opus-5-5','claude-opus-5-6','claude-sonnet-5-6','claude-haiku-5-5'],'Opus 5.6 and Sonnet 5.6 (new Claude models M1, not offered yet), Opus 5.5 (step A1) and Haiku 5.5 (Haiku compacting H-1, context compacting only)');
 });
 test('Claude settings: efforts low, medium and high; no "none"; 32,000 output tokens (B2)',()=>{
   assert.throws(()=>m.settings({openaiModel:'claude-opus-5-5',reasoningEffort:'none'}),/INVALID_MODEL_SETTINGS/);

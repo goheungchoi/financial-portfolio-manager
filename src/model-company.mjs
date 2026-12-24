@@ -13,3 +13,8 @@ export const isClaudeModel=model=>companyOfModel(model)==='anthropic';
 export const COMPANY_NAMES={anthropic:'Claude',openai:'OpenAI'};
 // Who decides, as screens say it: the company of the trading model for an AI decision, "AI" when it is not known.
 export function deciderName(config){const p=config?.provider;if(p==='openai')return COMPANY_NAMES[companyOfModel(config?.openaiModel)]??'AI';return p==='local'?'Local rules':p==='external'?'External agent':'—';}
+// The names screens show for a model: the main process's table too (ai-models.cjs MODELS name), sent as modelNames. An id the
+// table does not know, or a screen before the first state, shows the id.
+let names={};
+export function setModelNames(map){if(map&&typeof map==='object'&&!Array.isArray(map))names={...map};}
+export const modelName=model=>Object.prototype.hasOwnProperty.call(names,String(model??''))?names[model]:String(model??'');

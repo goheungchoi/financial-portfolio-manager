@@ -9,7 +9,7 @@ import {TokenSaving} from './TokenSaving';
 import {PhoneControl} from './PhoneControl';
 import {useDraftState,setDraft} from './useDraftState';
 import {AGENT_KEYS as DRAFT_KEYS,claudeGateText,effortOptions} from './agentDraft.mjs';
-import {isClaudeModel} from './model-company.mjs';
+import {isClaudeModel,modelName} from './model-company.mjs';
 type Edit=(key:keyof RuntimeConfig,value:string|number|boolean)=>void;
 type Props={state:RuntimeState;config:RuntimeConfig;busy:boolean;dirty:boolean;edit:Edit;setModel(model:string):void;onReview():void;onState(state:RuntimeState):void;onNavigate?(tab:string):void};
 const usd=(micro:number)=>`$${(micro/1e6).toFixed(2)}`;
@@ -18,7 +18,6 @@ const usd=(micro:number)=>`$${(micro/1e6).toFixed(2)}`;
 // the session like Journal's.
 export const ENGINE_TABS=['Trading','Agents','Schedule and triggers','Alerts'] as const;
 type Tab=typeof ENGINE_TABS[number];
-const MODEL_NAMES:Record<string,string>={'gpt-6-luna':'GPT-6 Luna','gpt-6-sol':'GPT-6 Sol','gpt-6-astra':'GPT-6 Astra','claude-opus-5-5':'Claude Opus 5.5','claude-haiku-5-5':'Claude Haiku 5.5'};
 const cap=(v:string)=>v[0].toUpperCase()+v.slice(1);
 const hourLabel=(h:number)=>String(h).padStart(2,'0')+':00 KST';
 // Scheduled scout runs by market event (step A4, electron/scout-timing.cjs): key, title, hint.
@@ -61,7 +60,7 @@ export function universeLine(scope?:string):string{
     :scope==='us'?'A review can trade the stocks it is shown: at most 20 U.S. stocks, your holdings included.'
     :'A review can trade the stocks it is shown: at most 20 Korean stocks, your holdings included.';}
 function SeveralOrders({state,config,busy,edit}:{state:RuntimeState;config:RuntimeConfig;busy:boolean;edit:Edit}){
-  const [asking,setAsking]=useState(false);const lim=state.orderLimits;const model=MODEL_NAMES[lim?.model??'']??lim?.model??'The trading model';
+  const [asking,setAsking]=useState(false);const lim=state.orderLimits;const model=lim?.model?modelName(lim.model):'The trading model';
   const on=config.severalOpenOrders===true,ceiling=Math.max(1,lim?.ceiling??1),saved=Number.isInteger(config.ordersPerReview)?config.ordersPerReview:1;
   return <>
     <Row title="Several open orders" hint={on?'Orders can be open for different stocks at the same time.':'One open order at a time. Off by default.'}><Switch label="Several open orders" disabled={busy||asking} checked={on} onChange={v=>v?setAsking(true):edit('severalOpenOrders',false)}/></Row>
@@ -132,7 +131,7 @@ function AgentModelRows({agent,name,state,config,busy,edit}:{agent:AgentKey;name
   const resolvedModel=model==='same'?config.openaiModel:model,onClaude=isClaudeModel(resolvedModel);
   const blocked=onClaude?(!anthropicKey?'The Anthropic key is not loaded: this agent will not run.':!measured?claudeGateText(agent):agent!=='narrative'&&!config.shareKisWithAnthropic?'Sharing KIS data with Anthropic is off: this agent will not run.':null):null;
   return <>
-    <Row title="Model" hint={now?`Now ${MODEL_NAMES[now.openaiModel]??now.openaiModel} · ${cap(now.reasoningEffort)}`:undefined}><select aria-label={`${name} model`} disabled={busy} value={model} onChange={e=>pickModel(e.target.value)}><option value="same">Same as the trading agent</option><option value="gpt-6-luna">GPT-6 Luna</option><option value="gpt-6-sol">GPT-6 Sol</option><option value="gpt-6-astra">GPT-6 Astra</option><optgroup label="Anthropic"><option value="claude-opus-5-5" disabled={!claudeOpen&&model!=='claude-opus-5-5'}>{claudeLabel}</option>{agent==='compacting'&&<option value="claude-haiku-5-5" disabled={!claudeOpen&&model!=='claude-haiku-5-5'}>{claudeLabel.replace('Opus 5.5','Haiku 5.5')}</option>}</optgroup></select></Row>
+    <Row title="Model" hint={now?`Now ${modelName(now.openaiModel)} · ${cap(now.reasoningEffort)}`:undefined}><select aria-label={`${name} model`} disabled={busy} value={model} onChange={e=>pickModel(e.target.value)}><option value="same">Same as the trading agent</option><option value="gpt-6-luna">GPT-6 Luna</option><option value="gpt-6-sol">GPT-6 Sol</option><option value="gpt-6-astra">GPT-6 Astra</option><optgroup label="Anthropic"><option value="claude-opus-5-5" disabled={!claudeOpen&&model!=='claude-opus-5-5'}>{claudeLabel}</option>{agent==='compacting'&&<option value="claude-haiku-5-5" disabled={!claudeOpen&&model!=='claude-haiku-5-5'}>{claudeLabel.replace('Opus 5.5','Haiku 5.5')}</option>}</optgroup></select></Row>
     {onClaude&&<p className={blocked?'notice':'muted'} aria-label={`${name} on Claude`}>{blocked??`Requests go to Anthropic and count against its limit${agent!=='narrative'?'; needs sharing KIS data with Anthropic':''}.`}{agent==='compacting'&&state.claudeReservation?.compactUpToUSD!=null?` One condensing can reserve up to $${state.claudeReservation.compactUpToUSD.toFixed(2)}.`:''}{resolvedModel==='claude-haiku-5-5'?' A wait Anthropic starts holds Claude reviews. Prompts over 100,000 tokens cost 5× more.':''}</p>}
     <Row title="Effort"><select aria-label={`${name} effort`} disabled={busy} value={effort} onChange={e=>edit(ek,e.target.value)}>{!efforts.includes(effort)&&<option value={effort} disabled>{cap(effort)} · not allowed with this model</option>}{efforts.map(v=><option key={v} value={v}>{v==='same'?'Same as the trading agent':cap(v)}</option>)}</select></Row>
   </>;

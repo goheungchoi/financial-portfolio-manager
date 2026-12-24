@@ -2397,7 +2397,7 @@ One component serves both tabs. The U.S. tab passes `market="US"`; everything be
 
 **9. Guardrail event kinds** (src/Guardrails.tsx:5): `auto-stopped` "Auto trading stopped"; `buys-blocked` "Buys blocked"; `order-limit` "Order limit reached"; unknown kinds show the raw kind.
 
-**10. Model names** (src/EngineSettings.tsx:18; src/claudeConfirmLines.mjs:5): `gpt-6-luna` "GPT-6 Luna", `gpt-6-sol` "GPT-6 Sol", `gpt-6-astra` "GPT-6 Astra", `claude-opus-5-5` "Claude Opus 5.5", `claude-haiku-5-5` "Claude Haiku 5.5".
+**10. Model names** (electron/ai-models.cjs `MODELS` `name`, sent as `modelNames` in the runtime state; src/model-company.mjs `modelName`; the phone and the console read the same table): `gpt-6-luna` "GPT-6 Luna", `gpt-6-sol` "GPT-6 Sol", `gpt-6-astra` "GPT-6 Astra", `claude-opus-5-5` "Claude Opus 5.5", `claude-opus-5-6` "Claude Opus 5.6" and `claude-sonnet-5-6` "Claude Sonnet 5.6" (neither can be chosen yet), `claude-haiku-5-5` "Claude Haiku 5.5".
 
 **11. Start with Windows** (electron/login-item.cjs:13, :20, :21, :31, :48; electron/main.cjs:634): texts listed in the Trading tab above.
 

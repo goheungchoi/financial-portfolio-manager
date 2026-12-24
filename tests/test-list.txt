@@ -355,3 +355,4 @@ tests/review-interval-range.test.cjs
 tests/next-review-time.test.cjs
 tests/session-clock.test.cjs
 tests/open-review.test.cjs
+tests/new-claude-models.test.cjs

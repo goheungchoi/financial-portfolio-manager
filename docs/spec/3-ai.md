@@ -437,7 +437,14 @@ running session only; saved settings are unchanged and it ends at restart. Tradi
 | `gpt-6-sol` | OpenAI | 2 | 10 | same rule | same rule | |
 | `gpt-6-astra` | OpenAI | 10 | 50 | same rule | same rule | effort `none` not allowed (`settings`, `:30`) |
 | `claude-opus-5-5` | Anthropic | 4 | 20 | 0.2 | 5 / 8 | the only Claude model that may trade (`CLAUDE_TRADING_MODEL`, `:13`) |
+| `claude-opus-5-6` | Anthropic | 4 | 20 | 0.2 | 5 / 8 | not offered yet (`offered:false`): `settings` refuses it, so no agent, dry run or replay can use it |
+| `claude-sonnet-5-6` | Anthropic | 2 | 10 | 0.1 | 2.5 / 4 | not offered yet; its row allows every agent but trading |
 | `claude-haiku-5-5` | Anthropic | 0.1 | 0.5 | 0.01 | 0.125 / 0.2 | compacting and the sector assignment (`agent-models.cjs:40`; sectors S2); above 100,000 prompt tokens every category is priced at the long rates (0.5 / 2.5 / 0.05 / 0.625 / 1) |
+
+  A row also holds the model's name, the day its rates were read (`pricingDate`), the agents a Claude model may serve
+  (`agents`, asked through `mayServe`) and its longest stored answer (`worstAnswer`, from which `WORST_ANSWER` is made).
+  The names are the only copy: `displayName` in the engine, `modelNames` in the runtime state for the screens
+  (`src/model-company.mjs` `modelName`); an id the table does not know is shown as it is.
 
   OpenAI rows pay a surcharge above 272,000 input tokens (input ×2, output ×1.5) and a multiplier by service tier
   (`costDetails`, `:82-84`). The rates carry a "checked on" date in the cost record (`pricingDate`); they are local
@@ -497,6 +504,19 @@ running session only; saved settings are unchanged and it ends at restart. Tradi
   and an allowlist of headers (`:5-22`, `:311-314`). Same instructions, tools, validation and return shape as the
   OpenAI client (`:3-4`); the conversation is translated at the wire and never moves between vendors
   (`ai-client.cjs:71-74`, `fromAnthropic`/`fromOpenAI`). Claude specifics are in 3.7.
+- **Claude 5.6 answers and refusals** (new Claude models, stage M2; ready before the models are offered):
+  - `stop_reason` `schema_enforcement_failed` (HTTP 200, billed) → `AI_SCHEMA_FAILED`, for every agent: the answer is
+    discarded before its text or tool calls are read, it is not sent again, and its cost is recorded.
+  - The 400 for an account with a zero-data-retention arrangement (Claude Opus 5.6 needs 30-day retention, Sonnet 5.6 does
+    not; standard retention already meets it) → `AI_DATA_RETENTION`, not retried.
+  - The size limits have no margin for text Anthropic may add to the instructions: they are in bytes of the app's own
+    data, far inside the models' 1M-token window.
+  - Every form sent to Claude uses only the JSON Schema keywords the 5.6 models accept (tests/new-claude-models.test.cjs).
+  - The plain-text form, used for the rest of the day after a form was refused as too complex, is remembered per agent
+    **and model** (`withFallback`). A keep-alive is sent only when the kept instructions are of the trading model
+    (`OTHER_MODEL` otherwise).
+  - One review runs on one model: it is read once at the start, and a settings change during the review ends it as
+    `STALE_DECISION`, so thinking from one model is never sent to another.
 - **Errors** (`ai-errors.cjs`): a fixed list of public codes with fixed sentences (table in 4.7). A provider's own
   message never enters a code, a Console line, the phone or a later request; for a refused request a cleaned,
   key-redacted copy (≤300 characters) is kept only in the local call record and the Dry-run panel
@@ -1322,6 +1342,8 @@ call's share after release is an open item (project memory "Review cost").
 | `AI_REQUEST_FAILED` | "Could not reach the AI provider. Check connectivity and retry." | provider wait (rate); retried once |
 | `AI_BAD_REQUEST` | "The AI provider rejected the request format or a model setting." | not retried |
 | `AI_OUTPUT_LIMIT` | "The model reached its output allowance before completing a decision. Try a lower reasoning effort." | format (backoff) |
+| `AI_SCHEMA_FAILED` | "The model could not fit its answer to the required form, so the answer was not used. No order was submitted." | format (backoff) |
+| `AI_DATA_RETENTION` | "Your Anthropic account is set to keep no data, and this model needs 30-day data retention. Allow it for the workspace in the Claude Console, or choose another model." | not retried |
 | `AI_REFUSED` | "The model declined this request; no decision was executed." | format (backoff) |
 | `INVALID_AI_RESPONSE` | "The model returned an invalid decision. No order was submitted." | format (backoff) |
 | `VALIDATION_STATE_INVALID` | "The review could not be checked against its position memory, so its decision was not used." | check |
