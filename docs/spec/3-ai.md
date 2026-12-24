@@ -1143,7 +1143,7 @@ dry run (`CLAUDE_TRADING_DRY_RUN`), the keys stay loaded, since the dry run need
 | When | What is checked | Result if it fails |
 |---|---|---|
 | **Saving settings with a Claude trading model** (any save that is not purely "turn off", including Start's own save and the switch to Claude) | gate constant; model is Claude Opus 5.5 or 5.6; **a completed dry run on that very model that counts** (one on Opus 5.5 does not open Opus 5.6, nor the reverse; the other agents need one on any Claude trading model); Anthropic key; Anthropic consent; daily limits cover one review (about 4 requests); when switching from another vendor, the user's confirmation (`claudeTradingConfirmed`, never stored; a change from one Claude trading model to the other asks for none and does not hold the first review) | the save is refused with the code and text of 1.9 row 14 |
-| **Each review** | gate constant; model is Claude Opus 5.5 or 5.6; key; consent. **Claude Opus 5.6**, and every Claude trading model added later (row flag `reviewNeedsDryRun`): also a completed dry run on that model for the account in use, whatever its instructions and age (`reviewDryRunMissing`), checked again once the account data is read and before a keep-alive. **Claude Opus 5.5: not the dry run**, as before, so an update cannot stop a current user's reviews. The account key is made from the KIS environment, account number and app secret: a mock account's dry run does not open the live one, and a new KIS app secret asks for a new dry run | "Claude review not started", `CLAUDE_TRADING_BLOCKED`; nothing is sent; one alert, then quiet; Home: "Run a dry run on <model>" |
+| **Each review** | gate constant; model is Claude Opus 5.5 or 5.6; key; consent. **Claude Opus 5.6**, and every Claude trading model added later (row flag `reviewNeedsDryRun`): also a completed dry run on that model for the account in use, whatever its instructions and age (`reviewDryRunMissing`), checked again once the account data is read (a refusal there is a gate too: no "Review failed", no failure count; only the review timing moves) and before a keep-alive. **Claude Opus 5.5: not the dry run**, as before, so an update cannot stop a current user's reviews. The account key is made from the KIS environment, account number and app secret: a mock account's dry run does not open the live one, and a new KIS app secret asks for a new dry run | "Claude review not started", `CLAUDE_TRADING_BLOCKED`; nothing is sent; one alert, then quiet; Home: "Run a dry run on <model>" |
 | **Each review, instructions changed since the dry run** | fingerprint of the dry run ≠ current | advice only: "Claude dry run advised", one line and one alert per fingerprint per run; the review goes on (`:714-717`) |
 | **Other agents on Claude** (scout, narrative, reflection, compacting), replay on Claude (it sends no order) | any completed Claude dry run on this account, on whichever Claude model (`completedClaudeDryRun`, no fingerprint match) | not run / refused (`CLAUDE_GATE_REASON`) |
 
@@ -1365,18 +1365,19 @@ session —
 - one alert per outage: at the first failure for used-up credit or an unfamiliar 429 code, at the third failure in a
   row otherwise ("AI reviews are failing: … <`lossWords`>"; when the trading reviews do not use the failing company it names
   the agents that do, "Scout calls are failing: …", and leaves out the last completed review; `failingCalls`);
-- one alert when no review has completed for 30 minutes of an open session after a failed attempt;
+- one alert when no review has completed for 30 minutes of an open session after a failed attempt, unless an outage of the
+  trading reviews' own company, or a hold of their model, was alerted (an outage of another agent's company does not count);
 - each of these, the Console line of a wait and Home's item end with `lossWords`: "Armed stops still work while auto trading
   runs.", then for used-up credit "Emergency loss reviews wait too." or for a rate wait "Emergency loss reviews are still
   tried, less often.", then by `lossAction`: `block-buys` "The daily loss limit still blocks new AI buys."; `stop` "The daily
   loss limit still stops auto trading."; `review` "Your loss-limit response is "Review more often", so reaching the daily
   loss limit does nothing meanwhile." (or "until a review completes" on a rate wait or a stall). While anything stops
-  emergency reviews (`emergencyBlock`: a held trading model, a Claude review that cannot start, used-up credit, the format
-  backoff) each of these texts says they wait. Otherwise a failure of a company the trading reviews do not use says "The
+  emergency reviews (`emergencyBlock`: a held trading model, a Claude review that cannot start, a missing key or consent,
+  used-up credit, the daily call or budget limit, the format backoff) each of these texts says they wait. Otherwise a failure of a company the trading reviews do not use says "The
   daily loss limit works as usual."; a held model's phone alert still in the queue is sent with the words of that moment;
 - one recovery notice after an alerted outage ("AI reviews are running again: …", or the agents' calls as above).
 
-Also alerted: "Claude review not started: …" once per cause (`:705`), "Claude dry run advised" (`:717`), guardrail
+Also alerted: "Claude review not started: …" once per cause until a review is not refused, on any model or the local rules (`noteClaudeRefusal`), "Claude dry run advised" (`:717`), guardrail
 trips (`trip`, `:324`), the alert trial's end (`:1370`). The attention panel lists a provider wait as
 "{provider}: automatic AI calls waiting" or "… credit or spend limit used up" (`main.cjs:616`).
 

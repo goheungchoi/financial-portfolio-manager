@@ -6,7 +6,7 @@ const {Automation}=require('../electron/automation.cjs');const {PaperEngine}=req
 const MIN=60000,T0=Date.parse('2026-11-06T01:05:00Z');
 function world({open=true}={}){const db=new DatabaseSync(':memory:');const logs=[],sent=[];
   const a=new Automation(db,new PaperEngine(db,[{symbol:'005930',price:1,name:'F'}],()=>[]),{request:async()=>({})},(id,kind,title,body)=>logs.push({title,body}));
-  a.random=()=>0;a.configure({scope:'kis',provider:'openai',shareKisWithOpenAI:true});a.sessionOpen=()=>a.isOpen;a.isOpen=open;a.notify=(id,message)=>sent.push({id,message});return {a,db,logs,sent};}
+  a.random=()=>0;a.configure({scope:'kis',provider:'openai',shareKisWithOpenAI:true});a.sessionOpen=()=>a.isOpen;a.isOpen=open;a.providerStatus={aiConnected:true,openaiConnected:true,anthropicConnected:true};a.notify=(id,message)=>sent.push({id,message});return {a,db,logs,sent};}
 const fail=(code,p=null)=>Object.assign(new Error(code),p?{providerError:p}:{});
 const RATE=fail('AI_RATE_LIMITED',{status:429,errorCode:'rate_limit_exceeded',requestId:'req_r',message:'Rate limit reached for gpt-6-sol on tokens per day (TPD): Limit 100000, Used 100000.'});
 const QUOTA=fail('AI_QUOTA_EXHAUSTED',{status:429,errorCode:'credit_balance_exhausted',requestId:'req_q'});
@@ -87,8 +87,8 @@ test('the stall alert says it too, and no text says "loss limits still run" any 
 });
 
 test('the outage and recovery texts name whose calls fail: the reviews only when their own company fails',()=>{
-  const {a,sent}=world();a.config.openaiModel='claude-opus-5-5';a.config.routineModel='claude-haiku-5-5';a.config.narrativeModel='claude-opus-5-5';a.config.scoutModel='gpt-6-sol';a.config.reflectionModel='gpt-6-sol';
-  a.claudeTradingRefusal=()=>null;a.noteProviderOutcome('openai',QUOTA,T0);a.checkAiAlerts(T0);
+  const {a,sent}=world();a.config.openaiModel='claude-opus-5-5';a.config.routineModel='claude-haiku-5-5';a.config.narrativeModel='claude-opus-5-5';a.config.scoutModel='gpt-6-sol';a.config.reflectionModel='gpt-6-sol';a.config.reasoningEffort='medium';a.config.shareKisWithAnthropic=true;
+  a.noteProviderOutcome('openai',QUOTA,T0);a.checkAiAlerts(T0);
   assert.match(sent[0].message,/^Scout calls are failing: OpenAI refuses requests.*since 10:05 KST\. Add credit or raise the limit on the provider account\. Armed stops still work while auto trading runs\. The daily loss limit works as usual\.$/,'reflection is off');
   a.noteProviderOutcome('openai',null,T0+65*MIN);assert.match(sent[1].message,/^Scout calls are running again: OpenAI failed/);
   a.config.reflectionEnabled=true;assert.equal(a.failingCalls('openai'),'Scout and reflection calls are');assert.equal(a.failingCalls('anthropic'),'AI reviews are');
@@ -116,4 +116,24 @@ test('a queued phone alert about a held model is sent with the words of the sett
   n.notify('ai-model-held:claude-opus-5-6:7',a.modelHoldWords('claude-opus-5-6'));a.config.lossAction='stop';await n.tick();assert.match(pushed[0],/The daily loss limit still stops auto trading\./);
   n.notify('ai-model-held:claude-opus-5-6:6','an earlier hold');await n.tick();n.notify('other:1','as stored');await n.tick();assert.deepEqual(pushed.slice(1),['an earlier hold','as stored']);
   assert.match(require('node:fs').readFileSync(require('node:path').join(__dirname,'../electron/main.cjs'),'utf8'),/notifier\.renew=id=>automation\.alertText\(id\)/);
+});
+
+test('a missing key, missing consent or a used-up daily limit stops emergency reviews, and Home and the alerts say so',async()=>{
+  const active='Emergency loss-reduction reviews are active.',limit='No emergency review can run: the daily AI call or budget limit is reached. Raise it in Engine settings, or wait for the next day (Korea time).';
+  for(const model of ['gpt-6-sol','claude-opus-5-5']){const {a}=world();a.config.openaiModel=model;a.config.reasoningEffort='medium';a.config.shareKisWithAnthropic=true;const claude=model.startsWith('claude');Object.assign(a.config,claude?{anthropicUnlimitedCalls:false,anthropicUnlimitedBudget:false,anthropicCallsPerDay:20,anthropicUSDPerDay:5}:{unlimitedCalls:false,unlimitedBudget:false,maxCallsPerDay:20,maxUSDPerDay:5});
+    assert.equal(a.emergencyDetail(),active,model);let mine={calls:20,reservedMicro:0},other={calls:0,reservedMicro:0};a.vendorUsage=v=>(v==='anthropic')===claude?mine:other;
+    assert.equal(a.emergencyDetail(),limit,model+' calls');assert.match(a.lossWords('stall'),/Emergency loss reviews wait too\..*does nothing meanwhile\.$/);
+    mine={calls:0,reservedMicro:4999999};assert.equal(a.emergencyDetail(),limit,model+' budget');
+    a.config[claude?'anthropicUnlimitedBudget':'unlimitedBudget']=true;assert.equal(a.emergencyDetail(),active,'an unlimited budget');
+    mine={calls:0,reservedMicro:0};other={calls:1e6,reservedMicro:1e12};assert.equal(a.emergencyDetail(),active,"another company's limit");}
+  const {a}=world();a.providerStatus={anthropicConnected:true,aiConnected:true};assert.equal(a.emergencyDetail(),'No emergency review can run. Load your OpenAI key in Connections first.');
+  a.providerStatus={openaiConnected:true};a.config.shareKisWithOpenAI=false;assert.equal(a.emergencyDetail(),'No emergency review can run. Allow sharing KIS data with OpenAI in Connections.');
+  a.config.scope='paper';assert.equal(a.emergencyDetail(),active,'the paper account sends no KIS data');
+});
+test('the 30-minute alert is silenced by an outage of the reviews\' own company only',()=>{
+  for(const [vendor,scout,expected] of [['openai','gpt-6-sol',0],['anthropic','claude-opus-5-5',1]])for(const before of [true,false]){const {a,sent}=world();a.config.scoutModel=scout;
+    if(before){a.noteProviderOutcome(vendor,QUOTA,T0);a.checkAiAlerts(T0);assert.equal(sent.length,1);}
+    a.lastSuccess=0;a.lastErrorAt=T0;a.lastError='REVIEW_FAILED';a.checkAiAlerts(T0+MIN);if(!before)a.noteProviderOutcome(vendor,QUOTA,T0+31*MIN);
+    a.checkAiAlerts(T0+32*MIN);assert.equal(sent.filter(s=>s.id.startsWith('ai-stalled:')).length,expected,'in that very check');a.checkAiAlerts(T0+40*MIN);const stalls=sent.filter(s=>s.id.startsWith('ai-stalled:'));
+    assert.equal(stalls.length,expected,vendor+(before?' alerted before':' alerted in the same check'));assert.equal(sent.filter(s=>s.id.startsWith('ai-outage:')).length,1);}
 });

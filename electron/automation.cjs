@@ -1411,11 +1411,11 @@ class Automation {
   // for 30 minutes of an open session after a failed attempt, whatever the cause (Q3), unless an outage alert covers it.
   checkAiAlerts(now=Date.now()){try{
     const markets=require('./market-hours.cjs').marketsFor(this.config.scope);const open=markets.filter(m=>{try{return this.sessionOpen(m,now);}catch{return false;}});if(!open.length)return;
-    const hm=t=>new Date(t).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit',timeZone:'Asia/Seoul'}),at=t=>t?hm(t)+' KST':'none today';const last=this.lastCompletedReviewAt();let alerted=false;
-    for(const vendor of Object.keys(VENDOR_NAMES)){const b=this.providerBackoff(vendor);if(!b.count)continue;if(b.alertedAt&&b.alertedAt>=b.firstAt){alerted=true;continue;}const why=this.providerReason(vendor,b);
+    const hm=t=>new Date(t).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit',timeZone:'Asia/Seoul'}),at=t=>t?hm(t)+' KST':'none today';const last=this.lastCompletedReviewAt();let alerted=false; // the reviews' own company was alerted: no stall alert on top
+    for(const vendor of Object.keys(VENDOR_NAMES)){const b=this.providerBackoff(vendor);if(!b.count)continue;if(b.alertedAt&&b.alertedAt>=b.firstAt){alerted||=this.tradingUses(vendor);continue;}const why=this.providerReason(vendor,b);
       if(!(b.kind==='quota'||why.unknown||b.count>=3))continue;
       const message=`${this.failingCalls(vendor)} failing: ${why.text} (${why.code}) since ${hm(b.firstAt)} KST${this.tradingUses(vendor)?`; last completed review ${at(last)}`:''}. ${b.kind==='quota'?'Add credit or raise the limit on the provider account.':`Next try ${hm(b.until)} KST.`} ${this.lossWords(b.kind,vendor)}`;
-      this.setProviderBackoff(vendor,{...b,alertedAt:now});alerted=true;this.log(randomUUID(),'System','AI provider alert',message+(b.lastRefusal?.message?` Message: ${b.lastRefusal.message}`:''));try{this.notify?.(`ai-outage:${vendor}:${b.firstAt}`,message);}catch{}}
+      this.setProviderBackoff(vendor,{...b,alertedAt:now});alerted||=this.tradingUses(vendor);this.log(randomUUID(),'System','AI provider alert',message+(b.lastRefusal?.message?` Message: ${b.lastRefusal.message}`:''));try{this.notify?.(`ai-outage:${vendor}:${b.firstAt}`,message);}catch{}}
     // A held trading model was alerted when it was held: no second alert for the reviews it stops.
     if(require('./ai-models.cjs').decisionMaker(this.config)==='ai'&&this.modelHold(this.agentModel('trading').openaiModel)?.alertedAt)alerted=true;
     if(!(this.lastErrorAt>(this.lastSuccess||0)))this.stallFrom=null;else this.stallFrom??=this.lastErrorAt;
@@ -1456,7 +1456,13 @@ class Automation {
       if(ai){if(this.modelHoldState().some(h=>h.agents.includes('trading')))return {why:'held',text:'No emergency review can run: the trading model is held (see its line here).'};
         const refusal=this.vendorOf(this.agentModel('trading').openaiModel)==='anthropic'?this.claudeTradingRefusal(this.config):null;
         if(refusal)return {why:'refused',text:refusal.code==='CLAUDE_TRADING_DRY_RUN'?'No emergency review can run: the trading model needs a dry run (see its line here).':`No emergency review can run. ${refusal.text}`};
-        if(this.providerWaitState().some(w=>w.kind==='quota'&&this.tradingUses(w.vendor)))return {why:'quota',text:'Emergency reviews wait: the AI credit or spend limit is used up (see its line here).'};}
+        const model=this.agentModel('trading').openaiModel,missing=this.missingKey(model);
+        if(missing)return {why:'key',text:`No emergency review can run. Load your ${missing} key in Connections first.`};
+        if(this.config.scope!=='paper'&&!this.consentFor(model))return {why:'consent',text:`No emergency review can run. ${this.consentMessage(model)}`};
+        if(this.providerWaitState().some(w=>w.kind==='quota'&&this.tradingUses(w.vendor)))return {why:'quota',text:'Emergency reviews wait: the AI credit or spend limit is used up (see its line here).'};
+        // The least a review reserves, or what the last one asked for when the limit refused it.
+        const asked=this.refusedReserve?.model===model?this.refusedReserve.reserve:0;
+        if(this.budgetBlocked(model,Math.max(asked,require('./ai-models.cjs').reservation(this.config))))return {why:'limit',text:'No emergency review can run: the daily AI call or budget limit is reached. Raise it in Engine settings, or wait for the next day (Korea time).'};}
       if(this.reviewBackoffState())return {why:'format',text:'Emergency reviews wait: automatic reviews are paused after repeated failures (see its line here).'};
     }catch{}return null;}
   // Whose calls a failure of this company stops, for the start of a sentence: the reviews, or the agents that use it.
@@ -1503,7 +1509,6 @@ class Automation {
       if(why){this.noteClaudeRefusal(why);
         if(EVIDENCE_TRIGGERS.includes(trigger)&&this.triggerEvidence){const scope=this.watchScope(),evidence=this.triggerEvidence;this.restoreEvents(scope,evidence);this.holdEvents(scope,require('./size-retry.cjs').eventKeys(evidence),Date.now()+EVENT_RETRY_MS);}
         throw new Error('CLAUDE_TRADING_BLOCKED');}
-      this.claudeRefusalShown=null;
       // D-3: until the first review on Claude has completed, only your own request, an external agent's and an emergency
       // review run; the others are held, their events kept, and said once.
       if(this.claudeFirstReview()?.state==='pending'&&!['User request','External agent','Emergency loss response'].includes(trigger)){
@@ -1523,7 +1528,9 @@ class Automation {
       let emergency,usValue,execution,lessonIds;({context,emergency,usValue,execution,lessonIds}=await this.assembleReviewContext({watchScope,trigger,externalDecision,setStage:value=>{stage=value;},evidence:entryEvidence}));
       this.observeEmergency(emergency);if(emergency.active)this.lastEmergencyAttempt=Date.now();
       // The account may have connected or changed since the check above: once more, before anything is sent. No account: refused.
-      if(require('./ai-models.cjs').decisionMaker(this.config)==='ai'){const m=this.agentModel('trading').openaiModel;if(this.reviewDryRunMissing(m,{unknown:true})){this.noteClaudeRefusal({code:'CLAUDE_TRADING_DRY_RUN',text:this.reviewDryRunText(m)});throw new Error('CLAUDE_TRADING_BLOCKED');}}
+      if(require('./ai-models.cjs').decisionMaker(this.config)==='ai'){const m=this.agentModel('trading').openaiModel;if(this.reviewDryRunMissing(m,{unknown:true})){this.noteClaudeRefusal({code:'CLAUDE_TRADING_DRY_RUN',text:this.reviewDryRunText(m)});throw Object.assign(new Error('CLAUDE_TRADING_BLOCKED'),{reviewGate:true});}}
+      // Not refused by either check, or not a Claude review: a refusal from now on is a new one, and is said again.
+      this.claudeRefusalShown=null;
       // Token saving: an unchanged scheduled review is skipped before any provider call.
       const saver=require('./token-saver.cjs');const hash=saver.fingerprint(context);
       this.noteSessions(context);
@@ -1589,6 +1596,7 @@ class Automation {
           const reserve=require('./ai-models.cjs').reservation(modelConfig,providerContext,{...options,maxBytes:require('./ai-models.cjs').reviewRefusalLimit(options,modelConfig)});
           const day=seoulDate();
           const callId=randomUUID(),record={reviewId:id,model:modelConfig.openaiModel,reasoningEffort:modelConfig.reasoningEffort,reservedMicro:reserve,status:'pending',timestamp:Date.now()};
+          this.refusedReserve=this.budgetBlocked(modelConfig.openaiModel,reserve)?{model:modelConfig.openaiModel,reserve}:null;
           this.reserveCall(modelConfig,reserve,callId,day,JSON.stringify(record));
           try{const response=await this.decisionWithRetry(providerContext,options);if(this.cacheHourReview?.id===id)this.cacheHourReview.ok=true;require('./ai-accounting.cjs').settle(this.db,'ai_usage',day,callId,response,'completed');return {...response,model:response.model??modelConfig.openaiModel};}
           catch(error){require('./ai-accounting.cjs').settle(this.db,'ai_usage',day,callId,error,'failed-or-uncertain');throw error;}
@@ -1661,7 +1669,11 @@ class Automation {
       // D-3: the first completed review on Claude ends the wait; automatic reviews continue.
       if(this.vendorOf(this.agentModel('trading').openaiModel)==='anthropic'&&this.claudeFirstReview()?.state==='pending'){const fr=this.claudeFirstReview();this.setClaudeFirstReview({...fr,state:'done',doneAt:Date.now()});this.claudeFirstShown=false;this.log(randomUUID(),'System','First Claude review completed',`Automatic reviews on ${require('./ai-models.cjs').displayName(this.agentModel('trading').openaiModel)} continue at your interval.`);}
       this.noteReviewOutcome(null);this.lastRun=Date.now();this.lastStart=startedAt;this.reviewStart=startedAt;this.lastSuccess=this.lastRun;this.guardrails.succeeded();this.lastError=null;this.failedInput=null;this.eventHold=null;this.lastErrorDetail=null;{const base=this.tradedBaselineQuotes(context.quotes);this.lastPrices=new Map(base.map(row=>[row.symbol,row.price]));this.watches.rebase(watchScope,base);this.tradedBaselines=new Map(this.reviewTraded??[]);}this.lastWatchScope=watchScope;this.log(id,'System','Review completed',result.usage?JSON.stringify(result.usage):'No provider tokens used.');if(result.metrics)this.log(id,'System','Research metrics',JSON.stringify(result.metrics));return review;
-    }catch(error){this.lastRun=Date.now();this.lastStart=this.lastRun;this.reviewStart=startedAt;if(this.cacheHourReview?.id===id&&!this.cacheHourReview.ok)this.keepAliveEntry=null;this.lastErrorAt=this.lastRun;this.lastError=require('./ai-errors.cjs').publicCode(error)??(['AI_NOT_CONNECTED','AI_BUDGET_EXHAUSTED','EXTERNAL_DECISION_REQUIRED','PROVIDER_REQUEST_FAILED','AI_REQUEST_FAILED','DATA_SHARING_NOT_ENABLED','KIS_TRADING_DISABLED','STALE_DECISION','SESSION_CLOSED','AUTH_FAILED','RATE_LIMITED','REQUEST_FAILED','BROKER_REJECTED','FEATURE_UNAVAILABLE','INCOMPLETE_BALANCE'].includes(error.message)?error.message:'REVIEW_FAILED');this.lastErrorDetail=require('./ai-errors.cjs').detail(this.lastError,stage,error)+require('./ai-errors.cjs').sizeDetail(error);
+    }catch(error){this.lastRun=Date.now();this.lastStart=this.lastRun;this.reviewStart=startedAt;
+      // The second dry-run check is a gate, as the first is: not a failed review (no "Review failed", no failure count). The
+      // attempt still counts for the timing above, since it read the account.
+      if(error?.reviewGate){if(entryEvidence){this.restoreEvents(watchScope,entryEvidence);this.holdEvents(watchScope,require('./size-retry.cjs').eventKeys(entryEvidence),Date.now()+EVENT_RETRY_MS);}throw new Error(error.message);}
+      if(this.cacheHourReview?.id===id&&!this.cacheHourReview.ok)this.keepAliveEntry=null;this.lastErrorAt=this.lastRun;this.lastError=require('./ai-errors.cjs').publicCode(error)??(['AI_NOT_CONNECTED','AI_BUDGET_EXHAUSTED','EXTERNAL_DECISION_REQUIRED','PROVIDER_REQUEST_FAILED','AI_REQUEST_FAILED','DATA_SHARING_NOT_ENABLED','KIS_TRADING_DISABLED','STALE_DECISION','SESSION_CLOSED','AUTH_FAILED','RATE_LIMITED','REQUEST_FAILED','BROKER_REJECTED','FEATURE_UNAVAILABLE','INCOMPLETE_BALANCE'].includes(error.message)?error.message:'REVIEW_FAILED');this.lastErrorDetail=require('./ai-errors.cjs').detail(this.lastError,stage,error)+require('./ai-errors.cjs').sizeDetail(error);
       // B(2), 2026-11-19: a failure from a KIS request names its code, KIS's own code and the request, whatever the review's
       // code shows (01:22 read only "REVIEW_FAILED · Stage: Account data"). App codes only; no reply text.
       // Order-rule audit item 13: a STOP code from the order path says why, in words (activity-today.cjs).

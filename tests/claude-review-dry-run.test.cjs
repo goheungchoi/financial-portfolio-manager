@@ -60,6 +60,37 @@ test('an account that connects or changes while the account data is read is chec
   const off=world(OPUS);off.conn.connected=false;assert.notEqual(await off.review('User request'),null);assert.deepEqual(off.ops,[]);assert.equal(off.a.reviewDryRunNeeded(),null,'no account: Home asks for the connection, not a dry run');
 });
 
+test('a refusal by the second check alone is said once, and again only after a review has passed both',async()=>{
+  const w=world(OPUS),tag=w.a.accountTag.bind(w.a),read=w.a.assembleReviewContext.bind(w.a);let late=false;w.a.accountTag=()=>late?null:tag();
+  w.a.assembleReviewContext=async x=>{const r=await read(x);late=false;return r;};const run=async()=>{late=true;return w.review('User request');};const said=()=>w.alerts.filter(([id])=>id==='claude-review-CLAUDE_TRADING_DRY_RUN').length;
+  w.a.config.maxConsecutiveFailures=2;w.a.config.enabled=true;let trips=0;w.a.trip=()=>{trips++;};const from=Date.now();
+  for(let i=0;i<3;i++)assert.equal(await run(),'CLAUDE_TRADING_BLOCKED');assert.equal(said(),1);
+  assert.ok(!w.logs.some(l=>l.title==='Review failed'),'a gate, not a failed review');assert.equal(trips,0);assert.equal(w.a.guardrails.failed(),1,'none counted before this one');w.a.guardrails.succeeded();
+  assert.ok(!w.a.lastErrorAt&&!w.a.lastError);assert.ok(w.a.lastRun>=from,'the attempt counts for the timing');assert.equal(w.a.busy,false);
+  assert.equal(w.logs.filter(l=>l.title==='Claude review not started').length,1);assert.equal(w.sent(),0);
+  dryRun(w.db,OPUS);assert.equal(await run(),null);assert.equal(said(),1);w.conn.account='second';await run();assert.equal(said(),2,'a new refusal after a passed review');
+});
+
+test('events that started a review the second check refuses are kept and held, as at the first',async()=>{
+  const w=world(OPUS),tag=w.a.accountTag.bind(w.a),read=w.a.assembleReviewContext.bind(w.a);let late=true;w.a.accountTag=()=>late?null:tag();w.a.assembleReviewContext=async x=>{const r=await read(x);late=false;return r;};
+  const kept=[],held=[];w.a.restoreEvents=(s,e)=>kept.push(e);w.a.holdEvents=(s,k,until)=>held.push(until);const evidence={kind:'agent',events:[]};w.a.triggerEvidence=evidence;
+  assert.equal(await w.review('Agent trigger'),'CLAUDE_TRADING_BLOCKED');
+  assert.deepEqual(kept,[evidence]);assert.equal(held.length,1);assert.ok(held[0]>Date.now());
+});
+
+test('a review on a GPT model or on the local rules also ends the quiet: the same refusal is said again after it',async()=>{
+  for(const away of [a=>{a.config.openaiModel='gpt-6-sol';},a=>{a.config.provider='local';}]){const w=world(OPUS);const said=()=>w.alerts.filter(([id])=>id==='claude-review-CLAUDE_TRADING_DRY_RUN').length;
+    await w.review('User request');await w.review('User request');assert.equal(said(),1);const back={openaiModel:w.a.config.openaiModel,provider:w.a.config.provider};
+    away(w.a);assert.equal(await w.review('User request'),null);Object.assign(w.a.config,back);assert.equal(await w.review('User request'),'CLAUDE_TRADING_BLOCKED');assert.equal(said(),2);}
+});
+
+test('a real review the budget refuses is remembered, so Home does not say reviews are active just above the least one',async()=>{
+  const w=world(OLD);dryRun(w.db,OLD);assert.equal(await w.review('User request'),null);const reserve=JSON.parse(w.db.prepare("SELECT payload FROM ai_calls WHERE id NOT LIKE 'd%-c'").get().payload).reservedMicro,least=M.reservation(w.a.config);assert.ok(reserve>least);
+  w.a.config.anthropicUnlimitedBudget=false;w.a.config.anthropicUSDPerDay=1;w.a.vendorUsage=()=>({calls:0,reservedMicro:1e6-reserve+1});const sent=w.sent();
+  assert.equal(w.a.emergencyBlock(),null,'not known before one is refused');assert.equal(await w.review('Emergency loss response'),'REVIEW_FAILED');assert.equal(w.a.lastError,'AI_BUDGET_EXHAUSTED');assert.equal(w.sent(),sent);
+  assert.equal(w.a.emergencyBlock()?.why,'limit');w.a.config.anthropicUSDPerDay=2;assert.equal(w.a.emergencyBlock(),null,'a raised limit counts at once');
+});
+
 test('a mock account\'s dry run does not open the live account: the keys are the KIS client\'s own',async()=>{
   const reply=body=>new Response(JSON.stringify(body),{headers:{tr_cont:''}});
   const key=async environment=>{const c=new KisReadOnlyClient({environment,appKey:'fixture-key',appSecret:'fixture-secret',accountNumber:'12345678',accountProductCode:'01'},async url=>url.endsWith('/oauth2/tokenP')?reply({access_token:'t',expires_in:3600}):reply({rt_cd:'0',output1:[],output2:[{dnca_tot_amt:'500',tot_evlu_amt:'800'}]}),async()=>{});return (await c.getBalance()).accountKey;};
