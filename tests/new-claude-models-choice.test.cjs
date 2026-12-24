@@ -116,7 +116,7 @@ test('M3: after the first refusal the held model gets no automatic request, one 
   for(let i=0;i<3;i++)await assert.rejects(a.buildNarrative('Scheduled'),/PROVIDER_WAIT/);assert.equal(sent.length,1,'not asked again');
   assert.equal(alerts.length,1);assert.match(alerts[0][1],/^Claude Opus 5\.6 is held: your Anthropic account is set to keep no data\. Held: the market narrative\. Reviews still run\. To clear it, choose another model; or allow 30-day data retention .* then stop and start auto trading or import your Anthropic key again\.$/);assert.equal(logs.filter(l=>l.title==='AI model held').length,1);
   assert.equal(a.providerWaitFor(SONNET),0);assert.equal(a.providerWaitFor(OLD),0);assert.equal(a.providerWaitFor('gpt-6-sol'),0);await a.compactResearch('r',{items:['x']});assert.equal(sent.at(-1).model,SONNET);
-  const [h]=a.getState().modelHolds;assert.equal(h.model,OPUS);assert.deepEqual(h.agents,['narrative']);assert.equal(h.summary,alerts[0][1],'Home says the same');assert.deepEqual(a.getState().providerWait,[],'not a wait of the whole provider');
+  const [h]=a.getState().modelHolds;assert.equal(h.model,OPUS);assert.deepEqual(h.agents,['narrative']);assert.equal(h.summary,alerts[0][1],'Home says the same');assert.equal(a.emergencyDetail(),'Emergency loss-reduction reviews are active.','only the narrative is held');assert.deepEqual(a.getState().providerWait,[],'not a wait of the whole provider');
   // A restart keeps the hold.
   const again=clientWorld(first.db,[{refuse:RETENTION},NARR]);again.a.config.scope='paper';await assert.rejects(again.a.buildNarrative('Scheduled'),/PROVIDER_WAIT/);assert.equal(again.sent.length,0);
   // Your own request goes out: refused again, held on with no second alert; answered, the hold ends.
@@ -130,6 +130,8 @@ test('M3: a held trading model: automatic reviews wait with their events, yours 
   for(const t of ['Scheduled review','Emergency loss response'])await assert.rejects(a.review(t),/REVIEW_PROVIDER_WAIT/,t);assert.equal(ops.length,before);
   assert.match(alerts[0][1],/No automatic review runs until this is cleared, emergency loss reviews included\. Armed stops still work while auto trading runs\. Your loss-limit response is "Review more often", so reaching the daily loss limit does nothing meanwhile\. .*\(or run a review yourself\)\.$/);
   for(const [action,words] of [['block-buys',/The daily loss limit still blocks new AI buys\./],['stop',/The daily loss limit still stops auto trading\./]]){a.config.lossAction=action;assert.match(a.modelHoldWords(OPUS),words);assert.doesNotMatch(a.modelHoldWords(OPUS),/does nothing/);}a.config.lossAction='review';
+  // Home's "Daily loss limit reached" line does not promise emergency reviews while the trading model is held.
+  assert.equal(a.emergencyDetail(),'No emergency review can run: the trading model is held (see its line here).');
   a.sessionOpen=()=>true;a.lastErrorAt=Date.now()-60*60000;a.lastError='AI_DATA_RETENTION';a.checkAiAlerts();assert.equal(alerts.length,1,'the one alert covers the reviews it stops');
   assert.match(a.providerWaitText(OPUS,Date.now()),/^Claude Opus 5\.6 is held:/);
   a.configure({eventTolerancePct:4});assert.ok(a.modelHold(OPUS),'an unrelated setting changes nothing');

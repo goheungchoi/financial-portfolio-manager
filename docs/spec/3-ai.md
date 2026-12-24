@@ -1363,9 +1363,18 @@ call's share after release is an open item (project memory "Review cost").
 session —
 
 - one alert per outage: at the first failure for used-up credit or an unfamiliar 429 code, at the third failure in a
-  row otherwise ("AI reviews are failing: … Stops and loss limits still run.");
+  row otherwise ("AI reviews are failing: … <`lossWords`>"; when the trading reviews do not use the failing company it names
+  the agents that do, "Scout calls are failing: …", and leaves out the last completed review; `failingCalls`);
 - one alert when no review has completed for 30 minutes of an open session after a failed attempt;
-- one recovery notice after an alerted outage ("AI reviews are running again: …").
+- each of these, the Console line of a wait and Home's item end with `lossWords`: "Armed stops still work while auto trading
+  runs.", then for used-up credit "Emergency loss reviews wait too." or for a rate wait "Emergency loss reviews are still
+  tried, less often.", then by `lossAction`: `block-buys` "The daily loss limit still blocks new AI buys."; `stop` "The daily
+  loss limit still stops auto trading."; `review` "Your loss-limit response is "Review more often", so reaching the daily
+  loss limit does nothing meanwhile." (or "until a review completes" on a rate wait or a stall). While anything stops
+  emergency reviews (`emergencyBlock`: a held trading model, a Claude review that cannot start, used-up credit, the format
+  backoff) each of these texts says they wait. Otherwise a failure of a company the trading reviews do not use says "The
+  daily loss limit works as usual."; a held model's phone alert still in the queue is sent with the words of that moment;
+- one recovery notice after an alerted outage ("AI reviews are running again: …", or the agents' calls as above).
 
 Also alerted: "Claude review not started: …" once per cause (`:705`), "Claude dry run advised" (`:717`), guardrail
 trips (`trip`, `:324`), the alert trial's end (`:1370`). The attention panel lists a provider wait as

@@ -4,7 +4,7 @@ class Notifications {
     this.db=db;this.provider=provider;this.getConfig=getConfig;this.desktop=desktop;this.busy=false;
     db.exec('CREATE TABLE IF NOT EXISTS notification_outbox(id TEXT PRIMARY KEY,message TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,nextAt INTEGER NOT NULL,delivered INTEGER NOT NULL DEFAULT 0);');
     try{db.exec('ALTER TABLE notification_outbox ADD COLUMN payload TEXT');}catch{}try{db.exec('ALTER TABLE notification_outbox ADD COLUMN createdAt INTEGER');}catch{}
-    this.seen=new Map();this.startedAt=Date.now();this.render=null;
+    this.seen=new Map();this.startedAt=Date.now();this.render=null;this.renew=null;
   }
   observe(orders) {
     for(const order of orders) {
@@ -37,7 +37,7 @@ class Notifications {
       // Snapshots older than 30 minutes are sent as text only; the chart would no longer be current.
       const snapshot=row.payload?JSON.parse(row.payload):null;let image=null;
       if(snapshot?.chart&&this.render&&Date.now()-snapshot.now<1800000)try{image=await this.render(snapshot.chart);}catch{}
-      const request=snapshot?{message:row.message,embed:require('./phone-snapshot.cjs').discordEmbed(snapshot),...(image?{image}:{})}:{message:row.message};
+      const request=snapshot?{message:row.message,embed:require('./phone-snapshot.cjs').discordEmbed(snapshot),...(image?{image}:{})}:{message:(()=>{try{return this.renew?.(row.id)??row.message;}catch{return row.message;}})()};
       try{await this.provider.request('push',request);if(!this.disposed)this.db.prepare('UPDATE notification_outbox SET delivered=1 WHERE id=?').run(row.id);}
       catch{if(!this.disposed)this.db.prepare('UPDATE notification_outbox SET attempts=attempts+1,nextAt=? WHERE id=?').run(Date.now()+Math.min(3600000,30000*2**row.attempts),row.id);}
     }finally{this.busy=false;}

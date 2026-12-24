@@ -1372,7 +1372,7 @@ class Automation {
     const prev=this.providerBackoff(vendor);
     if(!error){if(prev.count||!prev.lastOkAt||now-prev.lastOkAt>60000)this.setProviderBackoff(vendor,{count:0,until:0,lastOkAt:now,...(prev.count?{lastOutage:{kind:prev.kind,firstAt:prev.firstAt,lastAt:prev.lastAt,failures:prev.failures,lastCode:prev.lastCode,endedAt:now}}:prev.lastOutage?{lastOutage:prev.lastOutage}:{})});
       // R3: one recovery notice, only after an outage that was alerted.
-      if(prev.count&&prev.alertedAt){const hm=t=>new Date(t).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit',timeZone:'Asia/Seoul'});const message=`AI reviews are running again: ${VENDOR_NAMES[vendor]??vendor} failed from ${hm(prev.firstAt)} to ${hm(prev.lastAt)} KST (${prev.failures??prev.count} attempt${(prev.failures??prev.count)===1?'':'s'}).`;
+      if(prev.count&&prev.alertedAt){const hm=t=>new Date(t).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit',timeZone:'Asia/Seoul'});const message=`${this.failingCalls(vendor)} running again: ${VENDOR_NAMES[vendor]??vendor} failed from ${hm(prev.firstAt)} to ${hm(prev.lastAt)} KST (${prev.failures??prev.count} attempt${(prev.failures??prev.count)===1?'':'s'}).`;
         this.log(randomUUID(),'System','AI provider recovered',message);try{this.notify?.(`ai-recovered:${vendor}:${prev.firstAt}`,message);}catch{}}
       return;}
     const kind=this.providerWaitKind(error);if(!kind)return;const p=error.providerError??null;
@@ -1382,7 +1382,7 @@ class Automation {
     this.setProviderBackoff(vendor,{...prev,count,kind,firstAt:prev.count?prev.firstAt:now,lastAt:now,until:now+wait,failures:(prev.count?prev.failures??0:0)+1,lastCode:/^[A-Z_]{3,40}$/.test(error.message)?error.message:'AI_REQUEST_FAILED',
       ...(p?{lastRefusal:{status:p.status,...(p.errorCode?{errorCode:p.errorCode}:{}),...(p.errorType?{errorType:p.errorType}:{}),...(p.requestId?{requestId:p.requestId}:{}),...(p.message?{message:p.message}:{}),...(Number.isInteger(p.retryAfterSec)?{retryAfterSec:p.retryAfterSec}:{})}}:{lastRefusal:null}),retryAfterSec:Number.isInteger(p?.retryAfterSec)?p.retryAfterSec:null});
     // R3: one console line when a wait starts or grows (a retry inside one call does not add one), with its reason and next try.
-    if(!same){const b=this.providerBackoff(vendor),why=this.providerReason(vendor,b);this.log(randomUUID(),'System',count===1?'AI provider wait':'AI provider wait longer',`${why.text} (${why.code}). Automatic AI calls to ${VENDOR_NAMES[vendor]??vendor} wait until ${new Date(b.until).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit',timeZone:'Asia/Seoul'})} KST (failure ${count} in a row). Your own requests still run; stops and loss limits continue.`);}
+    if(!same){const b=this.providerBackoff(vendor),why=this.providerReason(vendor,b);this.log(randomUUID(),'System',count===1?'AI provider wait':'AI provider wait longer',`${why.text} (${why.code}). Automatic AI calls to ${VENDOR_NAMES[vendor]??vendor} wait until ${new Date(b.until).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit',timeZone:'Asia/Seoul'})} KST (failure ${count} in a row). Your own requests still run. ${this.lossWords(kind,vendor)}`);}
   }catch{}}
   // When automatic calls to this provider may run again (0: now). An emergency review waits at most max(Retry-After,
   // 2 min) after the last failure of a rate wait, without growth; for used-up credit it waits like the rest.
@@ -1414,13 +1414,13 @@ class Automation {
     const hm=t=>new Date(t).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit',timeZone:'Asia/Seoul'}),at=t=>t?hm(t)+' KST':'none today';const last=this.lastCompletedReviewAt();let alerted=false;
     for(const vendor of Object.keys(VENDOR_NAMES)){const b=this.providerBackoff(vendor);if(!b.count)continue;if(b.alertedAt&&b.alertedAt>=b.firstAt){alerted=true;continue;}const why=this.providerReason(vendor,b);
       if(!(b.kind==='quota'||why.unknown||b.count>=3))continue;
-      const message=`AI reviews are failing: ${why.text} (${why.code}) since ${hm(b.firstAt)} KST; last completed review ${at(last)}. ${b.kind==='quota'?'Add credit or raise the limit on the provider account.':`Next try ${hm(b.until)} KST.`} Stops and loss limits still run.`;
+      const message=`${this.failingCalls(vendor)} failing: ${why.text} (${why.code}) since ${hm(b.firstAt)} KST${this.tradingUses(vendor)?`; last completed review ${at(last)}`:''}. ${b.kind==='quota'?'Add credit or raise the limit on the provider account.':`Next try ${hm(b.until)} KST.`} ${this.lossWords(b.kind,vendor)}`;
       this.setProviderBackoff(vendor,{...b,alertedAt:now});alerted=true;this.log(randomUUID(),'System','AI provider alert',message+(b.lastRefusal?.message?` Message: ${b.lastRefusal.message}`:''));try{this.notify?.(`ai-outage:${vendor}:${b.firstAt}`,message);}catch{}}
     // A held trading model was alerted when it was held: no second alert for the reviews it stops.
     if(require('./ai-models.cjs').decisionMaker(this.config)==='ai'&&this.modelHold(this.agentModel('trading').openaiModel)?.alertedAt)alerted=true;
     if(!(this.lastErrorAt>(this.lastSuccess||0)))this.stallFrom=null;else this.stallFrom??=this.lastErrorAt;
     if(!alerted&&this.stallFrom&&now-this.stallFrom>=30*60000&&now-(last??0)>=30*60000&&this.stallAlertedFor!==this.stallFrom){this.stallAlertedFor=this.stallFrom;
-      const message=`No AI review has completed for 30 minutes while ${open.map(m=>m==='US'?'the U.S. market':'the Korean market').join(' and ')} is open (last completed review ${at(last)}; last error ${this.lastError??'unknown'}). Stops and loss limits still run.`;
+      const message=`No AI review has completed for 30 minutes while ${open.map(m=>m==='US'?'the U.S. market':'the Korean market').join(' and ')} is open (last completed review ${at(last)}; last error ${this.lastError??'unknown'}). ${this.lossWords('stall')}`;
       this.log(randomUUID(),'System','AI review alert',message);try{this.notify?.(`ai-stalled:${this.stallFrom}`,message);}catch{}}
   }catch{}}
   providerWaitFor(model,opts={}){let vendor;try{vendor=this.vendorOf(model);}catch{return 0;}if(!vendor)return 0;
@@ -1438,12 +1438,41 @@ class Automation {
     const alert=!h.alertedAt&&this.agentsOn(model).length>0;if(held&&!alert)return;this.setProviderBackoff('hold:'+model,alert?{...h,alertedAt:now}:h);
     const text=this.modelHoldWords(model);
     this.log(randomUUID(),'System','AI model held',text);if(alert)try{this.notify?.(`ai-model-held:${model}:${h.heldAt}`,text);}catch{}}catch{}}
-  // What a hold stops, in the user's own settings, and how it ends. A held trading model runs no automatic review, so the loss
-  // limit does only what lossAction does without one: with "Review more often" (the default) that is nothing.
+  // What still protects the account while automatic reviews fail or wait, in the user's own settings: the one sentence of every
+  // such alert. The loss limit then does only what lossAction does without a review: with "Review more often" (the default)
+  // that is nothing. Emergency reviews wait for used-up credit ('quota') and a held model ('held'); on a rate wait ('rate') they
+  // are still tried at most max(Retry-After, 2 min) apart (providerWaitUntil), and in a stall ('stall') as usual.
+  // vendor: whose failure it is; one the trading reviews do not use takes nothing from the loss limit.
+  // 'format': automatic reviews paused after answers that did not fit. Whatever the failure told about, a state that stops
+  // emergency reviews now (emergencyBlock) is said.
+  lossWords(kind,vendor=null){const stops='Armed stops still work while auto trading runs.',block=this.emergencyBlock();if(vendor&&!this.tradingUses(vendor)&&!block)return stops+' The daily loss limit works as usual.';
+    const wait=Boolean(block)||['quota','held','format'].includes(kind);
+    const waits=kind==='held'?'':wait?' Emergency loss reviews wait too.':kind==='rate'?' Emergency loss reviews are still tried, less often.':'';
+    const loss={'block-buys':'The daily loss limit still blocks new AI buys.',stop:'The daily loss limit still stops auto trading.'}[this.config.lossAction]
+      ??`Your loss-limit response is "Review more often", so reaching the daily loss limit does nothing ${wait?'meanwhile':'until a review completes'}.`;
+    return stops+waits+' '+loss;}
+  // What stops an emergency review right now, or null: {why, text (Home's line)}. The lasting causes first. Never throws.
+  emergencyBlock(){try{const ai=require('./ai-models.cjs').decisionMaker(this.config)==='ai';
+      if(ai){if(this.modelHoldState().some(h=>h.agents.includes('trading')))return {why:'held',text:'No emergency review can run: the trading model is held (see its line here).'};
+        const refusal=this.vendorOf(this.agentModel('trading').openaiModel)==='anthropic'?this.claudeTradingRefusal(this.config):null;
+        if(refusal)return {why:'refused',text:refusal.code==='CLAUDE_TRADING_DRY_RUN'?'No emergency review can run: the trading model needs a dry run (see its line here).':`No emergency review can run. ${refusal.text}`};
+        if(this.providerWaitState().some(w=>w.kind==='quota'&&this.tradingUses(w.vendor)))return {why:'quota',text:'Emergency reviews wait: the AI credit or spend limit is used up (see its line here).'};}
+      if(this.reviewBackoffState())return {why:'format',text:'Emergency reviews wait: automatic reviews are paused after repeated failures (see its line here).'};
+    }catch{}return null;}
+  // Whose calls a failure of this company stops, for the start of a sentence: the reviews, or the agents that use it.
+  failingCalls(vendor){if(this.tradingUses(vendor))return 'AI reviews are';const names={scout:'scout',narrative:'market narrative',compacting:'context compacting',reflection:'reflection'};
+    const all=Object.entries(require('./agent-models.cjs').agentModels(this.config)).filter(([a,m])=>names[a]&&this.vendorOf(m.openaiModel)===vendor).map(([a])=>a);
+    const on=all.filter(a=>!(a==='reflection'&&this.config.reflectionEnabled!==true||a==='narrative'&&this.config.narrativeEnabled===false)),list=(on.length?on:all).map(a=>names[a]);
+    if(!list.length)return 'AI calls are';const text=list.length>1?list.slice(0,-1).join(', ')+' and '+list.at(-1):list[0];return text[0].toUpperCase()+text.slice(1)+' calls are';}
+  // The text of a queued alert as of its sending: a held model's follows the settings meanwhile; null keeps the stored one.
+  alertText(id){try{const m=/^ai-model-held:([a-z0-9-]+):(\d+)$/.exec(id);const h=m&&this.modelHold(m[1]);return h&&h.heldAt===Number(m[2])?this.modelHoldWords(m[1]):null;}catch{return null;}}
+  tradingUses(vendor){return require('./ai-models.cjs').decisionMaker(this.config)==='ai'&&this.vendorOf(this.agentModel('trading').openaiModel)===vendor;}
+  // Home's "Daily loss limit reached" line: whether an emergency review can run now.
+  emergencyDetail(){return this.emergencyBlock()?.text??'Emergency loss-reduction reviews are active.';}
+  // What a hold stops, in the user's own settings, and how it ends.
   modelHoldWords(model){const agents=this.agentsOn(model),trading=agents.includes('trading')&&require('./ai-models.cjs').decisionMaker(this.config)==='ai';
-    const loss={'block-buys':'The daily loss limit still blocks new AI buys.',stop:'The daily loss limit still stops auto trading.'}[this.config.lossAction]??'Your loss-limit response is "Review more often", so reaching the daily loss limit does nothing meanwhile.';
     const names={scout:'the scout',narrative:'the market narrative',compacting:'context compacting',reflection:'reflection'};
-    const stops=trading?`No automatic review runs until this is cleared, emergency loss reviews included. Armed stops still work while auto trading runs. ${loss}`
+    const stops=trading?`No automatic review runs until this is cleared, emergency loss reviews included. ${this.lossWords('held')}`
       :agents.length?`Held: ${agents.map(a=>names[a]??a).join(', ')}. Reviews still run.`:'No agent uses it.';
     return `${require('./ai-models.cjs').displayName(model)} is held: your Anthropic account is set to keep no data. ${stops} To clear it, choose another model; or allow 30-day data retention for the workspace in the Claude Console, then stop and start auto trading or import your Anthropic key again${trading?' (or run a review yourself)':''}.`;}
   clearModelHolds(){try{for(const id of Object.keys(require('./ai-models.cjs').MODELS))if(this.modelHold(id))this.setProviderBackoff('hold:'+id,{count:0,until:0});}catch{}}
@@ -1460,7 +1489,7 @@ class Automation {
     if(code==null){if(this.reviewBackoff().count)this.setReviewBackoff({count:0,until:0,clearedAt:now});return;}
     if(!E.FORMAT_CODES.includes(code))return;const prev=this.reviewBackoff(),count=(prev.count??0)+1,until=count>=2?now+Math.min(6*3600000,15*60000*2**(count-2)):0;
     this.setReviewBackoff({count,until,lastAt:now,lastCode:code,lastRule:E.ruleDetail(error).trim().slice(0,220)||null});
-    if(until)this.log(randomUUID(),'System','Automatic reviews paused',`${count} reviews in a row failed on the response's format (${code}). Automatic reviews wait until ${new Date(until).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit',timeZone:'Asia/Seoul'})} KST. Your own review requests still run; order tracking, conditional orders and the loss guardrails continue.`);}
+    if(until)this.log(randomUUID(),'System','Automatic reviews paused',`${count} reviews in a row failed on the response's format (${code}). Automatic reviews wait until ${new Date(until).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit',timeZone:'Asia/Seoul'})} KST. Your own review requests still run; order tracking continues. ${this.lossWords('format')}`);}
   async review(trigger='User request',externalDecision) {
     if(!['User request','External agent'].includes(trigger)){const b=this.reviewBackoff();if(b.until>Date.now()){if(EVIDENCE_TRIGGERS.includes(trigger)&&this.triggerEvidence)this.restoreEvents(this.watchScope(),this.triggerEvidence);throw new Error('REVIEW_BACKOFF');}
       // The provider wait (fix R2): an automatic review does not call a provider that is waiting; its one-off events are
