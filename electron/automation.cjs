@@ -31,6 +31,13 @@ const SHORTFALL_WAIT=require('./short-rules.cjs').SHORTFALL_UNKNOWN_WORDS;
 // Hourly cache, stage C: the keep-alive is sent 55 minutes after the entry was written or renewed, at most 2 in a row without a
 // review; it reserves a read of 40,000 tokens and 100 output tokens at the model's rates (settled at the real usage).
 const KEEP_ALIVE_AFTER_MS=55*60000,KEEP_ALIVE_MAX=2;
+// Longer gaps (design 4, 2026-12-29): the most keep-alives between two reviews more than an hour apart, so that they cost at
+// most half of what they save. Rates per million tokens; the prefix's size cancels out. alive: a one-hour entry can be read
+// at the review's start, and the choice is to keep it or to write the instructions again (write): half of write / cached.
+// Otherwise it is written new at the one-hour rate instead of the five-minute rate, now and again at the next review: half
+// of (2 x write - write1h) / cached. At today's rates (0.2, 5, 8): 12 and 5. Never more than 12.
+const keepAliveMost=(model,alive)=>{const r=require('./ai-models.cjs').MODELS[model];if(!(r?.cached>0&&r.write>0&&r.write1h>0))return 0;
+  return Math.max(0,Math.min(12,Math.floor(0.5*(alive?r.write:2*r.write-r.write1h)/r.cached+1e-9)));};
 // Sectors S2: the sector assignment looks for work at most every 10 minutes.
 const SECTOR_CHECK_MS=10*60000;
 const keepAliveReserve=model=>{const r=require('./ai-models.cjs').MODELS[model];return r?Math.max(1000,Math.ceil(40000*(r.cached??r.input*0.1)+100*r.output)):10000;};
@@ -337,16 +344,16 @@ class Automation {
   // When the tick would start that review, for Home's next review time: per market with a waiting decision, its open session
   // (now, if its review has not run) or its next one, plus OPEN_REVIEW_DELAY_MS; the quote wait is not foreseen. clock: a
   // session clock (session-clock.cjs); without one (the tests' fixed hours) only the session open now.
-  openReviewAt(now,clock,rows=this.pending.waiting(this.watchScope())){if(this.config.scope==='paper'||!rows.length)return null;const {marketOf}=require('./pending-decisions.cjs');let best=null;
+  openReviewAt(now,clock,rows=this.pending.waiting(this.watchScope()),{reviewStart=this.reviewStart,lastRun=this.lastRun}={}){if(this.config.scope==='paper'||!rows.length)return null;const {marketOf}=require('./pending-decisions.cjs');let best=null;
     for(const m of require('./market-hours.cjs').marketsFor(this.config.scope)){const mine=rows.filter(p=>marketOf(p.symbol)===m);if(!mine.length)continue;
       // A row counts for a session only while it is still waiting when that review would start (review 1, item 2).
-      const due=s=>this.openKeys?.[m]!==`${m}:${s.startAt}`&&(this.reviewStart??0)<s.startAt&&mine.some(p=>p.createdAt<s.startAt&&p.expiresAt>s.startAt+OPEN_REVIEW_DELAY_MS);
+      const due=s=>this.openKeys?.[m]!==`${m}:${s.startAt}`&&(reviewStart??0)<s.startAt&&mine.some(p=>p.createdAt<s.startAt&&p.expiresAt>s.startAt+OPEN_REVIEW_DELAY_MS);
       const sessionAt=t=>clock?.session?clock.session(m,t):t===now&&this.sessionOpen(m,now)?this.currentSession(m,now):null;
       let s=sessionAt(now),at=null;if(s&&!this.sessionOpen(m,now))s=null;
       if(s&&due(s))at=s.startAt+OPEN_REVIEW_DELAY_MS;
       else if(clock?.session)for(const b of clock.boundaries(now,now+7*86400000,[m])){const n=clock.session(m,b);if(n&&n.startAt!==s?.startAt&&n.startAt>now){if(due(n))at=n.startAt+OPEN_REVIEW_DELAY_MS;break;}}
       if(at!=null)best=best==null?at:Math.min(best,at);}
-    return best==null?null:Math.max(best,now,this.lastRun+60000);}
+    return best==null?null:Math.max(best,now,lastRun+60000);}
   noteSessions(context){const {krOpen,seoulDay}=require('./market-hours.cjs');const kr=context?.environment==='kis-combined'?context.markets?.find(m=>m.market==='KR')?.marketSession:this.config.scope==='kis'?context?.marketSession:null;
     if(kr&&kr.open===false&&kr.status==='closed'&&krOpen(Date.now(),this.closedDays??=new Set()))this.closedDays.add(seoulDay(Date.now()));}
   // When the next scheduled review is due: while markets are closed, the pre-open review or the open itself.
@@ -360,38 +367,41 @@ class Automation {
     const at=mh.marketHours(this.config.scope,now,closed).markets.map(m=>{let s=now;if(m.open){for(let i=0;i<96&&mh.nextOpen(m.market,s,closed)<=s+60000;i++)s+=1800000;}return mh.nextOpen(m.market,s,closed);}).filter(t=>Number.isFinite(t)&&t>now);
     return at.length?Math.min(...at):null;}catch{return null;}}
   scheduleBase(){return this.lastStart>0?Math.min(this.lastStart,this.lastRun||this.lastStart):this.lastRun;}
-  nextReviewAt(){if(!this.config.enabled||!this.sessionArmed)return null;this.restoreClock();const emergency=this.emergencyState().active;
-    const chosen=this.reviewInterval.get(this.watchScope(),this.config,{lastStart:this.reviewStart}),slow=this.slowFactor(),interval=Math.max(60000,emergency?60000:chosen.minutes*60000*slow);
+  nextReviewAt(){if(!this.config.enabled||!this.sessionArmed)return null;this.restoreClock();return this.reviewTimeFrom({base:this.scheduleBase(),lastRun:this.lastRun,reviewStart:this.reviewStart});}
+  // The same from given clocks: base (the interval counts from it), lastRun (the 60-second rest) and reviewStart. keepMemo
+  // false: an estimate for a review still running (keepAliveBound), which leaves the kept answer alone.
+  reviewTimeFrom({base,lastRun,reviewStart,keepMemo=true}){const emergency=this.emergencyState().active;
+    const chosen=this.reviewInterval.get(this.watchScope(),this.config,{lastStart:reviewStart}),slow=this.slowFactor(),interval=Math.max(60000,emergency?60000:chosen.minutes*60000*slow);
     // A choice that ends before the review it would give (a longer one at an open, review 1 item 5; a shorter one at its hour
     // mark once a review has started since it was set, review 3): the tick measures against normal from its end, so the
     // review is due at max(end, start + normal), with the values of this moment; the rest and the order wait apply after.
     // A shorter choice with no review since it was set has no end here: it gives that review (start + choice).
-    const until=!emergency&&chosen.until&&Number.isFinite(chosen.normal)&&(chosen.minutes>chosen.normal||this.reviewStart>(chosen.updatedAt??0))?Date.parse(chosen.until):NaN;
-    const dueFrom=base=>Number.isFinite(until)&&until<base+interval?Math.max(until,base+Math.max(60000,chosen.normal*60000*slow)):base+interval;
-    if(emergency)return Math.max(Date.now(),dueFrom(this.scheduleBase()),this.lastRun+60000);
+    const until=!emergency&&chosen.until&&Number.isFinite(chosen.normal)&&(chosen.minutes>chosen.normal||reviewStart>(chosen.updatedAt??0))?Date.parse(chosen.until):NaN;
+    const dueFrom=()=>Number.isFinite(until)&&until<base+interval?Math.max(until,base+Math.max(60000,chosen.normal*60000*slow)):base+interval;
+    if(emergency)return Math.max(Date.now(),dueFrom(),lastRun+60000);
     // Part B (review interval, review 2): the time the tick really starts the next scheduled review, for every setting. The
     // tick runs one only while a session is open (unless "keep"), once the interval in force has passed since the start, a
     // minute after the last review, and once an order wait has ended or the open markets have changed since the review;
     // with "pre-open", the pre-open review runs at its window whatever the interval. Triggers and fills stay unforeseeable.
-    const mode=this.config.closedMarketReviews,gated=mode!=='keep',PRE=require('./market-hours.cjs').PRE_OPEN_MS,base=this.scheduleBase(),now=Date.now();
+    const mode=this.config.closedMarketReviews,gated=mode!=='keep',PRE=require('./market-hours.cjs').PRE_OPEN_MS,now=Date.now();
     const intervalAt=t=>Number.isFinite(until)&&t>=until?Math.max(60000,chosen.normal*60000*slow):interval;
     // The time as the interval alone gives it (cccfbe48), for when no open is found within a week (Part B review 1, item 3).
-    const plain=()=>{const due=Math.max(now,dueFrom(base),this.lastRun+60000);const defer=this.deferForPendingOrder(now);return defer?Math.max(due,defer.until):due;};
+    const plain=()=>{const due=Math.max(now,dueFrom(),lastRun+60000);const defer=this.deferForPendingOrder(now);return defer?Math.max(due,defer.until):due;};
     // Kept for at most a minute and dropped when the clock goes back (Part B review 1, item 2): within it, the answer is the
     // first time from now that qualifies and holds while nothing it reads changes.
     const environment=this.live?.getConnection?.()?.snapshot?.environment??'mock',closedDays=new Set([...(this.closedDays??[]),...(this.officialClosedDays?.()??[])]);
     let waiting=[];if(this.config.scope!=='paper')try{waiting=this.pending.waiting(this.watchScope());}catch{}
-    const key=JSON.stringify([mode,base,this.lastRun,this.reviewStart,this.preOpenKey??null,this.reviewSessionKey??null,this.config.scope,this.sessionOptions(),environment,[...closedDays],chosen.minutes,chosen.normal??null,chosen.until??null,chosen.updatedAt??null,slow,this.severalOpenNow?.()??false,this.pendingOrders(now).map(o=>[o.id,o.status,o.day??null]),waiting.map(p=>[p.id,p.symbol,p.createdAt]),this.openKeys??{}]);
-    const memo=this.nextReviewMemo;if(memo?.key===key&&now>=memo.made&&now-memo.made<60000&&now<memo.at)return memo.at;
+    const key=JSON.stringify([mode,base,lastRun,reviewStart,this.preOpenKey??null,this.reviewSessionKey??null,this.config.scope,this.sessionOptions(),environment,[...closedDays],chosen.minutes,chosen.normal??null,chosen.until??null,chosen.updatedAt??null,slow,this.severalOpenNow?.()??false,this.pendingOrders(now).map(o=>[o.id,o.status,o.day??null]),waiting.map(p=>[p.id,p.symbol,p.createdAt]),this.openKeys??{}]);
+    const memo=this.nextReviewMemo;if(keepMemo&&memo?.key===key&&now>=memo.made&&now-memo.made<60000&&now<memo.at)return memo.at;
     // Market hours from each market's session rows, read once (session-clock.cjs): the same answers as marketHours and
     // sessionKey, asked only at session boundaries (Part B review 1, item 1).
     const clock=this.marketClock({closedDays,environment});
     // The review at the open for waiting decisions, when it comes first (design 2026-12-21-open-review).
-    const opening=waiting.length?this.openReviewAt(now,clock,waiting):null;
-    const keep=at=>{if(opening!=null&&opening<at)at=opening;this.nextReviewMemo={key,at,made:now};return at;};
+    const opening=waiting.length?this.openReviewAt(now,clock,waiting,{reviewStart,lastRun}):null;
+    const keep=at=>{if(opening!=null&&opening<at)at=opening;if(keepMemo)this.nextReviewMemo={key,at,made:now};return at;};
     const preOpenOf=h=>mode==='pre-open'&&h.next&&this.preOpenKey!==`${h.next.market}:${h.next.at}`?Math.max(now,h.next.at-PRE):null;
     const hoursNow=clock.hours(now);if(gated&&!hoursNow.open&&hoursNow.next){const p=preOpenOf(hoursNow);if(p!=null)return keep(p);}
-    let t=Math.max(now,dueFrom(base),this.lastRun+60000),found=null;
+    let t=Math.max(now,dueFrom(),lastRun+60000),found=null;
     for(let i=0;i<32&&found==null;i++){
       if(t-base<intervalAt(t)){t=base+intervalAt(t);continue;}
       if(gated){const h=clock.hours(t);if(!h.open){if(!h.next)return keep(plain());const p=preOpenOf(h);if(p!=null){found=Math.max(t,p);break;}t=h.next.at;continue;}}
@@ -407,10 +417,39 @@ class Automation {
   // Hourly cache, stage B: whether a review starting at `startedAt` writes its instructions with the one-hour lifetime: on a
   // Claude trading model, with auto trading on and started, no loss-limit response running, a scheduled interval of an hour
   // or less (the agent's, doubled near the budget), and a market in scope with a session the app trades open when the next
-  // scheduled review starts (start + interval). Otherwise the five-minute lifetime, as before.
-  cacheHourFor(startedAt,model=this.config.openaiModel){try{if(this.vendorOf(model)!=='anthropic'||!this.config.enabled||!this.sessionArmed||this.config.scope==='paper')return false;
+  // scheduled review starts (start + interval); or, for a longer gap, when keep-alives can bridge it (keepAliveBound).
+  // Otherwise the five-minute lifetime, as before.
+  cacheHourFor(startedAt,model=this.config.openaiModel,most=this.keepAliveBound(startedAt,model)){return most>0;}
+  hourMarkFor(startedAt,model){try{if(this.vendorOf(model)!=='anthropic'||!this.config.enabled||!this.sessionArmed||this.config.scope==='paper')return false;
     if(this.emergencyState().active)return false;const interval=this.reviewInterval.get(this.watchScope(),this.config,{lastStart:this.reviewStart}).minutes*60000*this.slowFactor();if(!(interval>0&&interval<=3600000))return false;
     const at=startedAt+interval;return this.scoutMarkets().some(m=>this.sessionOpen(m,at));}catch{return false;}}
+  // How many keep-alives may follow a review started at startedAt: 2 as before when the next one is within the hour
+  // (hourMarkFor); for a longer gap (design 4) at most keepAliveMost, when all it takes can be sent; 0: no one-hour lifetime.
+  // The next review's time is an estimate (the AI may change its interval, an order wait may begin); keepAliveTick reads it
+  // again before each keep-alive. None after a failure, which turns them off until the app restarts (keepAliveOff). The entry
+  // can be read (alive) when a request of its review was answered or a keep-alive read it, and its hour has a minute left at
+  // the time the request leaves.
+  keepAliveBound(startedAt,model=this.config.openaiModel){if(this.hourMarkFor(startedAt,model))return KEEP_ALIVE_MAX;
+    try{if(this.vendorOf(model)!=='anthropic'||!this.config.enabled||!this.sessionArmed||this.config.scope==='paper'||this.keepAliveOff||this.emergencyState().active)return 0;
+      const next=this.reviewTimeFrom({base:startedAt,lastRun:startedAt,reviewStart:startedAt,keepMemo:false});if(!(next-startedAt>3600000))return 0;
+      const e=this.keepAliveEntry,alive=Boolean(e&&!e.stopped&&e.model===model&&(e.pings>0||this.cacheHourReview?.ok===true)&&Math.max(startedAt,Date.now())<Math.max(e.at,e.lastPingAt??0)+59*60000&&e.stamp===this.prefixStamp());
+      const most=keepAliveMost(model,alive),need=this.keepAlivesNeeded(startedAt,next,most);return need>0&&need<=Math.min(most,this.keepAliveCallsLeft())?most:0;}catch{return 0;}}
+  // The keep-alives from `from` (the entry written or renewed) to the review at `next`, one every 55 minutes; Infinity when
+  // more than most are needed or one falls where none may be sent (keepAliveAllowed).
+  keepAlivesNeeded(from,next,most){const n=Math.ceil((next-from)/KEEP_ALIVE_AFTER_MS)-1;if(n>most)return Infinity;
+    for(let i=1;i<=n;i++)if(!this.keepAliveAllowed(from+i*KEEP_ALIVE_AFTER_MS,next))return Infinity;return Math.max(0,n);}
+  // Not through the hours when every market the app trades is closed: a session open then, or the review within the hour.
+  keepAliveAllowed(at,next){return next-at<=3600000||this.scoutMarkets().some(m=>this.sessionOpen(m,at));}
+  // With a daily cap on Claude calls, keep-alives between longer gaps take at most a fifth of it.
+  keepAliveCallsLeft(){const l=vendorLimits(this.config,'anthropic');if(l.unlimitedCalls)return Infinity;
+    return Math.max(0,Math.floor(0.2*l.maxCallsPerDay)-this.db.prepare("SELECT COUNT(*) n FROM ai_calls WHERE day=? AND json_extract(payload,'$.kind')='keep-alive'").get(seoulDate()).n);}
+  // One line when the next review starts, for the keep-alives of a longer gap (the first had its own line);
+  // when they stopped before it, that and why.
+  noteKeepAlives(id,e){if(!(e?.most>KEEP_ALIVE_MAX&&e.pings>0))return;const usd=e.micro/1e6;
+    const why=e.stopped??(e.stamp!==this.prefixStamp()?'settings changed':Date.now()>=Math.max(e.at,e.lastPingAt??0)+3600000?'lapsed':null);if(!why&&e.pings<2)return;
+    const sum=`${e.pings} request${e.pings===1?'':'s'}${Number.isFinite(usd)?`, about $${usd.toFixed(usd<.1?3:2)} in all`:', cost not known'}`;
+    if(!why){this.log(id,'System','Kept the saved instructions until this review',sum+'.');return;}
+    this.log(id,'System','Keeping the saved instructions stopped',`${sum}, then stopped: ${{lapsed:'more than an hour passed without one','settings changed':'a setting changed',failed:'a request failed',wrote:'they had not been kept'}[why]??'a request could not be used'}. This review writes the instructions again.`);}
   // Hourly cache, stage C: what the instructions are made from (the settings and the account's exposure policy, which sets
   // the short-selling text). Any change since the entry was written: no keep-alive.
   prefixStamp(){let policy=null;try{policy=this.live?.exposure?.policy?.(this.live.identity())??null;}catch{}const {phoneControl:_phone,...config}=this.config;return JSON.stringify({config,policy});}
@@ -420,10 +459,13 @@ class Automation {
   // session the app trades open then; no review runs; the provider is not waiting; the daily budget and call cap allow it.
   // It is not a review: it reads no decision, stores no review, sets no review clock and never delays one.
   keepAliveTick(now=Date.now()){const e=this.keepAliveEntry;if(!e||e.stopped||this.keepAliveOff||this.keepAliveBusy||this.busy)return;
-    const base=Math.max(e.at,e.lastPingAt??0);if(now<base+KEEP_ALIVE_AFTER_MS||e.pings>=KEEP_ALIVE_MAX)return;if(now>=base+3600000){e.stopped='lapsed';return;}
+    const base=Math.max(e.at,e.lastPingAt??0),most=e.most??KEEP_ALIVE_MAX,longer=most>KEEP_ALIVE_MAX;if(now<base+KEEP_ALIVE_AFTER_MS||e.pings>=most)return;if(now>=base+3600000){e.stopped='lapsed';return;}
     const model=this.config.openaiModel;if(model!==e.model||this.vendorOf(model)!=='anthropic'||require('./ai-models.cjs').decisionMaker(this.config)!=='ai'||!this.config.enabled||!this.sessionArmed||this.config.scope==='paper')return;
     if(this.prefixStamp()!==e.stamp){e.stopped='settings changed';return;}
-    const next=this.nextReviewAt();if(!next||next<=now||next-now>3600000||!this.scoutMarkets().some(m=>this.sessionOpen(m,next)))return;
+    const next=this.nextReviewAt();if(!next||next<=now)return;
+    // A longer gap: this one may be sent now, and with those still to come the bound holds for the review as now expected.
+    if(longer){if(!this.keepAliveAllowed(now,next)||e.pings+1+this.keepAlivesNeeded(now,next,most)>most||this.keepAliveCallsLeft()<1)return;}
+    else if(next-now>3600000||!this.scoutMarkets().some(m=>this.sessionOpen(m,next)))return;
     if(this.providerWaitFor(model)||this.reviewDryRunMissing(model,{unknown:true}))return;const reserve=keepAliveReserve(model);if(this.budgetBlocked(model,reserve))return;
     this.keepAliveBusy=true;void this.keepAlive(e,model,reserve,base+3600000).catch(()=>{e.stopped??='unexpected';}).finally(()=>{this.keepAliveBusy=false;});}
   async keepAlive(e,model,reserve,deadline){const id=randomUUID(),day=seoulDate(),at=Date.now();
@@ -437,7 +479,7 @@ class Automation {
     if(r.skipped){this.releaseCall(model,reserve,id,day);e.stopped=r.skipped==='LATE'?'lapsed':String(r.skipped).toLowerCase();return;}
     try{require('./ai-accounting.cjs').settle(this.db,'ai_usage',day,id,r,'completed');}catch{}
     const usd=require('./ai-models.cjs').costDetails(r.model??model,r.usage)?.micro;const cost=Number.isFinite(usd)?`about $${(usd/1e6).toFixed(usd<100000?3:2)}`:'cost not known';
-    if(r.cache?.read>0&&!(r.cache.write>0)){e.pings++;e.lastPingAt=at;this.log(id,'Program','Kept the saved instructions for the next review',`${cost}. ${r.cache.read.toLocaleString('en-US')} tokens read from the saved instructions, none written.`);return;}
+    if(r.cache?.read>0&&!(r.cache.write>0)){e.pings++;e.lastPingAt=at;e.micro=(e.micro??0)+(Number.isFinite(usd)?usd:NaN);if(e.most>KEEP_ALIVE_MAX&&e.pings>1)return;this.log(id,'Program','Kept the saved instructions for the next review',`${cost}. ${r.cache.read.toLocaleString('en-US')} tokens read from the saved instructions, none written.`);return;}
     e.stopped='wrote';this.log(id,'System','Keeping the saved instructions stopped',`The request read ${(r.cache?.read??0).toLocaleString('en-US')} tokens and wrote ${(r.cache?.write??0).toLocaleString('en-US')}, so the saved instructions had not been kept (${cost}). No more of these until the next review writes them again.`);}
   // A keep-alive that sent nothing (skipped in the client): its reservation and its call are taken back, its row removed.
   // Follow-up 2: only a row still pending is taken back; an id never reserved, or a row already settled, changes nothing.
@@ -447,7 +489,7 @@ class Automation {
     this.db.prepare('UPDATE ai_usage_vendor SET calls=MAX(calls-1,0),reservedMicro=MAX(reservedMicro-?,0) WHERE day=? AND vendor=?').run(reserve,day,vendor);
     this.db.exec('COMMIT');return true;}catch{try{this.db.exec('ROLLBACK');}catch{}return false;}}
   // Why the keep-alive did or did not fire, for the runtime state (the planner reads it from the live record).
-  keepAliveView(){const e=this.keepAliveEntry;return {off:this.keepAliveOff??null,entry:e?{at:e.at,pings:e.pings,lastPingAt:e.lastPingAt,stopped:e.stopped??null}:null};}
+  keepAliveView(){const e=this.keepAliveEntry;return {off:this.keepAliveOff??null,entry:e?{at:e.at,most:e.most??KEEP_ALIVE_MAX,pings:e.pings,lastPingAt:e.lastPingAt,stopped:e.stopped??null}:null};}
   preOpenRan(hours=this.marketHours()){return Boolean(hours.next)&&this.preOpenKey===`${hours.next.market}:${hours.next.at}`;}
   // Near the daily AI budget, scheduled reviews run at twice the interval instead of stopping (tick and nextReviewAt).
   // The 80% slowdown follows the trading model's provider: its limits and its usage today (B1).
@@ -1592,7 +1634,7 @@ class Automation {
         this.replays.saveContext(id,providerContext);firstRequest=providerContext;
         const research=()=>require('./research-review.cjs').researchReview({context,model:selected,detail,watched:watchedIn(this.discovery,context),evidence:this.evidence,discovery:context.discovery?.enabled?{...(this.discovery.research?{get_company_research:this.researchFor({watchScope,trigger,emergency:emergency.active,gate,gateMode,id})}:{}),...(this.discovery.marketOverview?{get_market_overview:()=>this.discovery.marketOverview()}:{}),screen_market:args=>this.discovery.screen_market(args),search_securities:args=>this.discovery.search_securities(args),update_watchlist:args=>{if(this.disposed||revision!==this.revision||watchScope!==this.watchScope())throw new Error('STALE_DECISION');return this.discovery.update_watchlist(args);}}:null,setInterval:args=>{if(this.disposed||revision!==this.revision||watchScope!==this.watchScope())throw new Error('STALE_DECISION');return this.reviewInterval.set(watchScope,args,this.config,{heldMoves:this.heldMoves(context),nextOpenAt:this.nextRegularOpen(),lastStart:this.reviewStart});},setWatch:args=>{if(this.disposed||revision!==this.revision||watchScope!==this.watchScope())throw new Error('STALE_DECISION');return require('./not-held.cjs').withWatchNote(this.watches.set(watchScope,args,context),this.config.notHeldPriceReviews,args,this.heldNow());},actions:context.agentDesk?this.deskActions(watchScope,context,id,()=>{if(this.disposed||revision!==this.revision||watchScope!==this.watchScope())throw new Error('STALE_DECISION');},formulaUse):null,log:(kind,title,body)=>this.log(id,kind,title,body),compact:context.environment==='local-paper'||require('./ai-models.cjs').decisionMaker(this.config)!=='ai'?null:payload=>this.compactResearch(id,payload),request:async options=>{
           {const changed=this.staleReason(watchScope,revision,costRevision);if(changed)throw Object.assign(new Error('STALE_DECISION'),{detail:{changed}});}
-          const modelConfig={openaiModel:selected.openaiModel,reasoningEffort:selected.reasoningEffort};const n=reviewOrders;if(this.cacheHourReview?.id!==id){this.cacheHourReview={id,value:this.cacheHourFor(startedAt,modelConfig.openaiModel)};this.keepAliveEntry=this.cacheHourReview.value?{at:startedAt,pings:0,lastPingAt:null,model:modelConfig.openaiModel,stamp:this.prefixStamp()}:null;}options={...options,...modelConfig,validation,...(n>1?{moreOrders:n-1}:{})};options={...options,keepPrefix:true,...(this.cacheHourReview.value?{cacheHour:true}:{})};
+          const modelConfig={openaiModel:selected.openaiModel,reasoningEffort:selected.reasoningEffort};const n=reviewOrders;if(this.cacheHourReview?.id!==id){this.noteKeepAlives(id,this.keepAliveEntry);const most=this.keepAliveBound(startedAt,modelConfig.openaiModel);this.cacheHourReview={id,value:this.cacheHourFor(startedAt,modelConfig.openaiModel,most)};this.keepAliveEntry=this.cacheHourReview.value?{at:startedAt,pings:0,lastPingAt:null,model:modelConfig.openaiModel,stamp:this.prefixStamp()}:null;if(this.keepAliveEntry&&most>0)this.keepAliveEntry.most=most;}options={...options,...modelConfig,validation,...(n>1?{moreOrders:n-1}:{})};options={...options,keepPrefix:true,...(this.cacheHourReview.value?{cacheHour:true}:{})};
           const reserve=require('./ai-models.cjs').reservation(modelConfig,providerContext,{...options,maxBytes:require('./ai-models.cjs').reviewRefusalLimit(options,modelConfig)});
           const day=seoulDate();
           const callId=randomUUID(),record={reviewId:id,model:modelConfig.openaiModel,reasoningEffort:modelConfig.reasoningEffort,reservedMicro:reserve,status:'pending',timestamp:Date.now()};
@@ -1764,7 +1806,7 @@ class Automation {
     let bytes=null;try{const row=this.db.prepare("SELECT payload FROM events WHERE json_extract(payload,'$.title')='Review size' ORDER BY seq DESC LIMIT 1").get();const w=row?JSON.parse(JSON.parse(row.payload).body??'{}').wireBytes:null;if(Number.isInteger(w)&&w>0)bytes=w;}catch{}
     const first=M.reservationAt(cfg,Math.min(bytes??M.reviewRefusalLimit({},cfg),M.reviewRefusalLimit({},cfg)));// Haiku compacting H-1: the condensing figure is the compacting model's when it is a Claude model (Haiku or Opus).
     const comp=(()=>{try{const c=this.agentModel('compacting');return M.vendorOf(c.openaiModel)==='anthropic'?c:cfg;}catch{return cfg;}})();const compactUpTo=M.reservationAt(comp,400000,'compact');const upTo=M.reservationAt(cfg,M.reviewRefusalLimit({},cfg))+3*M.reservationAt(cfg,M.reviewRefusalLimit({continuation:[]},cfg));
-    const usd=m=>Math.round(m/1e4)/100;return {firstRequestUSD:usd(first),firstRequestBasis:bytes?`the latest review's first request, ${bytes.toLocaleString('en-US')} bytes`:'the first-request size limit',upToUSD:usd(upTo),requestsUpTo:4,compactUpToUSD:usd(compactUpTo),
+    const usd=m=>Math.round(m/1e4)/100;return {firstRequestUSD:usd(first),firstRequestBasis:bytes?`the latest review's first request, ${bytes.toLocaleString('en-US')} bytes`:'the first-request size limit',upToUSD:usd(upTo),requestsUpTo:4,compactUpToUSD:usd(compactUpTo),keepAliveUSD:usd(keepAliveReserve(model)),
       blocked:!limits.unlimitedBudget&&limits.maxUSDPerDay*1e6<first,limitUSD:limits.unlimitedBudget?null:limits.maxUSDPerDay};}
   // The card's figures and the gate are cached with stateCached: its key (historyVersion) holds the database's total
   // changes, the settings revision, the scope and the minute, so a finished dry run (a new dry_runs row), a new review

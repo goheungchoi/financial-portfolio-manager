@@ -1937,7 +1937,7 @@ One component serves both tabs. The U.S. tab passes `market="US"`; everything be
   - Row "Share KIS data with <name>": hint "Holdings, values and orders, sent with each request that uses this provider".
   - Row "Calls per day": hint "Today: <n>".
   - Row "Spending per day": hint "Today: $x.xx (local estimate)".
-  - Anthropic only: a dry-run reservation line "One dry run of up to <n> requests can reserve up to $x; the first request about $y." plus, when blocked, " The spending limit ($z) is below that, so a dry run cannot start until you raise it."; "Measured dry run: <date>, <n> requests, $x." or "Measured dry run: none yet on this account."; note "What Anthropic is used for now".
+  - Anthropic only: a dry-run reservation line "One dry run of up to <n> requests can reserve up to $x; the first request about $y." plus, when blocked, " The spending limit ($z) is below that, so a dry run cannot start until you raise it.", then (since 1.6.17) "Between reviews, each small request that keeps the saved instructions can reserve up to about $x more."; "Measured dry run: <date>, <n> requests, $x." or "Measured dry run: none yet on this account."; note "What Anthropic is used for now".
 - **Controls**:
   - "Test" (title "Lists the provider's models. Uses no tokens."): `testProviderKey(vendor)`; the result sentence shows under the row. Disabled without a key.
   - Switch "Share KIS data with <name>": applies at once (`configureRuntime({shareKisWithOpenAI})` or `{shareKisWithAnthropic}`).

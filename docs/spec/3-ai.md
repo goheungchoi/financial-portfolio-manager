@@ -981,6 +981,9 @@ under one text is never counted for another (`:56-58`).
    are shortened as below, against 208,000, only when what the round really holds does not fit. A review's Research metrics hold
    `droppedThinking` and `contextRewrites` (how often results were shortened), and Console says "Review size · reasoning
    dropped" once when Claude dropped any.
+   Known limits: with a first request near 92,000-96,000 bytes, the plan-correction request after a full review can still
+   shorten earlier results; and in a small review a single result is cut shorter than before 1.6.17 (space is kept for the
+   calls that may follow; the rest is read with a detail request).
    On **OpenAI** models, `context-fit.cjs` keeps follow-up requests under 140,000 bytes: older results (never the latest
    round) are condensed by the compacting model — "keeps every figure, date and refusal" — and, failing that, become
    references (`:1-6`). A round that still does not fit is not sent (`CONTINUATION_OVER_BUDGET`).
@@ -1158,6 +1161,19 @@ The size retry (`size-retry.cjs`) is about re-running a failed review, not about
   dry run always sends that form on Claude. The context block and the top-level mark stay five minutes, after them
   (Anthropic: a longer lifetime before a shorter one; at most 4 marks). The one-hour write is priced at its own rate
   from `usage.cache_creation.ephemeral_1h_input_tokens` (`normalizeUsage` `cacheWrite1hTokens`, `costDetails`).
+- **Longer gaps** (design 4, since 1.6.17): when the next scheduled review is more than an hour after the start,
+  `cacheHourFor` also says yes if keep-alives can bridge the gap (`keepAliveBound`). The next review's time is estimated
+  with the calculation Home uses (`reviewTimeFrom`), as if this review had just started. The most keep-alives between two
+  reviews (`keepAliveMost`) is the number that costs at most half of what is saved, from the model's own rates: 12 when a
+  one-hour entry can still be read at the review's start, 5 when it is written new (at today's rates; the size of the
+  instructions cancels out). Every one needed must be sendable: at its time a session the app trades is open, or the next
+  review is within 60 minutes (`keepAliveAllowed`); so none through the hours when every market the app trades is closed,
+  nor over a weekend, and then the lifetime stays five minutes. With a daily cap on Claude calls, keep-alives take at most
+  a fifth of it (`keepAliveCallsLeft`; checked for longer gaps only). After a failed keep-alive (`keepAliveOff`) longer
+  gaps keep the five-minute lifetime until the app restarts. An entry counts as readable when a request of its review was
+  answered or a keep-alive read it, and its hour has a minute left when the request leaves. Known limits: when the AI
+  lengthens its interval in the review that wrote the one-hour form, that write is paid and no keep-alive may follow; the
+  fifth counts every keep-alive of the day, also those of shorter gaps and failed ones.
 - **Sector assignment** (sectors S2, since 1.5.76; `sectors.cjs`, `automation.cjs` `sectorTick`/`assignSectors`, candidates from `main.cjs` `sectorCandidates`): an instrument held, in the scout plan or on the watchlist with no label of yours, no fixed-table result and no assignment made from the KIS category it has now (`needsAssignment`) is given a sector by the agent model for condensing (`agentModel('compacting')`), provider operation `classify` (Claude `structured` kind `classify`, timeout 60 s, output 4,000; OpenAI `classify`, prompt cache key `sector-classify-v1`). At most 20 a call (`CLASSIFY_LIMIT`) and 60 a day (`CLASSIFY_DAILY`, `sector_runs`); checked at most every 10 minutes; never while a review, a scout run or a keep-alive is in flight or background AI is paused; with that model's key, data-sharing switch and, on Claude, its dry run, as for condensing; not during its provider wait, and its own outcome never starts or extends one (`classify` is not one of the wrapper's noted operations). Sent (`classifyPayload`): the list of sectors and, per instrument, symbol, name, English name, listing, type, KIS's category and, for a fund, its index, structure and largest holdings (names and basket weights); nothing of the account. Instructions `CLASSIFY_INSTRUCTIONS` (classification only). Answer: `{items:[{symbol, sector (enum of the list and "Unclassified"), detail}]}`; only symbols asked, a sector of the list or "Unclassified" and a detail of at most 40 characters are kept (`parseClassification`). "Unclassified" (the instructions: "If neither tells you the sector, answer Unclassified; do not guess."), and a symbol the answer leaves out or gives in a dropped form, is stored as not told, so it is asked again only when its KIS category changes or you press Assign again; the editor line then reads "AI could not tell (<model>, <date>)". Stored in `sector_assignments` with its model, time and the KIS category it was made from; the resolver's cache for the symbol is cleared at once. One `ai_calls` row of kind `sectors` (budget and daily calls), one AI activity line "Sectors assigned"; a failure is said once ("Sector assignment failed") and tried again the next day, no alert. "Assign again" in the editor removes the stored assignment and looks for work at once.
 - **Keep-alive** (hourly cache, stage C, since 1.5.76): the Claude client keeps, in memory, the skeleton of the last
   review call it sent with the one-hour marks (everything but messages, `max_tokens` and the top-level mark, as the exact
@@ -1182,7 +1198,14 @@ The size retry (`size-retry.cjs`) is about re-running a failed review, not about
   the tokens read. A keep-alive whose usage shows a write stops for that entry (said once); a refusal or error stops
   keep-alives until the app restarts (`keepAliveOff`, said once), with no retry and no alert; its HTTP status and error
   type cross the worker (`provider-error-reply.cjs keepAliveDetail`). An entry past its hour is not pinged. The runtime
-  state's `keepAlive` says why one did or did not fire (`off`, and the entry's `pings`, `lastPingAt`, `stopped`).
+  state's `keepAlive` says why one did or did not fire (`off`, and the entry's `most`, `pings`, `lastPingAt`, `stopped`).
+  For a longer gap (above) the entry carries its own bound (`most`, 12 or 5) in place of 2, and the two conditions "due
+  within the hour" and "open then" give way to `keepAliveAllowed` and to the bound still holding for the next review as
+  now expected, read again before each one. The first keep-alive of such a chain has its line; the rest are summed in one,
+  "Kept the saved instructions until this review" (requests, cost), when the next review starts; when they
+  stopped before it, the line is "Keeping the saved instructions stopped" with the requests, the cost and why. Each reserves its own
+  cost, nothing is added to a review's reservation. Known and accepted: a restart of the app, any saved engine
+  setting (phone control apart), or the PC sleeping past the hour ends the chain, and the next review writes them again.
 - **Refused requests** (`:75-123`; `ai-accounting.cjs:8-15`): HTTP status and error type map to the app's fixed
   codes; a 4xx with a body and no usage was refused before the model ran, so it is settled at **zero cost** (status
   `refused`) but still counts as one call. The provider's message (key-redacted, ≤300 characters) is kept only
