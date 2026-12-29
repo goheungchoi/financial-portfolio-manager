@@ -139,17 +139,22 @@ function topBuyers(rows,key){return (Array.isArray(rows)?rows:[]).map(r=>({symbo
 // Sub-reads of one section: a failed one gives null and is kept with its part's name and codes, so a partial answer says
 // what is missing and a section where everything failed carries the reasons.
 const CODE=/^[A-Z][A-Z0-9_]{2,63}$/;
+// The part of a reply that holds the answer. Absent is a bad reply, never "nothing found"; an empty list or object is
+// an answer (what an empty answer may replace is decided in research-service.cjs, EMPTY).
+const rowsIn=v=>{if(!Array.isArray(v))throw new Error('INVALID_RESPONSE');return v;};
+const objectIn=v=>{if(!v||typeof v!=='object'||Array.isArray(v))throw new Error('INVALID_RESPONSE');return v;};
 function attempts(){const failed=[];return {failed,async read(part,task){try{return await task();}catch(error){const code=[error?.code,error?.message].find(c=>CODE.test(c??''))??'REQUEST_FAILED';failed.push({part,code,...(/^[A-Z0-9_-]{1,24}$/.test(error?.brokerCode??'')?{brokerCode:error.brokerCode}:{})});return null;}},
   missing(){return failed.length?{missing:failed}:{};},none(){return Object.assign(new Error('DATA_SOURCE_UNAVAILABLE'),{parts:failed,...(failed[0]?.brokerCode?{brokerCode:failed[0].brokerCode}:{})});}};}
 async function marketOverview(client){
   const q=(endpoint,tr,params)=>client.quotation(endpoint,tr,params);const tries=attempts(),attempt=tries.read;
-  const kospi=await attempt('KOSPI',()=>q('inquire-index-category-price','FHPUP02140000',{FID_COND_MRKT_DIV_CODE:'U',FID_INPUT_ISCD:'0001',FID_COND_SCR_DIV_CODE:'20214',FID_MRKT_CLS_CODE:'K',FID_BLNG_CLS_CODE:'0'}));
-  const kosdaq=await attempt('KOSDAQ',()=>q('inquire-index-price','FHPUP02100000',{FID_COND_MRKT_DIV_CODE:'U',FID_INPUT_ISCD:'1001'}));
-  const flows=(part,etc)=>attempt(part,()=>q('foreign-institution-total','FHPTJ04400000',{FID_COND_MRKT_DIV_CODE:'V',FID_COND_SCR_DIV_CODE:'16449',FID_INPUT_ISCD:'0000',FID_DIV_CLS_CODE:'1',FID_RANK_SORT_CLS_CODE:'0',FID_ETC_CLS_CODE:etc}));
+  const kospi=await attempt('KOSPI',async()=>{const body=await q('inquire-index-category-price','FHPUP02140000',{FID_COND_MRKT_DIV_CODE:'U',FID_INPUT_ISCD:'0001',FID_COND_SCR_DIV_CODE:'20214',FID_MRKT_CLS_CODE:'K',FID_BLNG_CLS_CODE:'0'});objectIn(body?.output1);return body;});
+  const sectorRows=kospi?await attempt('KOSPI sectors',async()=>rowsIn(kospi.output2)):null;
+  const kosdaq=await attempt('KOSDAQ',async()=>objectIn((await q('inquire-index-price','FHPUP02100000',{FID_COND_MRKT_DIV_CODE:'U',FID_INPUT_ISCD:'1001'}))?.output));
+  const flows=(part,etc)=>attempt(part,async()=>rowsIn((await q('foreign-institution-total','FHPTJ04400000',{FID_COND_MRKT_DIV_CODE:'V',FID_COND_SCR_DIV_CODE:'16449',FID_INPUT_ISCD:'0000',FID_DIV_CLS_CODE:'1',FID_RANK_SORT_CLS_CODE:'0',FID_ETC_CLS_CODE:etc}))?.output));
   const foreign=await flows('foreign buying','1'),institution=await flows('institution buying','2');
   if(!kospi&&!kosdaq)throw tries.none();
-  return {breadth:[...(kospi?[breadth(kospi.output1,'KOSPI')]:[]),...(kosdaq?[breadth(kosdaq.output,'KOSDAQ')]:[])],kospiSectors:sectors(kospi?.output2),
-    foreignTopBuys:topBuyers(foreign?.output,'frgn_ntby_tr_pbmn'),institutionTopBuys:topBuyers(institution?.output,'orgn_ntby_tr_pbmn'),
+  return {breadth:[...(kospi?[breadth(kospi.output1,'KOSPI')]:[]),...(kosdaq?[breadth(kosdaq,'KOSDAQ')]:[])],kospiSectors:sectors(sectorRows),
+    foreignTopBuys:topBuyers(foreign,'frgn_ntby_tr_pbmn'),institutionTopBuys:topBuyers(institution,'orgn_ntby_tr_pbmn'),
     note:'Sector moves are today versus the previous close. Foreign and institutional buying are preliminary intraday tallies by value.',...tries.missing()};
 }
 // U.S. market today. KIS offers no U.S. breadth or investor-flow data like Korea's, so widely traded ETFs stand in for
@@ -159,7 +164,7 @@ const US_SECTOR_ETFS=[['AMEX:XLK','Technology'],['AMEX:XLC','Communication servi
 async function usMarketOverview(client){
   const EXCD={NASD:'NAS',NYSE:'NYS',AMEX:'AMS'};
   const tries=attempts();const quote=([symbol,label])=>tries.read(symbol.split(':')[1],async()=>{const [ex,ticker]=symbol.split(':');const {body}=await client.overseasRequest('/uapi/overseas-price/v1/quotations/price','HHDFS00000300',{AUTH:'',EXCD:EXCD[ex],SYMB:ticker});
-    const o=body.output??{},last=positive(o.last),base=positive(o.base);return last?{symbol,label,price:last,changePct:base?round((last/base-1)*100,2):num(o.rate),tradedValueUSD:num(o.tamt)}:null;});
+    const o=objectIn(body?.output),last=positive(o.last),base=positive(o.base);return last?{symbol,label,price:last,changePct:base?round((last/base-1)*100,2):num(o.rate),tradedValueUSD:num(o.tamt)}:null;});
   const indices=[],sectors=[];for(const row of US_INDEX_ETFS){const q=await quote(row);if(q)indices.push(q);}for(const row of US_SECTOR_ETFS){const q=await quote(row);if(q)sectors.push(q);}
   if(!indices.length&&!sectors.length)throw tries.none();
   return {indices,sectors:sectors.filter(s=>s.changePct!=null).sort((a,b)=>b.changePct-a.changePct),note:'ETF prices from KIS stand in for the indices and sectors; change is against the previous close.',...tries.missing()};
@@ -183,6 +188,10 @@ function etfHoldings(summary={},rows=[]){
     note:list.length?`Weights are shares of the basket by value${positive(summary.etf_cnfg_issu_cnt)>list.length?`; KIS lists the largest ${list.length} of ${positive(summary.etf_cnfg_issu_cnt)} holdings, so sector shares cover those`:''}.`:'KIS lists no constituents for this fund (common for funds holding foreign assets, futures or swaps).'};
 }
 const US=/^(NASD|NYSE|AMEX):([A-Z][A-Z0-9.-]{0,14})$/;
+// Dividends, meetings, analyst notes and fund holdings: a stock may have none, and KIS may then leave the list out. The
+// answer says so (listAbsent) and research-service.cjs decides: nothing saved, there are none; something saved, a bad reply.
+const maybeNone=(rows,value)=>Array.isArray(rows)?value:{...value,listAbsent:true};
+const readEstimates=body=>estimates(body)??(Array.isArray(body?.output4)?{years:[]}:null);
 // One section of research for one Korean listing. `client` is the read-only KIS client.
 async function fetchSection(client,symbol,section,today){
   const q=(endpoint,tr,params)=>client.quotation(endpoint,tr,params);
@@ -190,52 +199,53 @@ async function fetchSection(client,symbol,section,today){
   if(section==='us-market')return usMarketOverview(client);
   const us=US.exec(symbol);
   if(us){
-    if(section==='overview'){const {body}=await client.overseasRequest('/uapi/overseas-price/v1/quotations/price-detail','HHDFS76200200',{AUTH:'',EXCD:{NASD:'NAS',NYSE:'NYS',AMEX:'AMS'}[us[1]],SYMB:us[2]});return usOverview(body.output);}
+    if(section==='overview'){const {body}=await client.overseasRequest('/uapi/overseas-price/v1/quotations/price-detail','HHDFS76200200',{AUTH:'',EXCD:{NASD:'NAS',NYSE:'NYS',AMEX:'AMS'}[us[1]],SYMB:us[2]});return usOverview(objectIn(body?.output));}
     if(section==='daily'){const e=await require('./kis-evidence.cjs').fetchEvidence(client,{symbol,dataset:'daily_technicals'},true);return {closes:(e.candles??[]).map(c=>({date:c.date??new Date(c.timestamp).toISOString().slice(0,10),open:c.open,high:c.high,low:c.low,close:c.close,volume:Number.isFinite(c.volume)?c.volume:null,value:Number.isFinite(c.volume)?c.close*c.volume:null})).filter(c=>c.close>0)};}
     throw new Error('KOREAN_LISTINGS_ONLY');
   }
   if(section==='index-daily'&&symbol==='SPX')return {closes:(await require('./kis-index.cjs').indexHistory(client,{index:'SPX',start:shift(today,160),end:today})).map(r=>({date:r.day,close:r.close})).filter(r=>r.close>0)};
   // Index history in two windows (KIS returns at most 50 days per call), keyed by a 4-digit index code.
   if(section==='index-daily'){if(!/^\d{4}$/.test(symbol))throw new Error('INVALID_INSTRUMENT');const rows=[];
-    for(const [from,to] of [[150,72],[72,0]]){const body=await q('inquire-daily-indexchartprice','FHKUP03500100',{FID_COND_MRKT_DIV_CODE:'U',FID_INPUT_ISCD:symbol,FID_INPUT_DATE_1:compact(shift(today,from)),FID_INPUT_DATE_2:compact(shift(today,to)),FID_PERIOD_DIV_CODE:'D'});rows.push(...(body.output2??[]));}
+    for(const [from,to] of [[150,72],[72,0]]){const body=await q('inquire-daily-indexchartprice','FHKUP03500100',{FID_COND_MRKT_DIV_CODE:'U',FID_INPUT_ISCD:symbol,FID_INPUT_DATE_1:compact(shift(today,from)),FID_INPUT_DATE_2:compact(shift(today,to)),FID_PERIOD_DIV_CODE:'D'});rows.push(...rowsIn(body?.output2));}
     return {closes:closes(rows,'bstp_nmix_prpr').map(({date,close,high,low})=>({date,close,high,low}))};}
   if(!/^\d{6}$/.test(symbol))throw new Error('INVALID_INSTRUMENT');
-  if(section==='daily'){const body=await q('inquire-daily-itemchartprice','FHKST03010100',{FID_COND_MRKT_DIV_CODE:'J',FID_INPUT_ISCD:symbol,FID_INPUT_DATE_1:compact(shift(today,160)),FID_INPUT_DATE_2:compact(today),FID_PERIOD_DIV_CODE:'D',FID_ORG_ADJ_PRC:'0'});return {closes:closes(body.output2)};}
+  if(section==='daily'){const body=await q('inquire-daily-itemchartprice','FHKST03010100',{FID_COND_MRKT_DIV_CODE:'J',FID_INPUT_ISCD:symbol,FID_INPUT_DATE_1:compact(shift(today,160)),FID_INPUT_DATE_2:compact(today),FID_PERIOD_DIV_CODE:'D',FID_ORG_ADJ_PRC:'0'});return {closes:closes(rowsIn(body?.output2))};}
   if(section==='flows'){
     const tries=attempts(),attempt=tries.read;
-    const investor=await attempt('investors',async()=>investorFlows((await q('inquire-investor','FHKST01010900',{FID_COND_MRKT_DIV_CODE:'J',FID_INPUT_ISCD:symbol})).output));
-    const short=await attempt('shortSelling',async()=>shortSelling((await q('daily-short-sale','FHPST04830000',{FID_COND_MRKT_DIV_CODE:'J',FID_INPUT_ISCD:symbol,FID_INPUT_DATE_1:compact(shift(today,45)),FID_INPUT_DATE_2:compact(today)})).output2));
-    const credit=await attempt('margin',async()=>creditBalance((await q('daily-credit-balance','FHPST04760000',{fid_cond_mrkt_div_code:'J',fid_cond_scr_div_code:'20476',fid_input_iscd:symbol,fid_input_date_1:compact(today)})).output));
-    const program=await attempt('program',async()=>programTrading((await q('program-trade-by-stock-daily','FHPPG04650201',{FID_COND_MRKT_DIV_CODE:'J',FID_INPUT_ISCD:symbol,FID_INPUT_DATE_1:compact(today)})).output));
+    const investor=await attempt('investors',async()=>investorFlows(rowsIn((await q('inquire-investor','FHKST01010900',{FID_COND_MRKT_DIV_CODE:'J',FID_INPUT_ISCD:symbol}))?.output)));
+    const short=await attempt('shortSelling',async()=>shortSelling(rowsIn((await q('daily-short-sale','FHPST04830000',{FID_COND_MRKT_DIV_CODE:'J',FID_INPUT_ISCD:symbol,FID_INPUT_DATE_1:compact(shift(today,45)),FID_INPUT_DATE_2:compact(today)}))?.output2)));
+    const credit=await attempt('margin',async()=>creditBalance(rowsIn((await q('daily-credit-balance','FHPST04760000',{fid_cond_mrkt_div_code:'J',fid_cond_scr_div_code:'20476',fid_input_iscd:symbol,fid_input_date_1:compact(today)}))?.output)));
+    const program=await attempt('program',async()=>programTrading(rowsIn((await q('program-trade-by-stock-daily','FHPPG04650201',{FID_COND_MRKT_DIV_CODE:'J',FID_INPUT_ISCD:symbol,FID_INPUT_DATE_1:compact(today)}))?.output)));
     if(!investor&&!short&&!credit&&!program)throw tries.none();
     return {investors:investor,shortSelling:short,margin:credit,program,...tries.missing()};
   }
-  const quote=async()=>(await q('inquire-price','FHKST01010100',{FID_COND_MRKT_DIV_CODE:'J',FID_INPUT_ISCD:symbol})).output;
+  const quote=async()=>objectIn((await q('inquire-price','FHKST01010100',{FID_COND_MRKT_DIV_CODE:'J',FID_INPUT_ISCD:symbol}))?.output);
   if(section==='overview')return overview(await quote());
   if(section==='analysts'){
     const price=positive((await quote())?.stck_prpr);
     const body=await q('invest-opinion','FHKST663300C0',{FID_COND_MRKT_DIV_CODE:'J',FID_COND_SCR_DIV_CODE:'16633',FID_INPUT_ISCD:symbol,FID_INPUT_DATE_1:compact(shift(today,180)),FID_INPUT_DATE_2:compact(today)});
-    return {price,...analystSummary(body.output,price,today),...(revisions(body.output,today)??{})};
+    const rows=objectIn(body).output;return maybeNone(rows,{price,...analystSummary(rows,price,today),...(revisions(rows,today)??{})});
   }
-  if(section==='estimates')return estimates(await q('estimate-perform','HHKST668300C0',{SHT_CD:symbol}));
+  // null when KIS leaves the years out (no brokerage covers most stocks); {years:[]} when it sends an empty list.
+  if(section==='estimates')return readEstimates(await q('estimate-perform','HHKST668300C0',{SHT_CD:symbol}));
   if(section==='fund'){
     const E='/uapi/etfetn/v1/quotations/';const price=await q(E+'inquire-price','FHPST02400000',{fid_cond_mrkt_div_code:'J',fid_input_iscd:symbol});
-    const tries=attempts();const nav=(await tries.read('NAV history',async()=>(await q(E+'nav-comparison-daily-trend','FHPST02440200',{fid_cond_mrkt_div_code:'J',fid_input_iscd:symbol,fid_input_date_1:compact(shift(today,40)),fid_input_date_2:compact(today)})).output))??[];
-    if(!price.output||!Object.keys(price.output).length)throw new Error('DATA_SOURCE_UNAVAILABLE');if(num(price.output.nav)==null)throw new Error('NOT_AN_ETF');return {...etfFund(price.output,nav),...tries.missing()};
+    const tries=attempts();const nav=(await tries.read('NAV history',async()=>rowsIn((await q(E+'nav-comparison-daily-trend','FHPST02440200',{fid_cond_mrkt_div_code:'J',fid_input_iscd:symbol,fid_input_date_1:compact(shift(today,40)),fid_input_date_2:compact(today)}))?.output)))??[];
+    if(!Object.keys(objectIn(price?.output)).length)throw new Error('DATA_SOURCE_UNAVAILABLE');if(num(price.output.nav)==null)throw new Error('NOT_AN_ETF');return {...etfFund(price.output,nav),...tries.missing()};
   }
-  if(section==='holdings'){const body=await q('/uapi/etfetn/v1/quotations/inquire-component-stock-price','FHKST121600C0',{FID_COND_MRKT_DIV_CODE:'J',FID_INPUT_ISCD:symbol,FID_COND_SCR_DIV_CODE:'11216'});return etfHoldings(body.output1,body.output2);}
+  if(section==='holdings'){const body=await q('/uapi/etfetn/v1/quotations/inquire-component-stock-price','FHKST121600C0',{FID_COND_MRKT_DIV_CODE:'J',FID_INPUT_ISCD:symbol,FID_COND_SCR_DIV_CODE:'11216'});const rows=objectIn(body).output2;return maybeNone(rows,etfHoldings(body.output1??{},rows));}
   if(section==='valuation'){
     // KIS: 0 = adjusted prices, 1 = as traded (seen on a stock that split; inquire-daily-price documents the two the other way round).
     const months=kind=>q('inquire-daily-itemchartprice','FHKST03010100',{FID_COND_MRKT_DIV_CODE:'J',FID_INPUT_ISCD:symbol,FID_INPUT_DATE_1:compact(shift(today,2200)),FID_INPUT_DATE_2:compact(today),FID_PERIOD_DIV_CODE:'M',FID_ORG_ADJ_PRC:kind});
-    const monthly=await months('0'),tries=attempts();const traded=await tries.read('prices as traded',async()=>(await months('1')).output2);
-    return {...priceHistory(monthly.output2,traded),...tries.missing()};
+    const monthly=await months('0'),tries=attempts();const traded=await tries.read('prices as traded',async()=>rowsIn((await months('1'))?.output2));
+    return {...priceHistory(rowsIn(monthly?.output2),traded),...tries.missing()};
   }
   if(section==='dividends'){
     const price=positive((await quote())?.stck_prpr);
     const body=await q(D+'ksdinfo/dividend','HHKDB669102C0',{CTS:'',GB1:'0',F_DT:compact(shift(today,1500)),T_DT:compact(shift(today,-180)),SHT_CD:symbol,HIGH_GB:''});
-    return dividends(body.output1,symbol,price,today);
+    const rows=objectIn(body).output1;return maybeNone(rows,dividends(rows,symbol,price,today));
   }
-  if(section==='meetings'){const body=await q(D+'ksdinfo/sharehld-meet','HHKDB669111C0',{CTS:'',F_DT:compact(shift(today,500)),T_DT:compact(shift(today,-180)),SHT_CD:symbol});return {meetings:meetings(body.output1)};}
+  if(section==='meetings'){const body=await q(D+'ksdinfo/sharehld-meet','HHKDB669111C0',{CTS:'',F_DT:compact(shift(today,500)),T_DT:compact(shift(today,-180)),SHT_CD:symbol});const rows=objectIn(body).output1;return maybeNone(rows,{meetings:meetings(rows)});}
   throw new Error('UNKNOWN_SECTION');
 }
 // Analyst target revisions: for firms with two or more notes in the window, did the latest note raise or cut the target?
@@ -263,7 +273,7 @@ async function historyPage(client,symbol,end,today){
       .filter(r=>r.date&&r.close&&(!end||r.date<=end)&&!seen.has(r.date)&&seen.add(r.date)).sort((a,b)=>a.date.localeCompare(b.date));}
   if(!/^\d{6}$/.test(symbol))throw new Error('INVALID_INSTRUMENT');const last=end??today;
   const body=await client.quotation('inquire-daily-itemchartprice','FHKST03010100',{FID_COND_MRKT_DIV_CODE:'J',FID_INPUT_ISCD:symbol,FID_INPUT_DATE_1:compact(shift(last,135)),FID_INPUT_DATE_2:compact(last),FID_PERIOD_DIV_CODE:'D',FID_ORG_ADJ_PRC:'0'});
-  return closes(body?.output2).map(({date,high,low,close,volume,value})=>({date,high,low,close,volume,value}));
+  return closes(rowsIn(body?.output2)).map(({date,high,low,close,volume,value})=>({date,high,low,close,volume,value}));
 }
 // Live quotes for up to 30 Korean stocks in one request (intstock-multprice, FHKST11300006; verified on a live account
 // 2026-11-23): {symbol, price, volume, treatment, readAt} per stock, readAt being the read time (the reply has no trade

@@ -11,7 +11,8 @@ const KR_ALLOWED=['TOKEN_EXPIRED','INVALID_CREDENTIAL_FILE','CREDIT_ACCOUNT_REQU
   // B3d-1.
   'SHORT_BELOW_UPTICK','SHORT_OPEN_CASH_UNKNOWN'];
 // F4 (2026-12-29): a research read keeps its own reason instead of REQUEST_FAILED.
-const RESEARCH_CODES=['DATA_SOURCE_UNAVAILABLE','NOT_AN_ETF','INSUFFICIENT_HISTORY','INVALID_INSTRUMENT','KOREAN_LISTINGS_ONLY','UNKNOWN_SECTION'];
+// EMPTY_REPLY: KIS answered with nothing where there is always something (a price history).
+const RESEARCH_CODES=['DATA_SOURCE_UNAVAILABLE','EMPTY_REPLY','NOT_AN_ETF','INSUFFICIENT_HISTORY','INVALID_INSTRUMENT','KOREAN_LISTINGS_ONLY','UNKNOWN_SECTION'];
 const researchCode=code=>RESEARCH_CODES.includes(code)||/^DART_[A-Z_]{3,30}$/.test(code??'');
 // The failed parts of a section read in several requests: names and codes only, each checked again on both sides.
 const failedParts=list=>Array.isArray(list)?list.filter(p=>p&&/^[a-zA-Z0-9 &:-]{1,40}$/.test(p.part??'')&&!/\d{4}/.test(p.part)&&/^[A-Z][A-Z0-9_]{2,63}$/.test(p.code??'')).slice(0,20).map(p=>({part:p.part,code:p.code,...(/^[A-Z0-9_-]{1,24}$/.test(p.brokerCode??'')?{brokerCode:p.brokerCode}:{})})):[];
@@ -23,6 +24,7 @@ function relayCode(operation,error){
   const code=SENDS.includes(operation)&&error?.notSent===true&&!['TICKET_EXPIRED','TOKEN_EXPIRED'].includes(error.code)?'ORDER_NOT_SENT':error?.code??error?.message;
   if(String(operation).startsWith('us-')){const U=require('./us-errors.cjs');return U.publicUSCode(code,{order:U.ORDER_OPERATIONS.includes(operation)});}
   if(operation==='research-section'&&researchCode(code))return code;
+  if(operation==='index-history'&&code==='EMPTY_REPLY')return code;
   return KR_ALLOWED.includes(code)?code:'REQUEST_FAILED';}
 // The worker's reply for a failed operation: only checked fields cross (stage 1b: the loan-date record too).
 function errorReply(id,operation,error){const parts=operation==='research-section'?failedParts(error?.parts):[];const tried=require('./short-loan-date.cjs').tried(error?.loanDateTried);

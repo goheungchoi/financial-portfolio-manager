@@ -30,6 +30,16 @@ const ALTERNATIVES={financials:[['release','latest quarter as filed'],['estimate
 const FROM_FILINGS=new Set(['financials','release','events']);
 const {CONFIRMED}=require('./dart-financials.cjs');
 const FAILURE_TTL=10*60000;
+// The one field per KIS source that says whether an answer is empty. An empty answer never replaces a saved one that was
+// not: the saved copy stays, marked stale, until a second empty answer on a later Korean day and at least 12 hours after
+// the first (whose time is kept with the row, so it survives a restart). With nothing better saved, an empty answer is an answer.
+const list=key=>v=>!v?.[key]?.length;
+const EMPTY={overview:v=>v?.price==null,analysts:v=>!v?.brokerages,estimates:list('years'),dividends:list('payments'),holdings:list('holdings'),daily:list('closes'),'index-daily':list('closes'),meetings:list('meetings'),valuation:list('monthly')};
+// Price histories: every listing has one, so an empty one with nothing saved is asked for again after an hour.
+const ALWAYS=new Set(['daily','index-daily']);
+// A bad or empty reply while a saved copy is shown, or for a price history: asked again after an hour, not ten minutes.
+const BAD_REPLY=new Set(['INVALID_RESPONSE','EMPTY_REPLY']);
+const failureTtl=(reason,source,hit)=>BAD_REPLY.has(reason)&&(hit||ALWAYS.has(source)||source==='valuation')?HOUR:FAILURE_TTL;
 const code=error=>/^[A-Z_]{3,40}$/.test(error?.code??error?.message??'')?(error.code??error.message):'DATA_SOURCE_UNAVAILABLE';
 // Null, empty and "not applicable" values are dropped so the agents only read what exists.
 function prune(value){
@@ -45,7 +55,7 @@ class ResearchService {
     this.classify=classify??((symbol,name,known)=>(this.exposure??=new (require('./exposure.cjs').Exposure)(db)).classify(symbol,name,known));
     db.exec('CREATE TABLE IF NOT EXISTS research_cache(symbol TEXT NOT NULL,source TEXT NOT NULL,at INTEGER NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(symbol,source));CREATE TABLE IF NOT EXISTS research_snapshots(symbol TEXT NOT NULL,day TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(symbol,day))');
   }
-  cached(symbol,source){const row=this.db.prepare('SELECT at,payload FROM research_cache WHERE symbol=? AND source=?').get(symbol,source);return row?{at:row.at,value:JSON.parse(row.payload)}:null;}
+  cached(symbol,source){const row=this.db.prepare('SELECT at,payload FROM research_cache WHERE symbol=? AND source=?').get(symbol,source);if(!row)return null;const saved=JSON.parse(row.payload);if(!saved?.emptyReplyAt)return {at:row.at,value:saved};const {emptyReplyAt,...value}=saved;return {at:row.at,value,emptyReplyAt};}
   // One raw source: fresh cache, a recent failure, or a new fetch (shared by concurrent callers).
   async source(symbol,source,refresh=false){
     const spec=SOURCES[source];let hit=this.cached(symbol,source);
@@ -60,15 +70,16 @@ class ResearchService {
     if(hit&&source==='sec-earnings'&&hit.value&&!hit.value.status&&(hit.value.version??1)<2)hit={...hit,at:0};
     // Statements or price history with a part that could not be read (not one confirmed absent) are read again after an
     // hour, three times, then once a day until a new or corrected report is filed (see TRIES).
+    // Any other answer with a part missing is read again after an hour at most.
     // A description that could not be found in the filing is tried again after a day, not after the full week.
-    if(hit&&!refresh&&this.clock()-hit.at<(hit.value?.overviewUnavailable?Math.min(spec.ttl,24*HOUR):(source==='financials'||source==='valuation')&&unread(hit.value)?again(hit.value.tries):spec.ttl)){note('hit');return {status:'ok',retrievedAt:hit.at,data:hit.value};}
-    const failed=this.failures.get(symbol+source);if(failed&&!refresh&&this.clock()-failed.at<(failed.ttl??FAILURE_TTL)){note(hit?'stale':'unavailable');return hit?{status:'ok',retrievedAt:hit.at,data:hit.value,stale:true}:{status:'unavailable',reason:failed.reason};}
+    if(hit&&!refresh&&this.clock()-hit.at<(hit.value?.overviewUnavailable?Math.min(spec.ttl,24*HOUR):(source==='financials'||source==='valuation')&&unread(hit.value)?again(hit.value.tries):unread(hit.value)||(ALWAYS.has(source)&&EMPTY[source](hit.value))?Math.min(spec.ttl,HOUR):spec.ttl)){note('hit');return {status:'ok',retrievedAt:hit.at,data:hit.value};}
+    const failed=this.failures.get(symbol+source);if(failed&&!refresh&&this.clock()-failed.at<(failed.ttl??FAILURE_TTL)){note(hit?'stale':'unavailable');return hit?{status:'ok',retrievedAt:hit.at,data:hit.value,stale:true,staleReason:failed.reason}:{status:'unavailable',reason:failed.reason};}
     // A read that joins one in flight is labelled by how that read ended: shared when it answered, stale or unavailable when not.
     const key=symbol+'|'+source;if(this.inflight.has(key))return this.inflight.get(key).then(r=>{note(r.status!=='ok'?'unavailable':r.stale?'stale':'shared');return r;});
     const task=(async()=>{
       try{
         let value,mark='';
-        if(spec.from==='dart'||spec.from==='dart-about'){if(!this.dartReady())return {status:'unavailable',reason:'DART_KEY_MISSING'};value=await this.provider(spec.from==='dart'?'dart-company':'dart-about',{symbol});if(value?.status==='unavailable')return {status:'unavailable',reason:value.reason};}
+        if(spec.from==='dart'||spec.from==='dart-about'){if(!this.dartReady())return {status:'unavailable',reason:'DART_KEY_MISSING'};value=await this.provider(spec.from==='dart'?'dart-company':'dart-about',{symbol});if(value?.status==='unavailable')return {status:'unavailable',reason:value.reason};if(source==='dart')value=keepFiled(value,hit);}
         else if(spec.from==='dart-financials'){
           // The reports to read are chosen from the filing list, so that is read first (its own cache answers as a rule).
           if(!this.dartReady())return {status:'unavailable',reason:'DART_KEY_MISSING'};const list=await this.source(symbol,'dart');if(list.status!=='ok')throw new Error(list.reason);
@@ -78,11 +89,20 @@ class ResearchService {
           if(value?.status==='unavailable'){const before=this.failures.get(symbol+source),tries=(before?.mark===mark?before.tries:0)+1;this.failures.set(symbol+source,{at:this.clock(),reason:value.reason,ttl:again(tries),tries,mark});return hit?{status:'ok',retrievedAt:hit.at,data:hit.value,stale:true}:{status:'unavailable',reason:value.reason};}
           if(!value?.periods?.length)throw new Error('DART_INVALID_RESPONSE');value=keepStored(value,hit);}
         else if(['sec','sec-filings','sec-earnings','sec-about'].includes(spec.from)){if(!this.secReady())return {status:'unavailable',reason:'SEC_CONTACT_MISSING'};value=await this.provider(spec.from==='sec'?'sec-company':spec.from,{symbol});if(value?.status==='unavailable')return {status:'unavailable',reason:value.reason};}
-        else{if(!this.kisReady())throw new Error('KIS_NOT_CONNECTED');value=await this.kis('research-section',{symbol,section:source});}
+        else{if(!this.kisReady())throw new Error('KIS_NOT_CONNECTED');value=await this.kis('research-section',{symbol,section:source});
+          const absent=value==null||value.listAbsent===true;if(value?.listAbsent!==undefined){const {listAbsent,...rest}=value;value=rest;}
+          if(EMPTY[source]?.(value)&&hit&&!EMPTY[source](hit.value)){
+            // A list left out of the reply can mean "none", and is also how an ended service looks: with something saved, a
+            // bad reply, on every day.
+            if(absent)throw new Error('INVALID_RESPONSE');
+            const now=this.clock(),first=hit.emptyReplyAt;
+            if(!(first&&now-first>=12*HOUR&&seoulDate(first)<seoulDate(now))){if(!first)this.db.prepare('UPDATE research_cache SET payload=? WHERE symbol=? AND source=?').run(JSON.stringify({...hit.value,emptyReplyAt:now}),symbol,source);
+              this.failures.set(symbol+source,{at:this.clock(),reason:'EMPTY_REPLY',ttl:Math.max(spec.ttl,HOUR)});return {status:'ok',retrievedAt:hit.at,data:hit.value,stale:true,staleReason:'EMPTY_REPLY'};}}}
         if((source==='financials'||source==='valuation')&&unread(value))value={...value,tries:(hit&&unread(hit.value)&&hit.value.triedFor===mark?hit.value.tries??0:0)+1,triedFor:mark};
         const at=this.clock();this.db.prepare('INSERT INTO research_cache VALUES(?,?,?,?) ON CONFLICT(symbol,source) DO UPDATE SET at=excluded.at,payload=excluded.payload').run(symbol,source,at,JSON.stringify(value));this.failures.delete(symbol+source);this.snapshot(symbol,source,value);
         return {status:'ok',retrievedAt:at,data:value};
-      }catch(error){const reason=code(error);this.failures.set(symbol+source,{at:this.clock(),reason});return hit?{status:'ok',retrievedAt:hit.at,data:hit.value,stale:true}:{status:'unavailable',reason};}
+      }catch(error){let reason=code(error);if(reason==='NOT_AN_ETF'&&this.identity(symbol).type!=='etn')reason='INVALID_RESPONSE';// an ETF always has a NAV
+        this.failures.set(symbol+source,{at:this.clock(),reason,ttl:failureTtl(reason,source,hit)});return hit?{status:'ok',retrievedAt:hit.at,data:hit.value,stale:true,staleReason:reason}:{status:'unavailable',reason};}
     })();
     // Registered before it settles and removed after, even when the task finished without waiting.
     this.inflight.set(key,task);void task.finally(()=>{if(this.inflight.get(key)===task)this.inflight.delete(key);});
@@ -106,7 +126,7 @@ class ResearchService {
       const e=await this.source(symbol,'estimates'),ev=new Map(e.status==='ok'?(e.data?.years??[]).map((y,i)=>[/^\d{4}$/.test(y)?y+'-12':y,e.data.evToEbitda?.[i]]).filter(([y,v])=>/^\d{4}-\d{2}$/.test(y)&&v!=null):[]);
       const {parts:_kept,tries:_tries,triedFor:_for,...shown}=main.data,add=(p,k,m)=>p[k]==null&&m.has(p.end)?{[k]:m.get(p.end)}:{},periods=shown.periods.map(p=>p.yearEnd?{...p,...add(p,'eps',eps),...add(p,'payoutRatioPct',payout),...add(p,'evToEbitda',ev)}:p);
       return {status:'ok',retrievedAt:main.retrievedAt,data:{...shown,periods,...(periods.some(p=>p.evToEbitda!=null)?{vendorFigures:{evToEbitda:'KIS estimates (the broker\'s own figure)'}}:{})},...(main.stale?{stale:true}:{})};}
-    if(name==='dividends'){if(main.status!=='ok')return main;return {status:'ok',retrievedAt:at,data:{...main.data,annualReport:ok('dart')?.dividends??null,...(parts.dart.status!=='ok'?{annualReportUnavailable:parts.dart.reason}:{})}};}
+    if(name==='dividends'){if(main.status!=='ok')return main;return {status:'ok',retrievedAt:at,data:{...main.data,annualReport:ok('dart')?.dividends??null,...(parts.dart.status!=='ok'?{annualReportUnavailable:parts.dart.reason}:!ok('dart')?.dividends&&unreadPart(ok('dart'),'dividend table')?{annualReportUnavailable:unreadPart(ok('dart'),'dividend table')}:{})}};}
     if(name==='events'){
       const dart=ok('dart'),meetings=ok('meetings')?.meetings??[],dividends=ok('dividends');if(!dart&&!ok('meetings'))return {status:'unavailable',reason:parts.dart.reason??parts.meetings.reason};
       const today=seoulDate(this.clock());
@@ -115,7 +135,7 @@ class ResearchService {
         // An announced results date replaces the estimate.
         ...(dart?.earnings?.announced?.date>=today?[{date:dart.earnings.announced.date,kind:'earnings',title:`Results announcement (IR notice): ${dart.earnings.announced.purpose}${dart.earnings.announced.time?' at '+dart.earnings.announced.time+' KST':''}`,announced:true}]
           :dart?.earnings?.nextExpected?[{date:dart.earnings.nextExpected,kind:'earnings',title:'Preliminary earnings (estimated date)',estimated:true}]:[])].sort((a,b)=>a.date.localeCompare(b.date));
-      return {status:'ok',retrievedAt:Number.isFinite(at)?at:this.clock(),data:{upcoming,earnings:dart?.earnings??null,preliminaryEarnings:dart?.preliminary??null,filings:dart?.filings??[],meetings,...(parts.dart.status!=='ok'?{filingsUnavailable:parts.dart.reason}:{})}};
+      return {status:'ok',retrievedAt:Number.isFinite(at)?at:this.clock(),data:{upcoming,earnings:dart?.earnings??null,preliminaryEarnings:dart?.preliminary??null,filings:dart?.filings??[],meetings,...(parts.dart.status!=='ok'?{filingsUnavailable:parts.dart.reason}:{}),...(parts.meetings.status!=='ok'?{meetingsUnavailable:parts.meetings.reason}:{}),...(parts.dividends.status!=='ok'?{dividendsUnavailable:parts.dividends.reason}:{})}};
     }
     // The latest earnings disclosure as filed: for Korean stocks the preliminary-earnings filing read from DART.
     if(name==='release'){const dart=ok('dart');if(!dart)return main;if(!dart.preliminary||dart.preliminary.unavailable)return {status:'unavailable',reason:dart.preliminary?.unavailable??'NO_EARNINGS_RELEASE'};
@@ -139,7 +159,7 @@ class ResearchService {
       if(main.status!=='ok')return main;const id=this.identity(symbol);const [code,label]=MARKET_INDEX[id.market]??MARKET_INDEX.KOSPI;
       const market=await this.source(code,'index-daily',refresh);const sector=id.sector&&id.sector!==code?await this.source(id.sector,'index-daily',refresh):null;
       const metrics=require('./kis-insights.cjs').riskMetrics(main.data.closes,market.status==='ok'?market.data.closes:[],sector?.status==='ok'?sector.data.closes:[]);
-      if(!metrics)return {status:'unavailable',reason:'INSUFFICIENT_HISTORY'};
+      if(!metrics)return tooShort(main.data.closes);
       return {status:'ok',retrievedAt:main.retrievedAt,data:{...metrics,marketIndex:label,sectorIndex:sector?.status==='ok'?id.sector:null,technicals:require('./indicators.cjs').technicals(main.data.closes),closes:main.data.closes.slice(-120).map(({date,close})=>({date,close}))}};
     }
     if(name==='valuation'){
@@ -172,7 +192,7 @@ class ResearchService {
     if(name==='overview')return this.source(symbol,'overview',refresh);
     if(name==='risk'){
       const daily=await this.source(symbol,'daily',refresh);if(daily.status!=='ok')return daily;const market=await this.source('SPX','index-daily',refresh);
-      const metrics=require('./kis-insights.cjs').riskMetrics(daily.data.closes,market.status==='ok'?market.data.closes:[],[]);if(!metrics)return {status:'unavailable',reason:'INSUFFICIENT_HISTORY'};
+      const metrics=require('./kis-insights.cjs').riskMetrics(daily.data.closes,market.status==='ok'?market.data.closes:[],[]);if(!metrics)return tooShort(daily.data.closes);
       return {status:'ok',retrievedAt:daily.retrievedAt,data:{...metrics,marketIndex:'S&P 500',sectorIndex:null,currency:'USD',technicals:require('./indicators.cjs').technicals(daily.data.closes),closes:daily.data.closes.slice(-120).map(({date,close})=>({date,close}))}};
     }
     // The latest earnings release read from its 8-K exhibit: results and guidance in the company's words, with the source.
@@ -304,6 +324,16 @@ class ResearchService {
 }
 // A part that could not be read is asked for again hourly this many times, then daily.
 const TRIES=3,again=tries=>tries>TRIES?24*HOUR:HOUR,unread=value=>Boolean(value?.missing?.some(m=>!CONFIRMED.has(m.code)));
+const unreadPart=(value,part)=>value?.missing?.find(m=>m.part===part)?.code??null;
+// No prices at all is an empty reply (temporary); a short history is a fact about the listing.
+const tooShort=closes=>({status:'unavailable',reason:closes?.length?'INSUFFICIENT_HISTORY':'EMPTY_REPLY'});
+// Filings read while the dividend table or the newest preliminary figures could not be: what was saved of those stays,
+// the preliminary figures only when they are of the same filing. The part stays named in missing, so it is read again.
+function keepFiled(value,hit){
+  const old=hit?.value;if(!old||!value?.missing?.length)return value;const out={...value};
+  if(unreadPart(value,'dividend table')&&!value.dividends&&old.dividends)out.dividends=old.dividends;
+  if(unreadPart(value,'preliminary earnings')&&old.preliminary&&!old.preliminary.unavailable&&old.preliminary.source?.rceptNo===value.preliminary?.source?.rceptNo)out.preliminary=old.preliminary;
+  return out;}
 // A read with one report missing never takes away what was stored from it: those periods stay, with their read date.
 function keepStored(value,hit){
   const lost=(value.missing??[]).flatMap(m=>m.part==='annual'?[true]:m.part==='interim'?[false]:[]);if(!hit||!lost.length)return value;
@@ -318,7 +348,7 @@ function digest(name,d){
   if(name==='analysts')return {...d,latest:d.latest?.slice(0,4),targetRevisions:d.targetRevisions?{...d.targetRevisions,recent:d.targetRevisions.recent.slice(0,3)}:undefined};
   if(name==='dividends')return {trailing12mPerShare:d.trailing12mPerShare,trailingYieldPct:d.trailingYieldPct,frequency:d.frequency,annualTotals:d.annualTotals?.slice(0,4),upcoming:d.upcoming,annualReport:d.annualReport?.years,annualReportUnavailable:d.annualReportUnavailable};
   // Preliminary earnings: only the figures the company disclosed; the rest is listed as not disclosed.
-  if(name==='events')return {upcoming:d.upcoming?.slice(0,6),earnings:d.earnings,...(d.preliminaryEarnings?{preliminaryEarnings:d.preliminaryEarnings.unavailable?{source:d.preliminaryEarnings.source,unavailable:d.preliminaryEarnings.unavailable}:{...d.preliminaryEarnings,metrics:Object.fromEntries(Object.entries(d.preliminaryEarnings.metrics??{}).filter(([k])=>(d.preliminaryEarnings.disclosed??[]).includes(k)))}}:{}),filings:d.filings?.filter(f=>!['ownership','periodic'].includes(f.kind)).slice(0,10).map(({date,kind,title})=>({date,kind,title})),filingsUnavailable:d.filingsUnavailable};
+  if(name==='events')return {upcoming:d.upcoming?.slice(0,6),earnings:d.earnings,...(d.preliminaryEarnings?{preliminaryEarnings:d.preliminaryEarnings.unavailable?{source:d.preliminaryEarnings.source,unavailable:d.preliminaryEarnings.unavailable}:{...d.preliminaryEarnings,metrics:Object.fromEntries(Object.entries(d.preliminaryEarnings.metrics??{}).filter(([k])=>(d.preliminaryEarnings.disclosed??[]).includes(k)))}}:{}),filings:d.filings?.filter(f=>!['ownership','periodic'].includes(f.kind)).slice(0,10).map(({date,kind,title})=>({date,kind,title})),filingsUnavailable:d.filingsUnavailable,meetingsUnavailable:d.meetingsUnavailable,dividendsUnavailable:d.dividendsUnavailable};
   if(name==='financials'&&d.currency==='USD')return {periods:(d.periods??[]).slice(0,4).map(({filed,...r})=>r),source:d.source};
   if(name==='financials')return {periods:(d.periods??[]).slice(0,4).map(({end,yearEnd,totalAssetsKRW,totalLiabilitiesKRW,equityKRW,currentAssetsKRW,currentLiabilitiesKRW,...r})=>r),source:d.source,basis:d.basis,reports:d.reports,definitions:d.definitions,vendorFigures:d.vendorFigures,missing:d.missing,unreadable:d.unreadable,pending:d.pending,notAvailable:d.notAvailable,note:'Interim periods are year to date; quarter is the last three months alone.'};
   // The release's own results and guidance sentences in full; its text shortened so the reply stays within one tool response.

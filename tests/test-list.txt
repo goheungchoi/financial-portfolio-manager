@@ -361,3 +361,4 @@ tests/claude-review-dry-run.test.cjs
 tests/dart-financials.test.cjs
 tests/review-append-only.test.cjs
 tests/hourly-cache-longer.test.cjs
+tests/source-health.test.cjs

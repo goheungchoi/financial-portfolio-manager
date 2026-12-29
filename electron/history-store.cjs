@@ -86,6 +86,7 @@ class HistoryStore{
   // A page merged in. kind 'newest' (ending on the readable day) or 'deeper' (ending on deeperEnd); day is the readable
   // day of the night (rows after it are refused). Returns {reset, older, failed}:
   // - a deeper page with no stored row in it (empty, or the overlap missing) changes nothing and is a failure;
+  // - a page KIS sent with no usable row at all is a failure, whatever its kind (a split's reset needs rows to rest on);
   // - a deeper page holding the overlap and nothing older is the listing's start;
   // - a close differing on the overlap by more than 0.5%, or a newest page with no overlap, resets the stock: its rows are
   //   discarded, the newest page is kept (read again after a deeper reset), and it is not deepened again that night.
@@ -93,6 +94,7 @@ class HistoryStore{
   // A settle read passes the provisional day as day (no row after it) and the night's readable day as readable: a reset
   // there records the readable day, and triedNewest is left as it was.
   put(symbol,rows,{kind='newest',day=null,readable=null,now=Date.now()}={}){const settle=kind==='settle';if(settle)kind='newest';const night=settle?(readable??day):day;
+    if(kind!=='deeper'&&!(Array.isArray(rows)&&rows.length))return {reset:false,older:0,failed:'EMPTY_PAGE'};
     const clean=[];const seen=new Set();for(const r of Array.isArray(rows)?rows:[]){const close=finite(r?.close);if(!DAY.test(r?.date??'')||!(close>0)||seen.has(r.date)||(day&&r.date>day))continue;seen.add(r.date);
       clean.push({date:r.date,close,high:finite(r.high),low:finite(r.low),volume:finite(r.volume),value:finite(r.value)});}
     clean.sort((a,b)=>a.date.localeCompare(b.date));const before=this.progress(symbol);
@@ -183,8 +185,9 @@ class HistoryRefresher{
     this.reading=sent.then(rows=>{const t=this.clock();
         let r;try{r=this.deps.store.put(task.symbol,rows,{kind:task.kind,day:task.day,readable:task.readable??null,now:t});}
         catch{this.inRow=0;this.pauseUntil=t+30*60000;this.plan=null;this.status.failed++;this.status.why='the store could not be written';return;}
-        // A deeper page with no stored row in it (empty, or the overlap missing) is that stock's failure.
-        if(r.failed){try{this.deps.store.fail(task.symbol,{kind:task.kind,day:task.day,now:t});}catch{}this.status.failed++;if(++this.inRow>=3){this.inRow=0;this.pauseUntil=t+30*60000;this.plan=null;}return;}
+        // An empty page, or a deeper one with no stored row in it, is that stock's failure. An empty one is about the stock
+        // (halted for long, just listed), so it does not count toward the three in a row that pause the reading.
+        if(r.failed){try{this.deps.store.fail(task.symbol,{kind:task.kind,day:task.day,now:t});}catch{}this.status.failed++;if(r.failed!=='EMPTY_PAGE'&&++this.inRow>=3){this.inRow=0;this.pauseUntil=t+30*60000;this.plan=null;}return;}
         this.inRow=0;this.progressed=true;this.status.read++;if(r.reset)this.status.resets++;},
       error=>{const code=error?.code??error?.message;const t=this.clock();
         if(code==='RATE_LIMITED'){this.rateStopUntil=t+3*3600000;this.plan=null;return;}

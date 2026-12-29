@@ -1,7 +1,7 @@
 import {useEffect,useState} from 'react';
 type Point={date:string;value:number};
 type Series={id:string;market:'KR'|'US';source:string;name:string;unit:string;frequency:string;date:string|null;value:number|null;previous:number|null;change:number|null;history:Point[];stale?:boolean};
-type Snapshot={fetchedAt:number;ecosAccess:'key'|'sample';calendarAccess:'key'|'none';series:Series[];calendar:{date:string;market:string;event:string;source:string}[]|null;errors:{id:string;source:string;code:string}[]};
+type Snapshot={fetchedAt:number;ecosAccess:'key'|'sample';calendarAccess:'key'|'none';calendarReadAt?:number|null;series:Series[];calendar:{date:string;market:string;event:string;source:string}[]|null;errors:{id:string;source:string;code:string}[]};
 export type MacroState={snapshot:Snapshot|null;refreshing:boolean;error:string|null;ecosConnected:boolean;fredConnected:boolean};
 const number=(value:number|null,unit:string)=>value==null?'—':value.toLocaleString(undefined,{minimumFractionDigits:unit==='KRW'?1:2,maximumFractionDigits:unit==='KRW'?1:2});
 const signed=(value:number|null,unit:string)=>value==null?'—':`${value>0?'+':value<0?'−':'±'}${number(Math.abs(value),unit)}${unit.startsWith('%')?' pts':''}`;
@@ -31,8 +31,9 @@ export function MacroView(){
       <h3>United States · FRED</h3><div className="macro-grid">{group('US').map(s=><Tile key={s.id} s={s}/>)}</div>
       {snap.errors.filter(e=>e.id!=='CALENDAR').length>0&&<p className="notice">Unavailable this refresh: {snap.errors.filter(e=>e.id!=='CALENDAR').map(e=>e.id).join(', ')}.</p>}
       <h3>Upcoming releases</h3>
+      {snap.errors.some(e=>e.id==='CALENDAR')&&<p className="notice">The FRED release calendar could not be read{snap.calendarReadAt?`; its dates are from ${new Date(snap.calendarReadAt).toLocaleDateString()}`:''}. U.S. releases may be missing.</p>}
       {snap.calendar?snap.calendar.length?<table aria-label="Release calendar"><thead><tr><th>Date</th><th>Release</th><th>Source</th></tr></thead><tbody>{snap.calendar.map(e=><tr key={e.date+e.event} className={e.date===today?'macro-today':''}><td>{e.date}{e.date===today?' · today':''}</td><td>{e.event}</td><td className="muted">{e.source}</td></tr>)}</tbody></table>:<p className="muted">No tracked releases in the next 45 days.</p>
-        :<p className="muted">{snap.errors.some(e=>e.id==='CALENDAR')?'The FRED release calendar could not load; check the FRED key.':'Add a free FRED key in Connections to see U.S. release dates.'}</p>}
+        :<p className="muted">Add a free FRED key in Connections to see U.S. release dates.</p>}
     </>}
     <details className="inline-help"><summary>Sources and coverage</summary><p className="muted">Korea: Bank of Korea ECOS ({snap?.ecosAccess==='key'?'your key':'public sample access, limited to the latest 10 observations per series'}). United States: Federal Reserve Bank of St. Louis FRED downloads; daily rates and VIX lag one business day, CPI and unemployment are monthly. Inflation is year-over-year from the index. Changes compare with the previous observation. The AI receives the latest values and the next two weeks of releases as background context. Korean policy-meeting dates and analyst consensus are not connected.</p></details>
   </section>;

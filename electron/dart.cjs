@@ -84,11 +84,17 @@ async function companyFilings(fetcher,key,stockCode,today,state){
   // The periodic reports go back 18 months, so the last annual report is always among them, and are kept on their own:
   // the list below holds the 40 newest filings, which can leave an annual report out. That list stays at 12 months.
   for(const type of ['A','B','I']){const body=await (await call('list.json',{corp_code:corp,bgn_de:day(type==='A'?550:365),end_de:day(0),pblntf_ty:type,page_count:'100'})).json();if(body.status==='000'){const list=body.list??[];if(type==='A')periodic=require('./dart-financials.cjs').periodicReports(disclosures(list));rows.push(...(type==='A'?list.filter(r=>String(r?.rcept_dt??'')>=day(365)):list));}else if(body.status!=='013')throw new Error(body.status==='020'?'DART_RATE_LIMITED':'DART_UNAVAILABLE');}
-  const filings=disclosures(rows);let dividendsTable=null;
-  for(const year of [Number(today.slice(0,4))-1,Number(today.slice(0,4))-2]){const body=await (await call('alotMatter.json',{corp_code:corp,bsns_year:String(year),reprt_code:'11011'})).json();if(body.status==='000'){dividendsTable=dividendTable(body.list);if(dividendsTable)break;}}
-  const preliminary=await preliminaryFigures(call,filings);const announced=await announcedResults(call,filings,today);
+  const filings=disclosures(rows),missing=[];let dividendsTable=null;
+  // The dividend table or the preliminary figures failing never fails the filing list; the part is named in missing.
+  try{
+  for(const year of [Number(today.slice(0,4))-1,Number(today.slice(0,4))-2]){const body=await (await call('alotMatter.json',{corp_code:corp,bsns_year:String(year),reprt_code:'11011'})).json();
+    if(body.status==='000'){if(!Array.isArray(body.list))throw new Error('DART_INVALID_RESPONSE');dividendsTable=dividendTable(body.list);if(dividendsTable)break;}else if(body.status!=='013')throw new Error(body.status==='020'?'DART_RATE_LIMITED':'DART_UNAVAILABLE');}}
+  catch(error){missing.push({part:'dividend table',code:errorCode(error)});}
+  const preliminary=await preliminaryFigures(call,filings);
+  if(preliminary?.unavailable&&!['DOCUMENT_NOT_FOUND','NO_EARNINGS_FIGURES_IN_RECENT_FILINGS'].includes(preliminary.unavailable))missing.push({part:'preliminary earnings',code:preliminary.unavailable});
+  const announced=await announcedResults(call,filings,today);
   const timing=earningsTiming(filings,today,{confirmed:preliminary&&!preliminary.unavailable?[preliminary.source.date]:[]});
-  return {version:3,corpCode:corp,filings,periodic,earnings:timing||announced?{...(timing??{}),...(announced?{announced}:{})}:null,dividends:dividendsTable,preliminary};
+  return {version:3,corpCode:corp,filings,periodic,earnings:timing||announced?{...(timing??{}),...(announced?{announced}:{})}:null,dividends:dividendsTable,preliminary,...(missing.length?{missing}:{})};
 }
 // The financial statements in a company's periodic reports; `periodic` is the list companyFilings kept.
 async function companyFinancials(fetcher,key,stockCode,today,state,periodic,previous=null){

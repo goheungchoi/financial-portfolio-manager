@@ -629,7 +629,7 @@ Order: Home, Holdings, Charts, pop-out chart window, Performance, Activity, Kore
 
 - **Subscriptions**: none; a section loads when its tab is first opened or after a symbol change clears the data (src/ResearchPanel.tsx:167-168).
 - **Saved state**: Renderer-only component state (open tab, loaded sections, ownership checkbox); the open tab resets to "overview" when the component remounts (src/ResearchPanel.tsx:165, :81). The research cache itself is in the main process table `research_cache` (electron/research-service.cjs:41).
-- **Notes**: Reason-code table `REASONS` (src/ResearchPanel.tsx:9), 21 codes; any other code shows "Not available right now." (src/ResearchPanel.tsx:10):
+- **Notes**: Reason-code table `REASONS` (src/ResearchPanel.tsx:9); any other code shows "Not available right now." (src/ResearchPanel.tsx:10):
 
 | Code | Text |
 |---|---|
@@ -641,7 +641,9 @@ Order: Home, Holdings, Charts, pop-out chart window, Performance, Activity, Kore
 | `NOT_FOR_FUNDS` | "Not available for ETFs and ETNs." |
 | `NOT_ENOUGH_INPUTS` | "Not enough data for a fair value range." |
 | `FUNDS_ONLY` | "Only for ETFs and ETNs." |
-| `NOT_AN_ETF` | "Only for ETFs and ETNs." |
+| `NOT_AN_ETF` | "KIS gives no fund facts for this ETN." (an ETF without a NAV is a bad reply: `INVALID_RESPONSE`) |
+| `INVALID_RESPONSE` | "The data source gave an incomplete answer. Try again later." |
+| `EMPTY_REPLY` | "KIS sent no prices. Try again later." |
 | `RATE_LIMITED` | "KIS is rate limiting. Try again shortly." |
 | `NOT_IN_DART` | "This listing has no DART filings." |
 | `DART_RATE_LIMITED` | "OpenDART is rate limiting. Try again later." |
@@ -1885,7 +1887,7 @@ One component serves both tabs. The U.S. tab passes `market="US"`; everything be
   - "Korea · Bank of Korea ECOS" grid and "United States · FRED" grid of tiles (:30-31). Each tile (:16-18): name; latest value (KRW values 1 decimal, others 2) with the unit (" ₩" for KRW); signed change "+x / −x / ±0" with " pts" for percent units, followed by "vs previous"; a sparkline (aria-label "<n> recent observations from <date> to <date>"); "<period> · <source>" plus " · last refresh failed" when stale. Monthly series show the period as month and year (:8).
   - Series list (from `SERIES`, `electron/macro.cjs:4-20`; 15 series). Korea (ECOS): "BoK base rate" (%), "USD/KRW" (KRW), "KTB 3-year yield" (%), "KTB 10-year yield" (%), "Korea CPI inflation" (% y/y). U.S. (FRED): "Effective fed funds rate" (%), "U.S. 2-year Treasury" (%), "U.S. 10-year Treasury" (%), "U.S. CPI inflation" (% y/y), "U.S. unemployment rate" (%), "VIX volatility index", "WTI crude oil" (USD/bbl), "Brent crude oil" (USD/bbl), "Broad dollar index", "High-yield credit spread" (%).
   - "Unavailable this refresh: <ids>." when some series failed (:32).
-  - "Upcoming releases": table (aria-label "Release calendar") with columns "Date" (adds " · today"), "Release", "Source" (:34). Empty: "No tracked releases in the next 45 days." (:34). No calendar: "The FRED release calendar could not load; check the FRED key." or "Add a free FRED key in Connections to see U.S. release dates." (:35). Tracked FRED releases (`RELEASES`, `electron/macro.cjs:23`): "U.S. CPI", "U.S. jobs report", "U.S. GDP", "U.S. PPI", "U.S. PCE inflation", "U.S. retail sales", "U.S. job openings (JOLTS)"; FOMC dates come from a fixed schedule (`electron/macro.cjs:21-22`, `:97`).
+  - "Upcoming releases": table (aria-label "Release calendar") with columns "Date" (adds " · today"), "Release", "Source" (:34). Empty: "No tracked releases in the next 45 days." (:34). When the FRED calendar could not be read, a notice above the table: "The FRED release calendar could not be read; its dates are from <date>. U.S. releases may be missing." (without the middle part when it was never read). No calendar: "Add a free FRED key in Connections to see U.S. release dates." Tracked FRED releases (`RELEASES`, `electron/macro.cjs:23`): "U.S. CPI", "U.S. jobs report", "U.S. GDP", "U.S. PPI", "U.S. PCE inflation", "U.S. retail sales", "U.S. job openings (JOLTS)"; FOMC dates come from a fixed schedule (`electron/macro.cjs:21-22`, `:97`).
   - Disclosure "Sources and coverage": "Korea: Bank of Korea ECOS (your key | public sample access, limited to the latest 10 observations per series). United States: Federal Reserve Bank of St. Louis FRED downloads; daily rates and VIX lag one business day, CPI and unemployment are monthly. Inflation is year-over-year from the index. Changes compare with the previous observation. The AI receives the latest values and the next two weeks of releases as background context. Korean policy-meeting dates and analyst consensus are not connected." (:37).
 
 - **Controls**: "Refresh" (text "Refreshing…"; disabled while busy or while the main side is refreshing) → `refreshMacro()` (:24, :27). The "Sources and coverage" disclosure (:37). No other controls.
