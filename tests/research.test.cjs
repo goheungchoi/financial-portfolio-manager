@@ -60,7 +60,7 @@ function service({kis,provider,dartReady=true,clock}={}){
   const db=new DatabaseSync(':memory:');const calls=[];let now=clock??Date.parse('2026-10-17T01:00:00Z');
   const s=new ResearchService({db,master:{get:symbol=>symbol==='005930'?{name:'삼성전자',market:'KOSPI',type:'stock'}:null,status:()=>({total:1})},
     kis:kis??(async(op,{section})=>{calls.push(section);if(section==='overview')return {price:217000,per:33,pbr:null};if(section==='dividends')return {trailingYieldPct:0.6,frequency:'quarterly',upcoming:[{recordDate:'2026-12-31',kind:'결산',perShare:null,pending:true}],payments:[]};if(section==='meetings')return {meetings:[{date:'2027-03-18',type:'정기총회',agenda:['정관변경']}]};if(section==='analysts')return {brokerages:3,latest:[1,2,3,4,5,6]};if(section==='estimates')return {years:['2025']};throw Object.assign(new Error('x'),{code:'RATE_LIMITED'});}),
-    provider:provider??(async()=>{calls.push('dart');return {version:2,preliminary:null,filings:[{date:'2026-10-08',kind:'earnings',title:'잠정실적'},{date:'2026-10-01',kind:'ownership',title:'대량보유'}],earnings:{lastRelease:'2026-10-08',nextExpected:'2027-01-08'},dividends:{years:[{year:'2025',perShare:1668,payoutRatioPct:25.1}]}};}),
+    provider:provider??(async()=>{calls.push('dart');return {version:3,preliminary:null,filings:[{date:'2026-10-08',kind:'earnings',title:'잠정실적'},{date:'2026-10-01',kind:'ownership',title:'대량보유'}],earnings:{lastRelease:'2026-10-08',nextExpected:'2027-01-08'},dividends:{years:[{year:'2025',perShare:1668,payoutRatioPct:25.1}]}};}),
     kisReady:()=>true,dartReady:()=>dartReady,clock:()=>now});
   return {s,calls,advance:ms=>{now+=ms;}};
 }
@@ -70,7 +70,7 @@ test('research sections are cached per source, fall back to saved data on failur
   advance(20*60000);await s.section('005930','overview');assert.equal(calls.length,2,'overview refreshes after 15 minutes');
   const events=await s.section('005930','events');assert.deepEqual(events.data.upcoming.map(e=>e.kind),['dividend','earnings','meeting']);assert.ok(events.data.upcoming[1].estimated);assert.equal(events.data.filings.length,2);
   const div=await s.section('005930','dividends');assert.equal(div.data.annualReport.years[0].payoutRatioPct,25.1,'the DART table joins the KSD schedule');assert.equal(calls.filter(c=>c==='dart').length,1,'DART fetched once for both sections');
-  assert.equal((await s.section('005930','financials')).reason,'RATE_LIMITED');
+  assert.equal((await s.section('005930','flows')).reason,'RATE_LIMITED');
   const flaky=service({kis:async()=>{throw Object.assign(new Error('x'),{code:'RATE_LIMITED'});}});flaky.s.db.prepare('INSERT INTO research_cache VALUES(?,?,?,?)').run('005930','overview',0,JSON.stringify({price:1}));
   const stale=await flaky.s.section('005930','overview');assert.equal(stale.stale,true);assert.equal(stale.data.price,1,'saved data is shown when a refresh fails');
   assert.equal((await s.section('NASD:AAPL','flows')).reason,'KOREAN_LISTINGS_ONLY','U.S. stocks have no Korean flow data');
@@ -137,24 +137,11 @@ test('the symbol master keeps each Korean stock sector and market cap and finds 
   const master=new SecurityMaster(db,async()=>({ok:false}));assert.equal(master.status().markets.length,0,'an older list is refreshed to fill the new columns');
   master.replace('KOSPI',rows.map(r=>({...r,type:r.symbol==='069500'?'etf':'stock'})));assert.deepEqual(master.peers('005930').map(p=>p.symbol),['000660','066570']);assert.deepEqual(master.peers('069500'),[]);
 });
-test('financial statements merge by period, scale amounts to KRW and treat 99.99 as missing',()=>{
-  const rows=insights.statements({income:[{stac_yymm:'202606',sale_account:'3053729.00',sale_totl_prfi:'2012139',bsop_prti:'1467252.00',thtr_ntin:'1188497.00',depr_cost:'99.99'},{stac_yymm:'202512',sale_account:'3336059.00',bsop_prti:'436011.00',thtr_ntin:'452068.00'}],
-    balance:[{stac_yymm:'202512',total_aset:'5669421.00',total_lblt:'1306218.00',total_cptl:'4363203.00',cfp_surp:'99.99'}],ratio:[{stac_yymm:'202512',grs:'10.88',roe_val:'10.85',eps:'6564.00',bps:'63997.00',lblt_rate:'29.94'}],
-    other:[{stac_yymm:'202512',payout_rate:'0.00',ebitda:'905276.00',ev_ebitda:'7.67'}],stability:[{stac_yymm:'202512',crnt_rate:'232.76',quck_rate:'0.00'}]});
-  assert.deepEqual(rows.map(r=>r.period),['2026 to Jun','FY2025']);assert.equal(rows[1].revenueKRW,3336059e8);assert.equal(rows[1].operatingMarginPct,13.1);
-  assert.equal(rows[1].payoutRatioPct,undefined,'a zero payout is a placeholder');assert.equal(rows[1].quickRatioPct,undefined);assert.equal(rows[1].evToEbitda,7.67);assert.equal(rows[0].yearEnd,false);assert.ok(!('cfp' in rows[1]));
-});
-test('valuation history pairs December closes with that year EPS and BPS',()=>{
-  const v=insights.valuationHistory([{stck_bsop_date:'20261016',stck_clpr:'217000'},{stck_bsop_date:'20251230',stck_clpr:'120000'},{stck_bsop_date:'20241230',stck_clpr:'53000'},{stck_bsop_date:'20231228',stck_clpr:'78500'},...Array.from({length:30},(_,i)=>({stck_bsop_date:`2022${String(1+(i%12)).padStart(2,'0')}28`,stck_clpr:'60000'}))],
-    [{stac_yymm:'202606',eps:'17687',bps:'86052'},{stac_yymm:'202512',eps:'6564',bps:'63997'},{stac_yymm:'202412',eps:'4950',bps:'57951'},{stac_yymm:'202312',eps:'2131',bps:'52002'},{stac_yymm:'202112',eps:'5777',bps:'43611'}]);
-  assert.deepEqual(v.years.map(y=>[y.year,y.per]),[['2025',18.3],['2024',10.7],['2023',36.8]],'years without a December close are skipped');
-  assert.deepEqual(v.perRange,{min:10.7,median:18.3,max:36.8,years:3});assert.equal(v.years[0].pbr,1.88);
-});
 test('valuation compares current multiples with history; peers compare with the largest same-sector stocks',async()=>{
   const db=new DatabaseSync(':memory:');const overview={'005930':{price:217000,per:33,pbr:3.4,marketCapKRW:1268e12,sectorName:'전기·전자'},'000660':{per:20,pbr:5,marketCapKRW:900e12},'066570':{per:10,pbr:1,marketCapKRW:15e12},'009150':{per:null,pbr:2}};
   const s=new ResearchService({db,master:{get:symbol=>({name:symbol,market:'KOSPI',type:'stock',sector:'0013',marketCap:1}),status:()=>({total:1}),peers:()=>[{symbol:'000660',name:'SK하이닉스',marketCap:9e14},{symbol:'066570',name:'LG전자',marketCap:1e13},{symbol:'009150',name:'삼성전기',marketCap:1e13}]},
-    kis:async(op,{symbol,section})=>section==='overview'?overview[symbol]:section==='valuation'?{years:[],perRange:{min:10,median:20,max:40},pbrRange:{min:1,median:2,max:4}}:null,provider:async()=>null});
-  const v=await s.section('005930','valuation');assert.equal(v.data.perVsMedianPct,65);assert.equal(v.data.pbrVsMedianPct,70);assert.equal(v.data.current.price,217000);
+    kis:async(op,{symbol,section})=>section==='overview'?overview[symbol]:section==='valuation'?{version:3,yearEnds:[{year:'2025',close:20000,traded:20000},{year:'2024',close:10000,traded:10000},{year:'2023',close:40000,traded:40000}]}:section==='estimates'?{years:['2023','2024','2025'],eps:[1000,1000,1000]}:null,provider:async()=>null});
+  const v=await s.section('005930','valuation');assert.equal(v.data.perVsMedianPct,65);assert.equal(v.data.current.price,217000);
   const p=await s.section('005930','peers');assert.equal(p.data.rows.length,4);assert.equal(p.data.rows[0].self,true);assert.equal(p.data.peerMedianPer,10,'median of peers with a PER');assert.equal(p.data.peerMedianPbr,2);assert.equal(p.data.perVsPeersPct,230);assert.equal(p.data.sectorName,'전기·전자');
   const agent=await s.agent({symbol:'005930',sections:['peers','valuation']});assert.equal(agent.peers.rows[1].changePct,undefined);assert.equal(agent.valuation.monthly,undefined);
   const lonely=new ResearchService({db:new DatabaseSync(':memory:'),master:{get:()=>({name:'x'}),status:()=>({total:1}),peers:()=>[]},kis:async()=>({}),provider:async()=>null});assert.equal((await lonely.section('005930','peers')).reason,'NO_PEERS');
@@ -166,11 +153,6 @@ test('daily consensus snapshots turn into one- and three-month revision trends',
   now+=86400000;await s.section('005930','analysts',true);assert.equal((await s.section('005930','analysts')).data.consensusTrend.buildingSince,'2026-06-01');
   for(let day=0;day<95;day++){now+=86400000;target+=500;eps+=10;await s.section('005930','analysts',true);await s.section('005930','estimates',true);}
   const t=(await s.section('005930','analysts')).data.consensusTrend;assert.ok(t['1m'].medianTargetChangePct>0);assert.ok(t['3m'].medianTargetChangePct>t['1m'].medianTargetChangePct);assert.ok(t['1m'].epsChangePct>0);assert.equal(t['1m'].estimateYear,'2026E');
-});
-test('the financials section reads all statements and still answers when some fail',async()=>{
-  const asked=[];const client={quotation:async(endpoint,tr)=>{asked.push(tr);if(tr==='FHKST66430100')throw new Error('BROKER_REJECTED');if(tr==='FHKST66430300')return {output:[{stac_yymm:'202512',roe_val:'10',eps:'1'}]};return {output:[]};}};
-  const f=await insights.fetchSection(client,'005930','financials','2026-10-17');assert.equal(asked.length,7);assert.equal(f.periods[0].period,'FY2025');assert.equal(f.annualRatios[0].roePct,10);
-  await assert.rejects(insights.fetchSection({quotation:async()=>{throw new Error('x');}},'005930','financials','2026-10-17'),/DATA_SOURCE_UNAVAILABLE/);
 });
 const sec=require('../electron/sec.cjs');
 test('SEC tickers map class shares to app symbols; annual facts keep full-year 10-K values and derive margins',()=>{
@@ -273,7 +255,7 @@ test('scout and trading reviews are offered the market overview tool',async()=>{
 test('OpenDART results saved in an older format are refetched once',async()=>{
   const {ResearchService}=require('../electron/research-service.cjs');const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(':memory:');db.exec('CREATE TABLE research_cache(symbol TEXT,source TEXT,at INTEGER,payload TEXT,PRIMARY KEY(symbol,source))');
   db.prepare('INSERT INTO research_cache VALUES(?,?,?,?)').run('005930','dart',Date.now(),JSON.stringify({filings:[]}));let calls=0;
-  const s=new ResearchService({db,master:{get:()=>null},kis:async()=>({}),provider:async()=>{calls++;return {version:2,filings:[],preliminary:null};},dartReady:()=>true});
+  const s=new ResearchService({db,master:{get:()=>null},kis:async()=>({}),provider:async()=>{calls++;return {version:3,filings:[],preliminary:null};},dartReady:()=>true});
   await s.source('005930','dart');assert.equal(calls,1,'old shape refetched');await s.source('005930','dart');assert.equal(calls,1,'new shape cached');
 });
 test('an announced results date replaces the estimated one in company events',async()=>{

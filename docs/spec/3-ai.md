@@ -773,6 +773,54 @@ and settings are still the review's (`STALE_DECISION`, `automation.cjs:785`).
 | `save_assessment` | Save or refresh an assessment | `assessments` (`assessments.cjs:9`) | desk | review |
 | `set_conditional_order` | Arm, replace or cancel a stop loss, take profit or entry | `conditional_orders` (`agent-desk.cjs:10`) | `conditionalOrders` on (default **false**) | review |
 
+**Korean financial statements** (2026-12-29). KIS ended its seven statement and ratio services on 2026-11-11 16:00 for a
+data-licence reason (its notice of 2026-10-27), for every app; from then until this change the Korean `financials` and
+`valuation` sections came back unavailable. The app no longer calls them.
+- `financials` (`dart-financials.cjs`, worker operation `dart-financials`): OpenDART's key accounts (`fnlttSinglAcnt.json`)
+  of the latest annual report (three years) and of the newest interim report after it. Both are chosen from the periodic
+  reports in the company's filing list, which are kept apart from the 40 newest filings and go back 18 months. Consolidated figures, or separate ones when there are none (`basis`). Interim income is year to date, with the last
+  three months alone in `quarter`; a missing year-to-date figure stays missing. Margins, debt and current ratio, ROE and ROA
+  (full years only, year-end balance) and growth against the same months a year earlier are worked out from the same report
+  only; no growth from a loss. An interim period is named from the kind of report and the fiscal year's end, never from the
+  dates in the reply; a fiscal year that is not twelve months says how many. EPS of a full year is the annual report's own. The dates in the reply must match the report
+  asked for (`DART_WRONG_PERIOD`), and a report not in won is refused (`NOT_REPORTED_IN_KRW`). The business year asked for
+  is the calendar year the period ends in, for interim reports too. For a fiscal year not ending in December, or whose end is not known, an empty
+  answer is `DART_NO_REPORT_FOUND`, not a confirmed absence.
+- Two lines of one statement with the same name and different amounts, or an amount that is not a number: the figure is left
+  out and named in `unreadable`. Losses are read as -1,234, (1,234) or △1,234.
+- **Figures the app computes**: from filed figures of one report only, each with its formula in `definitions`; none is made
+  when an input is missing. The annual report's full statements (`fnlttSinglAcntAll.json`, read by standard account id;
+  its total assets must equal the key accounts' within 0.01% or it is refused) give gross profit, basic EPS, inventories (quick ratio),
+  the owners' equity, and depreciation and amortisation. EBITDA is operating profit plus both, only when the cash-flow
+  statement has both lines (some give only one adjustments line, a line twice, or a further
+  depreciation line without a standard id that may already be in it: no EBITDA) and never for a company without a
+  revenue line. BPS and SPS use the shares outstanding (all classes, without treasury shares) in that year's own annual
+  report (`stockTotqySttus.json`), never today's count; they are not adjusted for later splits. Equity and asset growth are
+  against the year end before. No BPS from negative equity (`bpsNote`). When no minority interest is filed, or the statements are separate, BPS uses the total equity
+  and its definition says so. EV/EBITDA is the broker's own figure from the `estimates` source (`vendorFigures`); the
+  payout ratio is the annual report's.
+- **Reads**: at most four at a time (key accounts of both reports, full statements, the newest share count). What was read
+  is kept in the cached answer (`parts`, never shown) until a newer or corrected report is filed; the next refresh, a day
+  later, reads the share counts of the two older years (`pending` until then), and after that nothing.
+- `notAvailable` names the figures this company does not file (a bank has no revenue line; none is mapped for it).
+- One of the two reports failing: the other is shown with `missing` (part and code) and read again after an hour, from the fourth try once a day until a new or corrected filing;
+  periods stored from the failed one stay, each with its read date (`retrievedAt`). No report
+  with statements: `NO_FINANCIAL_REPORT`, asked again on the same schedule. Never an answer without a period.
+- `valuation`: KIS's month-end prices; a year's PER is its December close over that year's EPS, from the annual report, then
+  from the past years of the estimates. A year where the two differ by more than a quarter is left out and named
+  (`epsLeftOut`). A year's PBR is its December close as it was traded (a second KIS read) over the BPS above, so both are on
+  that year's share count. When the adjusted and the traded close differ by more than 2% (a split or rights issue since), the
+  year has no PER and is named (`sharesChanged`); without the traded close it has none either
+  (`epsUnchecked`). An EPS of 0 counts as none. `definitions` gives both formulas and `years` how many years a range
+  rests on. Fewer than 3 years: "PER range rests on N years", and the same for PBR.
+  `fairvalue` says how many of its five methods it used and names the rest (`methodsUsed`, `methodsLeftOut`).
+- **Unavailable sections** (agent replies): the entry adds `alternatives`, one line naming the other sections where the
+  figures may be, only ones valid for the instrument, not unavailable in the same reply, and not read from the same failed
+  filings. `get_market_evidence` points to the research sections for ROE and the analyst target and passes the real failure
+  code on.
+- A section read in several requests (`flows`, `fund`, the market overviews) lists the parts that failed in `missing`.
+
+
 The list a review is offered is `reviewTools(context)` (`ai-client.cjs:222`); the client refuses a call to any tool
 not offered (`offeredToolNames`, `:70`). The scout's list is `scoutTools()` (`ai-client.cjs:65`).
 

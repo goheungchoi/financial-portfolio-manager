@@ -26,8 +26,10 @@ class KisService {
   // how long it waited in line and ran, whether a disconnect or the rate-limit cooldown refused it before sending). No
   // payload and no account data. The last 200 are kept here; onFailure (main) stores them.
   get isKis(){return this.workerScript==='kis-worker.cjs';}
-  noteFailure(operation,error,{enqueuedAt,startedAt,generation}){if(!this.isKis)return;try{const now=Date.now();const code=/^[A-Z][A-Z0-9_]{2,63}$/.test(error?.message??'')?error.message:'UNKNOWN';
-      const record={at:now,operation:String(operation).slice(0,40),code,...(/^[A-Z0-9_-]{1,24}$/.test(error?.brokerCode??'')?{brokerCode:error.brokerCode}:{}),...(typeof error?.brokerMessage==='string'&&error.brokerMessage?{brokerMessage:error.brokerMessage.slice(0,120)}:{}),
+  noteFailure(operation,error,{enqueuedAt,startedAt,generation,section}){if(!this.isKis)return;try{const now=Date.now();const code=/^[A-Z][A-Z0-9_]{2,63}$/.test(error?.message??'')?error.message:'UNKNOWN';
+      const parts=require('./worker-codes.cjs').failedParts(error?.parts);
+      // F4: a research read also names its section and the parts that failed; never the stock.
+      const record={at:now,operation:String(operation).slice(0,40),...(section?{section}:{}),code,...(parts.length?{parts}:{}),...(/^[A-Z0-9_-]{1,24}$/.test(error?.brokerCode??'')?{brokerCode:error.brokerCode}:{}),...(typeof error?.brokerMessage==='string'&&error.brokerMessage?{brokerMessage:error.brokerMessage.slice(0,120)}:{}),
         waitedMs:Number.isFinite(startedAt)?startedAt-enqueuedAt:now-enqueuedAt,ranMs:Number.isFinite(startedAt)?now-startedAt:null,
         notSent:startedAt==null||error?.notSent===true,...(generation!==this.generation?{disconnected:true}:{}),...(code==='RATE_LIMITED'&&error?.notSent===true?{cooldown:true}:{})};
       (this.failures??=[]).push(record);if(this.failures.length>200)this.failures.splice(0,this.failures.length-200);this.onFailure?.(record);}catch{}}
@@ -35,7 +37,7 @@ class KisService {
   // a read that began after it asked from one already running.
   request(operation,payload,{onStart}={}) {
     this.queued=(this.queued??0)+1;
-    const generation=this.generation;const entry={operation:String(operation)};const times={enqueuedAt:Date.now(),startedAt:null,generation,onStart};
+    const generation=this.generation;const entry={operation:String(operation)};const times={enqueuedAt:Date.now(),startedAt:null,generation,onStart,section:operation==='research-section'&&/^[a-z-]{2,20}$/.test(payload?.section??'')?payload.section:null};
     // This class also runs the AI provider and calendar workers: only the KIS broker worker's requests are tagged and
     // recorded, so an AI error is never shown as a KIS one.
     if(!this.isKis)return this.enqueue(operation,payload,generation,entry,times);

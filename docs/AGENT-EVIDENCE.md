@@ -23,7 +23,7 @@ For KIS scopes the agent also gets `screen_market` (KIS rankings joined with the
 
 ## Data coverage
 
-KIS company snapshots normalize current/day open/high/low, 52-week high/low, PER, PBR, EPS and BPS for KR and supported U.S. symbols. Broker entitlement, environment and response availability still determine actual coverage. Missing/zero-placeholder fields remain null. ROE and analyst-consensus targets are unavailable until suitable adapters are connected; they are not estimated from unrelated ratios.
+KIS company snapshots normalize current/day open/high/low, 52-week high/low, PER, PBR, EPS and BPS for KR and supported U.S. symbols. Broker entitlement, environment and response availability still determine actual coverage. Missing/zero-placeholder fields remain null. ROE and analyst targets are not in this dataset: the reply points to the `financials` and `analysts` sections of company research; they are not estimated from unrelated ratios.
 
 Daily/minute candles yield SMA5/10/20 and **fast stochastic (14-bar K, three-bar SMA D)**. Periods mean bars at the stated interval. The current forming minute/day is excluded. These definitions may differ from another site's default slow stochastic or adjusted-price choices. Daily prices use the adapter's adjusted series; minute prices are as supplied. Daily results expose the last candle date rather than asserting real-time freshness across weekends/holidays. The U.S. daily date label uses the exchange date even though its numeric timestamp is only a sortable date label.
 

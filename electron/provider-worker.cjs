@@ -36,8 +36,8 @@ process.parentPort.on('message',async({data})=>{
       // The contact saved in the app wins over the providers file; either way it is sent only to sec.gov.
       const contact=typeof data.contact==='string'&&EMAIL.test(data.contact)?data.contact:secContact;
       if(!contact)throw 0;result=await require('./sec.cjs')[({'sec-company':'secCompany','sec-filings':'secFilings','sec-earnings':'secEarningsRelease','sec-about':'secAbout'})[data.operation]](fetch,contact,String(data.symbol??''),new Date(Date.now()+9*3600000).toISOString().slice(0,10),secState);
-    } else if(data.operation==='dart-company'||data.operation==='dart-about') {
-      if(!dartKey)throw 0;result=await require('./dart.cjs')[data.operation==='dart-about'?'companyAbout':'companyFilings'](fetch,dartKey,String(data.symbol??''),new Date(Date.now()+9*3600000).toISOString().slice(0,10),dartState);
+    } else if(['dart-company','dart-about','dart-financials'].includes(data.operation)) {
+      if(!dartKey)throw 0;result=await require('./dart.cjs')[({'dart-company':'companyFilings','dart-about':'companyAbout','dart-financials':'companyFinancials'})[data.operation]](fetch,dartKey,String(data.symbol??''),new Date(Date.now()+9*3600000).toISOString().slice(0,10),dartState,data.periodic,data.previous);
     } else if(data.operation==='disclosures') {
       if(!dartKey)throw 0;
       const date=new Date(Date.now()+9*3600000).toISOString().slice(0,10).replaceAll('-','');

@@ -51,7 +51,8 @@ function dividendTable(rows){
   const series=(row,scale=1)=>row?[amount(row.thstrm),amount(row.frmtrm),amount(row.lwfr)].map(v=>v==null?null:v*scale):[null,null,null];
   const perShare=series(pick('주당 현금배당금(원)','보통주')),payout=series(pick('(연결)현금배당성향(%)')??pick('현금배당성향(%)')),yieldPct=series(pick('현금배당수익률(%)','보통주')),total=series(pick('현금배당금총액(백만원)'),1e6),eps=series(pick('(연결)주당순이익(원)')??pick('주당순이익(원)'));
   const years=[0,1,2].map(i=>String(Number(end)-i));
-  return {source:'DART annual report',fiscalYearEnd:String(list[0].stlm_dt),years:years.map((year,i)=>({year,perShare:perShare[i],payoutRatioPct:payout[i],yieldPct:yieldPct[i],totalKRW:total[i],eps:eps[i]})).filter(y=>y.perShare!=null||y.payoutRatioPct!=null)};
+  // epsYears keeps a year's EPS even when no dividend was paid (years lists only the years with one).
+  return {epsYears:years.map((year,i)=>({year,eps:eps[i]})).filter(y=>y.eps!=null),source:'DART annual report',fiscalYearEnd:String(list[0].stlm_dt),years:years.map((year,i)=>({year,perShare:perShare[i],payoutRatioPct:payout[i],yieldPct:yieldPct[i],totalKRW:total[i],eps:eps[i]})).filter(y=>y.perShare!=null||y.payoutRatioPct!=null)};
 }
 // Next earnings release, estimated from the lag after quarter end of the latest preliminary-earnings filing.
 // Filings proven to hold earnings figures (confirmed) or titled as financial-statement results (재무제표기준) anchor the
@@ -78,14 +79,22 @@ async function companyFilings(fetcher,key,stockCode,today,state){
   if(!/^\d{6}$/.test(stockCode))throw new Error('INVALID_INSTRUMENT');
   const call=dartClient(fetcher,key);const corp=await corpOf(call,state,stockCode);if(!corp)return {status:'unavailable',reason:'NOT_IN_DART'};
   const day=offset=>dayOffset(today,offset);
-  const rows=[];
+  const rows=[];let periodic=[];
   // Periodic reports, material-event reports and exchange filings (earnings, IR, dividends, contracts); one page each.
-  for(const type of ['A','B','I']){const body=await (await call('list.json',{corp_code:corp,bgn_de:day(365),end_de:day(0),pblntf_ty:type,page_count:'100'})).json();if(body.status==='000')rows.push(...(body.list??[]));else if(body.status!=='013')throw new Error(body.status==='020'?'DART_RATE_LIMITED':'DART_UNAVAILABLE');}
+  // The periodic reports go back 18 months, so the last annual report is always among them, and are kept on their own:
+  // the list below holds the 40 newest filings, which can leave an annual report out. That list stays at 12 months.
+  for(const type of ['A','B','I']){const body=await (await call('list.json',{corp_code:corp,bgn_de:day(type==='A'?550:365),end_de:day(0),pblntf_ty:type,page_count:'100'})).json();if(body.status==='000'){const list=body.list??[];if(type==='A')periodic=require('./dart-financials.cjs').periodicReports(disclosures(list));rows.push(...(type==='A'?list.filter(r=>String(r?.rcept_dt??'')>=day(365)):list));}else if(body.status!=='013')throw new Error(body.status==='020'?'DART_RATE_LIMITED':'DART_UNAVAILABLE');}
   const filings=disclosures(rows);let dividendsTable=null;
   for(const year of [Number(today.slice(0,4))-1,Number(today.slice(0,4))-2]){const body=await (await call('alotMatter.json',{corp_code:corp,bsns_year:String(year),reprt_code:'11011'})).json();if(body.status==='000'){dividendsTable=dividendTable(body.list);if(dividendsTable)break;}}
   const preliminary=await preliminaryFigures(call,filings);const announced=await announcedResults(call,filings,today);
   const timing=earningsTiming(filings,today,{confirmed:preliminary&&!preliminary.unavailable?[preliminary.source.date]:[]});
-  return {version:2,corpCode:corp,filings,earnings:timing||announced?{...(timing??{}),...(announced?{announced}:{})}:null,dividends:dividendsTable,preliminary};
+  return {version:3,corpCode:corp,filings,periodic,earnings:timing||announced?{...(timing??{}),...(announced?{announced}:{})}:null,dividends:dividendsTable,preliminary};
+}
+// The financial statements in a company's periodic reports; `periodic` is the list companyFilings kept.
+async function companyFinancials(fetcher,key,stockCode,today,state,periodic,previous=null){
+  if(!/^\d{6}$/.test(stockCode))throw new Error('INVALID_INSTRUMENT');
+  const call=dartClient(fetcher,key);const corp=await corpOf(call,state,stockCode);if(!corp)return {status:'unavailable',reason:'NOT_IN_DART'};
+  return require('./dart-financials.cjs').financialStatements(call,corp,periodic,previous);
 }
 // A filing's original document (document.xml, a ZIP) as text; throws a short error code.
 async function fetchDocument(call,rceptNo){
@@ -143,4 +152,4 @@ async function companyAbout(fetcher,key,stockCode,today,state){
   let parsed=main?businessOverview(decode(main.data)):null;for(const e of entries){if(parsed)break;if(e!==main)parsed=businessOverview(decode(e.data));}
   return {language:'ko',source:{...source,section:parsed?.section??'사업의 개요'},...(parsed?{overview:parsed.text,...(parsed.truncated?{truncated:true}:{})}:{overviewUnavailable:'NO_BUSINESS_OVERVIEW'})};
 }
-module.exports={unzipFirst,unzipAll,parseCorpCodes,classify,disclosures,dividendTable,earningsTiming,companyFilings,companyAbout,businessOverview,preliminaryFigures,announcedResults};
+module.exports={unzipFirst,unzipAll,parseCorpCodes,classify,disclosures,dividendTable,earningsTiming,companyFilings,companyFinancials,companyAbout,businessOverview,preliminaryFigures,announcedResults};

@@ -5,7 +5,7 @@ const number=value=>value===null||value===undefined||String(value).trim()===''||
 function company(output={},us=false){
   const fields=us?{price:'last',dayOpen:'open',dayHigh:'high',dayLow:'low',high52Week:'h52p',low52Week:'l52p',PER:'perx',PBR:'pbrx',EPS:'epsx',BPS:'bpsx'}:{price:'stck_prpr',dayOpen:'stck_oprc',dayHigh:'stck_hgpr',dayLow:'stck_lwpr',high52Week:'w52_hgpr',low52Week:'w52_lwpr',PER:'per',PBR:'pbr',EPS:'eps',BPS:'bps'};
   const metrics=Object.fromEntries(Object.entries(fields).map(([key,field])=>{const n=number(output[field]);return [key,n===0||(/price|High|Low|Open|Week/.test(key)&&n<0)?null:n];}));
-  return {...metrics,ROE:null,consensusTarget:null,unavailable:['ROE: no financial-statement adapter connected','consensusTarget: no analyst-consensus source connected'],periodBasis:'Broker supplied; valuation reporting period and quote exchange timestamp not supplied. Zero placeholder fields treated as unavailable.'};
+  return {...metrics,ROE:null,consensusTarget:null,unavailable:['ROE: not in this dataset; for a company, get_company_research section financials has it','consensusTarget: not in this dataset; '+(us?'the app has no U.S. analyst source':'for a Korean stock, get_company_research section analysts has it')],periodBasis:'Broker supplied; valuation reporting period and quote exchange timestamp not supplied. Zero placeholder fields treated as unavailable.'};
 }
 function technicals(candles,interval,dataset,now=Date.now(),market='KR'){
   const duration=interval==='1m'?60000:86400000;
@@ -53,7 +53,7 @@ class MarketEvidence {
   async get(args,context){
     if(!validRequest(args,context.universe.map(r=>r.symbol)))return {status:'unavailable',reason:'INVALID_OR_OUT_OF_SCOPE_REQUEST'};
     try{const value=await this.fetchData(args,context);return {symbol:args.symbol,dataset:args.dataset,...value};}
-    catch{return {symbol:args.symbol,dataset:args.dataset,status:'unavailable',reason:'DATA_SOURCE_UNAVAILABLE'};}
+    catch(error){const code=error?.code??error?.message??'';return {symbol:args.symbol,dataset:args.dataset,status:'unavailable',reason:/^[A-Z][A-Z0-9_]{2,63}$/.test(code)?code:'DATA_SOURCE_UNAVAILABLE'};}
   }
 }
 module.exports={TOOL,DATASETS,validRequest,company,technicals,orderBook,MarketEvidence};

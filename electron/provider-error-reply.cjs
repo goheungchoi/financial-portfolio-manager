@@ -5,6 +5,8 @@
 // PROVIDER_REQUEST_FAILED and was charged at its full reservation.
 const AI_USAGE=['decision','reflection','scout','narrative','compact','classify'],AI_CODES=['decision','scout','narrative','compact','classify'];
 // A provider error's lookup keys (Anthropic A3b): the request id and error type, pattern-checked again here.
+// Research reads whose own failure code (DART_…, SEC_…) reaches the app.
+const RESEARCH=['dart-company','dart-about','dart-financials','sec-company','sec-filings','sec-earnings','sec-about'];
 const lookup=d=>({...(typeof d.requestId==='string'&&/^[A-Za-z0-9_-]{1,64}$/.test(d.requestId)?{requestId:d.requestId}:{}),...(typeof d.errorType==='string'&&/^[a-z_]{1,40}$/.test(d.errorType)?{errorType:d.errorType}:{})});
 function decisionDetail(error){
   if(!error.detail||typeof error.detail!=='object')return null;
@@ -36,6 +38,6 @@ function errorReply(operation,error,{redact=null}={}){
     responseChars:ai&&Number.isInteger(error?.responseChars)&&error.responseChars>=0?error.responseChars:null,
     ...(refused?{providerError:refused}:{}),...(ai&&error?.formFallback===true?{formFallback:true}:{}),...(ai&&['enforced','text'].includes(error?.answerForm)?{answerForm:error.answerForm}:{}),...(ai&&sizes(error?.requestSizes)?{requestSizes:sizes(error.requestSizes)}:{}),...(ai&&typeof error?.stopReason==='string'?{stopReason:error.stopReason.replace(/[^a-z_]/g,'').slice(0,30)}:{}),
     detail:operation==='scout'&&typeof error?.detail==='string'?error.detail.slice(0,200):operation==='decision'&&error?decisionDetail(error):operation==='keep-alive'?keepAliveDetail(error):null,
-    code:AI_CODES.includes(operation)?(require('./ai-errors.cjs').publicCode(error)??'PROVIDER_REQUEST_FAILED'):['dart-company','sec-company','sec-filings'].includes(operation)&&/^(DART|SEC)_[A-Z_]{3,30}$/.test(error?.message??'')?error.message:'PROVIDER_REQUEST_FAILED'};
+    code:AI_CODES.includes(operation)?(require('./ai-errors.cjs').publicCode(error)??'PROVIDER_REQUEST_FAILED'):RESEARCH.includes(operation)&&/^(DART|SEC)_[A-Z_]{3,30}$/.test(error?.message??'')?error.message:'PROVIDER_REQUEST_FAILED'};
 }
 module.exports={errorReply,providerError,AI_USAGE,AI_CODES};

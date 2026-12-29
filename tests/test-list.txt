@@ -358,3 +358,4 @@ tests/open-review.test.cjs
 tests/new-claude-models.test.cjs
 tests/new-claude-models-choice.test.cjs
 tests/claude-review-dry-run.test.cjs
+tests/dart-financials.test.cjs

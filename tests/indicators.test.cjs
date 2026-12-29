@@ -22,7 +22,7 @@ function service(){
   return new ResearchService({db,master:{get:s=>({name:s,market:'KOSPI',type:'stock',sector:'0013'}),status:()=>({total:3}),peers:s=>Object.keys(symbols).filter(x=>x!==s).map(x=>({symbol:x,name:x,marketCap:1}))},provider:async()=>null,
     kis:async(op,{symbol,section})=>{const d=symbols[symbol];if(section==='overview')return {price:d.price,per:d.per,pbr:d.pbr,bps:d.bps,marketCapKRW:1};if(section==='daily')return {closes:candles(100,d.trend)};
       if(section==='estimates')return {years:['2025','2026E'],forecastYears:['2026E'],eps:d.eps,roePct:[d.roe,d.roe+1],revenue:[100,120],operatingProfit:[20,30],epsGrowthPct:[10,d.growth],revenueGrowthPct:[5,10]};
-      if(section==='analysts')return {medianTarget:300000,brokerages:22};if(section==='valuation')return {perRange:{median:13.6,years:6},pbrRange:{median:1.5,years:6}};return {};}});
+      if(section==='analysts')return {medianTarget:300000,brokerages:22};if(section==='valuation')return {version:3,yearEnds:[{year:'2025',close:d.eps[0]*13.6,traded:d.eps[0]*13.6}]};return {};}});
 }
 test('factor scores are percentiles against same-sector peers, with low volatility inverted',async()=>{
   const s=service();const f=await s.section('005930','factors');assert.equal(f.status,'ok');assert.equal(f.data.peers,2);
@@ -32,7 +32,7 @@ test('factor scores are percentiles against same-sector peers, with low volatili
 });
 test('fair value takes the middle of several methods and reports their spread as uncertainty',async()=>{
   const s=service();const v=await s.section('005930','fairvalue');assert.equal(v.status,'ok');
-  assert.deepEqual(v.data.methods.map(m=>m.method),['Analyst median target','Peer median PER × next-year EPS','Own median PER × next-year EPS','Peer median PBR × book value','Own median PBR × book value']);
+  assert.deepEqual(v.data.methods.map(m=>m.method),['Analyst median target','Peer median PER × next-year EPS','Own median PER × next-year EPS','Peer median PBR × book value']);
   assert.equal(v.data.methods[1].value,Math.round(10*9000),'peer median PER of 10 and 21 is 10 here (lower middle)');assert.equal(v.data.uncertainty,'high');assert.ok(v.data.low<=v.data.fairValue&&v.data.fairValue<=v.data.high);
   const agent=await s.agent({symbol:'005930',sections:['factors','fairvalue']});assert.ok(agent.factors.self&&agent.fairvalue.fairValue);assert.equal(agent.factors.rows[0].metrics,undefined,'agents get scores, not raw metrics');
 });

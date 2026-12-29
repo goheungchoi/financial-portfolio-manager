@@ -1,5 +1,5 @@
 const test=require('node:test');const assert=require('node:assert/strict');const {DatabaseSync}=require('node:sqlite');
-const {normalizeOpinion,analystSummary,estimates,ratios}=require('../electron/kis-research.cjs');
+const {normalizeOpinion,analystSummary,estimates}=require('../electron/kis-research.cjs');
 const {validatePlan,dueSlot,runScout,reviewContext,ScoutStore}=require('../electron/scout.cjs');
 const {Automation}=require('../electron/automation.cjs');const {PaperEngine}=require('../electron/paper-engine.cjs');const {LiveEngine}=require('../electron/live-engine.cjs');
 
@@ -16,7 +16,6 @@ test('estimate rows map to labelled figures with KIS scaling; missing rows are l
   assert.deepEqual(e.years,['2025-12','2026-12E']);assert.deepEqual(e.forecastYears,['2026-12E']);
   assert.deepEqual(e.revenue,[3336059,7109715]);assert.deepEqual(e.revenueGrowthPct,[10.9,113.1]);assert.deepEqual(e.eps,[6605,46209]);assert.deepEqual(e.per,[18.2,4.5]);
   assert.equal(e.operatingProfit,undefined,'rows the broker did not send are absent, not zero');assert.equal(e.reportOpinion,'매수');
-  assert.deepEqual(ratios([{stac_yymm:'202512',grs:'10.88',roe_val:'10.85',eps:'6564',bps:'63997',lblt_rate:'29.94'}])[0],{period:'2025-12',revenueGrowthPct:10.9,operatingProfitGrowthPct:null,roePct:10.9,eps:6564,bps:63997,debtRatioPct:29.9});
 });
 test('plans are validated: bad targets dropped, text shortened, duplicates removed',()=>{
   const plan=validatePlan({summary:'View. '.repeat(400),cashTargetPct:20,focus:'Watch earnings.',targets:[{symbol:'005930',name:'Samsung',role:'add',targetWeightPct:30,thesis:'Memory upcycle.',risks:'Cycle.'},{symbol:'005930',name:'dup',role:'hold',targetWeightPct:10,thesis:'',risks:''},{symbol:'BAD',name:'x',role:'add',targetWeightPct:5,thesis:'',risks:''},{symbol:'NASD:NVDA',name:'NVIDIA',role:'trim',targetWeightPct:150,thesis:'',risks:''},{symbol:'NYSE:KO',name:'Coca-Cola',role:'candidate',targetWeightPct:null,thesis:'Defensive.',risks:''}]});

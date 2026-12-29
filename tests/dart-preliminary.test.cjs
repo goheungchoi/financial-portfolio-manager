@@ -58,7 +58,7 @@ test('unit-sales filings are skipped to the newest real earnings filing, and the
     if(p==='document.xml'){const no=u.searchParams.get('rcept_no');fetched.push(no);return {ok:true,arrayBuffer:async()=>zip(docs[no])};}
     throw new Error('unexpected '+p);};
   const r=await companyFilings(fetcher,'k'.repeat(40),'990060','2026-10-22',{corps:new Map([['990060','00199041']]),corpsAt:Date.now()});
-  assert.equal(r.version,2);
+  assert.equal(r.version,3);
   assert.equal(r.preliminary.source.rceptNo,'20260724800340','the newest filing with earnings figures');assert.equal(r.preliminary.metrics.revenue.quarter.current,293496);
   assert.equal(r.preliminary.monthlySales.month,'2026-09');assert.equal(r.preliminary.monthlySales.source.rceptNo,'20261001800325');
   assert.deepEqual(r.preliminary.skipped.map(s=>s.reason),Array(3).fill('monthly unit sales, no earnings figures'));

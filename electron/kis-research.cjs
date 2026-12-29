@@ -1,4 +1,4 @@
-// Normalizers for KIS analyst opinions, consensus estimates and annual financial ratios (used by kis-insights.cjs).
+// Normalizers for KIS analyst opinions and consensus estimates (used by kis-insights.cjs).
 const num=value=>{if(value===null||value===undefined||String(value).trim()==='')return null;const n=Number(value);return Number.isFinite(n)?n:null;};
 const median=values=>{if(!values.length)return null;const s=[...values].sort((a,b)=>a-b);const m=Math.floor(s.length/2);return s.length%2?s[m]:(s[m-1]+s[m])/2;};
 const round=(value,digits=1)=>value==null?null:Math.round(value*10**digits)/10**digits;
@@ -31,7 +31,4 @@ function estimates(body){
   return {years:years.map(y=>y.replace('.','-')),forecastYears:years.filter(y=>/E$/.test(y)).map(y=>y.replace('.','-')),units:'revenue, operatingProfit, netIncome and ebitda in 100 million KRW; growth and ratios in %',
     ...read(body.output2,O2),...read(body.output3,O3),...(header?.rcmd_name?{reportOpinion:String(header.rcmd_name).slice(0,20),reportDate:isoDay(header.estdate)}:{})};
 }
-function ratios(rows){
-  return (Array.isArray(rows)?rows:[]).slice(0,4).map(r=>({period:/^\d{6}$/.test(r.stac_yymm)?`${r.stac_yymm.slice(0,4)}-${r.stac_yymm.slice(4)}`:null,revenueGrowthPct:round(num(r.grs),1),operatingProfitGrowthPct:round(num(r.bsop_prfi_inrt),1),roePct:round(num(r.roe_val),1),eps:num(r.eps),bps:num(r.bps),debtRatioPct:round(num(r.lblt_rate),1)})).filter(r=>r.period);
-}
-module.exports={normalizeOpinion,analystSummary,estimates,ratios};
+module.exports={normalizeOpinion,analystSummary,estimates};

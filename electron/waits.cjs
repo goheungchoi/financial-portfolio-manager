@@ -25,7 +25,7 @@ const holds=w=>w.reason==='market_closed'||blocks(w);
 // yet). Only these block a repeated request. Rate limits, timeouts, connection and configuration failures are temporary:
 // they never block, and the research service tries a failed source again after ten minutes (FAILURE_TTL), so repeated
 // requests in between are answered from that record without calling the source.
-const CONFIRMED=new Set(['NO_EARNINGS_RELEASE','NO_ANNUAL_REPORT','NOT_IN_SEC','NOT_IN_DART','KOREAN_LISTINGS_ONLY','UNKNOWN_SECTION','NO_PEERS','INSUFFICIENT_HISTORY','DOCUMENT_NOT_FOUND','NO_RELEASE_EXHIBIT','NO_EARNINGS_FIGURES_IN_RECENT_FILINGS','NO_BUSINESS_SECTION','NO_BUSINESS_OVERVIEW','NOT_FOR_FUNDS','NOT_ENOUGH_INPUTS','NOT_AN_ETF','FUNDS_ONLY']);
+const CONFIRMED=new Set(['NO_FINANCIAL_REPORT','NOT_REPORTED_IN_KRW','NO_EARNINGS_RELEASE','NO_ANNUAL_REPORT','NOT_IN_SEC','NOT_IN_DART','KOREAN_LISTINGS_ONLY','UNKNOWN_SECTION','NO_PEERS','INSUFFICIENT_HISTORY','DOCUMENT_NOT_FOUND','NO_RELEASE_EXHIBIT','NO_EARNINGS_FIGURES_IN_RECENT_FILINGS','NO_BUSINESS_SECTION','NO_BUSINESS_OVERVIEW','NOT_FOR_FUNDS','NOT_ENOUGH_INPUTS','NOT_AN_ETF','FUNDS_ONLY']);
 // A source the app is not configured for (a missing key or contact) answers the same until the settings change: it is
 // held like a confirmed absence, for an hour at a time. Anything else (timeouts, rate limits, a dropped connection, tool
 // failures) is temporary: never held, and retried by the research service after ten minutes (FAILURE_TTL).

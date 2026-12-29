@@ -1,5 +1,5 @@
 // Company research shared by the agents and the Company page: sections fetched on demand, cached in SQLite,
-// composed from KIS (quotes, analysts, estimates, ratios, KSD dividends and meetings), OpenDART (filings, annual dividend table)
+// composed from KIS (quotes, analysts, estimates, KSD dividends and meetings), OpenDART (filings, financial statements, annual dividend table)
 // and, for U.S. stocks, SEC EDGAR (annual financials, dividends, filings).
 const {seoulDate}=require('./kis-activity.cjs');
 const {AsyncLocalStorage}=require('node:async_hooks');
@@ -18,10 +18,17 @@ const AGENT_DEFAULT=['overview','analysts','estimates','dividends'];
 const US_SECTIONS=['overview','about','risk','financials','dividends','events','release'],US_DEFAULT=['overview','financials','risk'];
 const US=/^(NASD|NYSE|AMEX):[A-Z][A-Z0-9.-]{0,14}$/;
 // Raw sources and how long each stays fresh.
-const SOURCES={overview:{ttl:HOUR/4,from:'kis'},analysts:{ttl:6*HOUR,from:'kis'},estimates:{ttl:12*HOUR,from:'kis'},financials:{ttl:24*HOUR,from:'kis'},
+const SOURCES={overview:{ttl:HOUR/4,from:'kis'},analysts:{ttl:6*HOUR,from:'kis'},estimates:{ttl:12*HOUR,from:'kis'},financials:{ttl:24*HOUR,from:'dart-financials'},
   dividends:{ttl:24*HOUR,from:'kis'},meetings:{ttl:24*HOUR,from:'kis'},dart:{ttl:12*HOUR,from:'dart'},flows:{ttl:2*HOUR,from:'kis'},valuation:{ttl:24*HOUR,from:'kis'},daily:{ttl:6*HOUR,from:'kis'},'index-daily':{ttl:6*HOUR,from:'kis'},fund:{ttl:HOUR/2,from:'kis'},holdings:{ttl:24*HOUR,from:'kis'},sec:{ttl:24*HOUR,from:'sec'},'sec-filings':{ttl:20*HOUR,from:'sec-filings'},'sec-earnings':{ttl:6*HOUR,from:'sec-earnings'},'sec-about':{ttl:7*24*HOUR,from:'sec-about'},'dart-about':{ttl:7*24*HOUR,from:'dart-about'},market:{ttl:10*60000,from:'kis'},'us-market':{ttl:5*60000,from:'kis'}};
 const MARKET_INDEX={KOSPI:['0001','KOSPI'],KOSDAQ:['1001','KOSDAQ']};
-const NEEDS={overview:['overview'],analysts:['analysts'],estimates:['estimates'],financials:['financials'],dividends:['dividends','dart'],events:['meetings','dart','dividends'],release:['dart'],about:['dart-about'],flows:['flows'],risk:['daily'],valuation:['valuation','overview'],peers:['overview'],fund:['fund','daily'],holdings:['holdings'],factors:['overview'],fairvalue:['overview','analysts','estimates','valuation']};
+const NEEDS={overview:['overview'],analysts:['analysts'],estimates:['estimates'],financials:['financials'],dividends:['dividends','dart'],events:['meetings','dart','dividends'],release:['dart'],about:['dart-about'],flows:['flows'],risk:['daily'],valuation:['valuation','overview','financials','dart','estimates'],peers:['overview'],fund:['fund','daily'],holdings:['holdings'],factors:['overview'],fairvalue:['overview','analysts','estimates','valuation','financials','dart']};
+// Where else the figures of a section that could not be read may be. Only sections valid for the instrument are named.
+const ALTERNATIVES={financials:[['release','latest quarter as filed'],['estimates','past years and consensus'],['events','the latest earnings filing']],valuation:[['overview','current PER, PBR'],['estimates','past years and consensus']],
+  estimates:[['analysts','target prices','KR'],['financials','reported years','KR']],release:[['events','the latest earnings filing'],['financials','reported periods']]};
+// The sections read from company filings (OpenDART's filing list, SEC): no alternative to each other when that source is
+// the failure.
+const FROM_FILINGS=new Set(['financials','release','events']);
+const {CONFIRMED}=require('./dart-financials.cjs');
 const FAILURE_TTL=10*60000;
 const code=error=>/^[A-Z_]{3,40}$/.test(error?.code??error?.message??'')?(error.code??error.message):'DATA_SOURCE_UNAVAILABLE';
 // Null, empty and "not applicable" values are dropped so the agents only read what exists.
@@ -45,21 +52,34 @@ class ResearchService {
     // Each read is noted for the agent reply being built (see agent): from the cache, a first fetch, a refresh of
     // expired data, stale data kept because the source failed, or unavailable.
     const note=cache=>{reads.getStore()?.push({source,origin:spec.from.startsWith('dart')?'OpenDART':spec.from.startsWith('sec')?'SEC EDGAR':'KIS',cache});};
-    // OpenDART results saved before the current format (unit-sales filings told apart, announced results dates) are refetched once.
-    if(hit&&source==='dart'&&(hit.value?.version??1)<2)hit={...hit,at:0};
+    // OpenDART results saved before the current format (the periodic reports and each year's EPS kept on their own) are refetched once.
+    if(hit&&source==='dart'&&(hit.value?.version??1)<3)hit={...hit,at:0};
+    // Statements and valuation history kept from KIS's ended service have another shape and basis: never shown again.
+    if(hit&&((source==='financials'&&hit.value?.version!==2)||(source==='valuation'&&(hit.value?.version??1)<3)))hit=null;
     // SEC releases saved with only the first 12,000 characters and the first few statements are fetched again in full.
     if(hit&&source==='sec-earnings'&&hit.value&&!hit.value.status&&(hit.value.version??1)<2)hit={...hit,at:0};
+    // Statements or price history with a part that could not be read (not one confirmed absent) are read again after an
+    // hour, three times, then once a day until a new or corrected report is filed (see TRIES).
     // A description that could not be found in the filing is tried again after a day, not after the full week.
-    if(hit&&!refresh&&this.clock()-hit.at<(hit.value?.overviewUnavailable?Math.min(spec.ttl,24*HOUR):spec.ttl)){note('hit');return {status:'ok',retrievedAt:hit.at,data:hit.value};}
-    const failed=this.failures.get(symbol+source);if(failed&&!refresh&&this.clock()-failed.at<FAILURE_TTL){note(hit?'stale':'unavailable');return hit?{status:'ok',retrievedAt:hit.at,data:hit.value,stale:true}:{status:'unavailable',reason:failed.reason};}
+    if(hit&&!refresh&&this.clock()-hit.at<(hit.value?.overviewUnavailable?Math.min(spec.ttl,24*HOUR):(source==='financials'||source==='valuation')&&unread(hit.value)?again(hit.value.tries):spec.ttl)){note('hit');return {status:'ok',retrievedAt:hit.at,data:hit.value};}
+    const failed=this.failures.get(symbol+source);if(failed&&!refresh&&this.clock()-failed.at<(failed.ttl??FAILURE_TTL)){note(hit?'stale':'unavailable');return hit?{status:'ok',retrievedAt:hit.at,data:hit.value,stale:true}:{status:'unavailable',reason:failed.reason};}
     // A read that joins one in flight is labelled by how that read ended: shared when it answered, stale or unavailable when not.
     const key=symbol+'|'+source;if(this.inflight.has(key))return this.inflight.get(key).then(r=>{note(r.status!=='ok'?'unavailable':r.stale?'stale':'shared');return r;});
     const task=(async()=>{
       try{
-        let value;
+        let value,mark='';
         if(spec.from==='dart'||spec.from==='dart-about'){if(!this.dartReady())return {status:'unavailable',reason:'DART_KEY_MISSING'};value=await this.provider(spec.from==='dart'?'dart-company':'dart-about',{symbol});if(value?.status==='unavailable')return {status:'unavailable',reason:value.reason};}
+        else if(spec.from==='dart-financials'){
+          // The reports to read are chosen from the filing list, so that is read first (its own cache answers as a rule).
+          if(!this.dartReady())return {status:'unavailable',reason:'DART_KEY_MISSING'};const list=await this.source(symbol,'dart');if(list.status!=='ok')throw new Error(list.reason);
+          const periodic=list.data?.periodic??(list.data?.filings??[]).filter(f=>f.kind==='periodic').map(({date,title})=>({date,title}));mark=JSON.stringify(periodic.slice(0,2));
+          value=await this.provider('dart-financials',{symbol,periodic,...(hit?{previous:{version:hit.value.version,parts:hit.value.parts}}:{})});
+          // No report with statements: the same answer for an hour, without asking again; after three times, for a day.
+          if(value?.status==='unavailable'){const before=this.failures.get(symbol+source),tries=(before?.mark===mark?before.tries:0)+1;this.failures.set(symbol+source,{at:this.clock(),reason:value.reason,ttl:again(tries),tries,mark});return hit?{status:'ok',retrievedAt:hit.at,data:hit.value,stale:true}:{status:'unavailable',reason:value.reason};}
+          if(!value?.periods?.length)throw new Error('DART_INVALID_RESPONSE');value=keepStored(value,hit);}
         else if(['sec','sec-filings','sec-earnings','sec-about'].includes(spec.from)){if(!this.secReady())return {status:'unavailable',reason:'SEC_CONTACT_MISSING'};value=await this.provider(spec.from==='sec'?'sec-company':spec.from,{symbol});if(value?.status==='unavailable')return {status:'unavailable',reason:value.reason};}
         else{if(!this.kisReady())throw new Error('KIS_NOT_CONNECTED');value=await this.kis('research-section',{symbol,section:source});}
+        if((source==='financials'||source==='valuation')&&unread(value))value={...value,tries:(hit&&unread(hit.value)&&hit.value.triedFor===mark?hit.value.tries??0:0)+1,triedFor:mark};
         const at=this.clock();this.db.prepare('INSERT INTO research_cache VALUES(?,?,?,?) ON CONFLICT(symbol,source) DO UPDATE SET at=excluded.at,payload=excluded.payload').run(symbol,source,at,JSON.stringify(value));this.failures.delete(symbol+source);this.snapshot(symbol,source,value);
         return {status:'ok',retrievedAt:at,data:value};
       }catch(error){const reason=code(error);this.failures.set(symbol+source,{at:this.clock(),reason});return hit?{status:'ok',retrievedAt:hit.at,data:hit.value,stale:true}:{status:'unavailable',reason};}
@@ -78,6 +98,14 @@ class ResearchService {
     const parts={};for(const source of NEEDS[name])parts[source]=await this.source(symbol,source,refresh);
     const ok=s=>parts[s]?.status==='ok'?parts[s].data:null;const at=Math.min(...Object.values(parts).filter(p=>p.status==='ok').map(p=>p.retrievedAt));
     const main=parts[NEEDS[name][0]];
+    if(name==='financials'){if(main.status!=='ok')return main;
+      // EPS as the income statement gives it, else from the annual report's dividend table; the payout ratio from that
+      // table. EV/EBITDA is the vendor's, from the past years of the KIS estimates when they can be read.
+      const table=this.cached(symbol,'dart')?.value,eps=new Map(epsOf(table).map(r=>[r.end,r.eps])),year=/^\d{4}\D?(\d{2})/.exec(table?.dividends?.fiscalYearEnd??'')?.[1];
+      const payout=new Map((table?.dividends?.years??[]).filter(r=>r.payoutRatioPct!=null).map(r=>[`${r.year}-${year}`,r.payoutRatioPct]));
+      const e=await this.source(symbol,'estimates'),ev=new Map(e.status==='ok'?(e.data?.years??[]).map((y,i)=>[/^\d{4}$/.test(y)?y+'-12':y,e.data.evToEbitda?.[i]]).filter(([y,v])=>/^\d{4}-\d{2}$/.test(y)&&v!=null):[]);
+      const {parts:_kept,tries:_tries,triedFor:_for,...shown}=main.data,add=(p,k,m)=>p[k]==null&&m.has(p.end)?{[k]:m.get(p.end)}:{},periods=shown.periods.map(p=>p.yearEnd?{...p,...add(p,'eps',eps),...add(p,'payoutRatioPct',payout),...add(p,'evToEbitda',ev)}:p);
+      return {status:'ok',retrievedAt:main.retrievedAt,data:{...shown,periods,...(periods.some(p=>p.evToEbitda!=null)?{vendorFigures:{evToEbitda:'KIS estimates (the broker\'s own figure)'}}:{})},...(main.stale?{stale:true}:{})};}
     if(name==='dividends'){if(main.status!=='ok')return main;return {status:'ok',retrievedAt:at,data:{...main.data,annualReport:ok('dart')?.dividends??null,...(parts.dart.status!=='ok'?{annualReportUnavailable:parts.dart.reason}:{})}};}
     if(name==='events'){
       const dart=ok('dart'),meetings=ok('meetings')?.meetings??[],dividends=ok('dividends');if(!dart&&!ok('meetings'))return {status:'unavailable',reason:parts.dart.reason??parts.meetings.reason};
@@ -117,7 +145,8 @@ class ResearchService {
     if(name==='valuation'){
       if(main.status!=='ok')return main;const o=ok('overview');const current={price:o?.price??null,per:o?.per??null,pbr:o?.pbr??null};
       const vs=(value,range)=>value&&range?.median?Math.round((value/range.median-1)*1000)/10:null;
-      return {status:'ok',retrievedAt:main.retrievedAt,data:{...main.data,current,perVsMedianPct:vs(current.per,main.data.perRange),pbrVsMedianPct:vs(current.pbr,main.data.pbrRange)}};
+      const history=this.valuationOf(parts);
+      return {status:'ok',retrievedAt:main.retrievedAt,data:{...history,current,perVsMedianPct:vs(current.per,history.perRange),pbrVsMedianPct:vs(current.pbr,history.pbrRange)},...(main.stale?{stale:true}:{})};
     }
     if(name==='peers'){
       const id=this.identity(symbol);const list=this.master?.peers?.(symbol,5)??[];if(!list.length)return {status:'unavailable',reason:'NO_PEERS'};
@@ -132,6 +161,11 @@ class ResearchService {
     if((name==='analysts'||name==='estimates')&&main.status==='ok'){const trend=this.consensusTrend(symbol);return {status:'ok',retrievedAt:main.retrievedAt,data:{...main.data,...(trend?{consensusTrend:trend}:{})},...(main.stale?{stale:true}:{})};}
     return main.status==='ok'?{status:'ok',retrievedAt:main.retrievedAt,data:main.data,...(main.stale?{stale:true}:{})}:main;
   }
+  // Year-end PER history: KIS month-end prices with the EPS of the annual reports, then of the estimates' past years.
+  valuationOf(parts){const ok=s=>parts[s]?.status==='ok'?parts[s].data:null;const december=r=>/-12$/.test(r.end);const e=ok('estimates');
+    const past=(e?.years??[]).map((y,i)=>({end:/^\d{4}$/.test(y)?y+'-12':y,eps:e.eps?.[i]??null})).filter(r=>/^\d{4}-\d{2}$/.test(r.end));
+    const year=r=>({year:r.end.slice(0,4),eps:r.eps,bps:r.bps}),filed=(ok('financials')?.periods??[]).filter(r=>r.yearEnd);
+    return ok('valuation')?require('./kis-insights.cjs').valuationHistory(ok('valuation'),[...epsOf(ok('dart')),...filed.filter(r=>r.eps!=null)].filter(december).map(year),past.filter(december).map(year),filed.filter(december).map(year)):null;}
   // U.S. stocks: KIS quote and price history, SEC annual facts and filings.
   async usSection(symbol,name,refresh){
     if(!US_SECTIONS.includes(name))return {status:'unavailable',reason:'KOREAN_LISTINGS_ONLY'};
@@ -182,16 +216,16 @@ class ResearchService {
   }
   // Fair value range from several simple methods; their spread is the uncertainty.
   async fairValue(symbol,parts,refresh){
-    const ok=s=>parts[s]?.status==='ok'?parts[s].data:null;const o=ok('overview'),a=ok('analysts'),e=ok('estimates'),v=ok('valuation');if(!o?.price)return {status:'unavailable',reason:parts.overview?.reason??'NO_PRICE'};
+    const ok=s=>parts[s]?.status==='ok'?parts[s].data:null;const o=ok('overview'),a=ok('analysts'),e=ok('estimates'),v=this.valuationOf(parts);if(!o?.price)return {status:'unavailable',reason:parts.overview?.reason??'NO_PRICE'};
     const next=e?.years?.findIndex(y=>/E$/.test(y))??-1;const eps=next>=0?e.eps?.[next]:null;const bps=o.bps>0?o.bps:null;
     const peers=await this.section(symbol,'peers',refresh);const pm=peers.status==='ok'?peers.data:{};
-    const methods=[['Analyst median target',a?.medianTarget,a?`${a.brokerages} brokerages`:null],['Peer median PER × next-year EPS',pm.peerMedianPer&&eps>0?pm.peerMedianPer*eps:null,pm.peerMedianPer?`PER ${pm.peerMedianPer} × EPS ${eps}`:null],
+    const all=[['Analyst median target',a?.medianTarget,a?`${a.brokerages} brokerages`:null],['Peer median PER × next-year EPS',pm.peerMedianPer&&eps>0?pm.peerMedianPer*eps:null,pm.peerMedianPer?`PER ${pm.peerMedianPer} × EPS ${eps}`:null],
       ['Own median PER × next-year EPS',v?.perRange?.median&&eps>0?v.perRange.median*eps:null,v?.perRange?`PER ${v.perRange.median} over ${v.perRange.years} years`:null],['Peer median PBR × book value',pm.peerMedianPbr&&bps?pm.peerMedianPbr*bps:null,pm.peerMedianPbr?`PBR ${pm.peerMedianPbr}`:null],
-      ['Own median PBR × book value',v?.pbrRange?.median&&bps?v.pbrRange.median*bps:null,v?.pbrRange?`PBR ${v.pbrRange.median} over ${v.pbrRange.years} years`:null]]
-      .filter(([,val])=>Number.isFinite(val)&&val>0).map(([method,val,basis])=>({method,value:Math.round(val),upsidePct:Math.round((val/o.price-1)*1000)/10,basis}));
+      ['Own median PBR × book value',v?.pbrRange?.median&&bps?v.pbrRange.median*bps:null,v?.pbrRange?`PBR ${v.pbrRange.median} over ${v.pbrRange.years} years`:null]];
+    const usable=([,val])=>Number.isFinite(val)&&val>0;const methods=all.filter(usable).map(([method,val,basis])=>({method,value:Math.round(val),upsidePct:Math.round((val/o.price-1)*1000)/10,basis}));
     if(methods.length<2)return {status:'unavailable',reason:'NOT_ENOUGH_INPUTS'};
     const vals=methods.map(m=>m.value).sort((x,y)=>x-y);const mid=vals.length%2?vals[(vals.length-1)/2]:(vals[vals.length/2-1]+vals[vals.length/2])/2;const spread=(vals.at(-1)-vals[0])/mid;
-    return {status:'ok',retrievedAt:this.clock(),data:{price:o.price,fairValue:Math.round(mid),upsidePct:Math.round((mid/o.price-1)*1000)/10,low:vals[0],high:vals.at(-1),uncertainty:spread<0.3?'low':spread<0.6?'medium':'high',spreadPct:Math.round(spread*1000)/10,methods,
+    return {status:'ok',retrievedAt:this.clock(),data:{price:o.price,fairValue:Math.round(mid),upsidePct:Math.round((mid/o.price-1)*1000)/10,low:vals[0],high:vals.at(-1),uncertainty:spread<0.3?'low':spread<0.6?'medium':'high',spreadPct:Math.round(spread*1000)/10,methods,methodsUsed:`${methods.length} of ${all.length}`,...(methods.length<all.length?{methodsLeftOut:all.filter(m=>!usable(m)).map(([m])=>m)}:{}),
       note:'The middle of simple valuation methods, not a forecast. A wide spread between methods means high uncertainty; analyst targets tend to run optimistic.'}};
   }
   // Daily consensus snapshots, so target and estimate revisions can be measured over weeks.
@@ -221,7 +255,7 @@ class ResearchService {
     const us=US.test(symbol);if(!us&&!/^\d{6}$/.test(symbol))return {status:'unavailable',reason:'INVALID_SYMBOL'};
     if(this.master?.status?.().total&&!this.master.get(symbol))return {status:'unavailable',reason:'UNKNOWN_SYMBOL'};
     const asked=Array.isArray(args?.sections)?args.sections.filter(s=>SECTIONS.includes(s)):[];const sections=asked.length?[...new Set(asked)]:us?US_DEFAULT:FUND_TYPES.has(this.identity(symbol).type)?FUND_DEFAULT:AGENT_DEFAULT;
-    const id=this.identity(symbol),out={symbol,name:id.name,market:id.market,asOf:seoulDate(this.clock())},provenance={},originals={},trace={};let filings=[],eventsRead=false;
+    const id=this.identity(symbol),out={symbol,name:id.name,market:id.market,asOf:seoulDate(this.clock())},provenance={},originals={},trace={},gaps=[];let filings=[],eventsRead=false;
     // Every section says where it came from, when it was retrieved and whether the app's cache answered (reused), and,
     // when the agent digest below left something out, where its original can be read (with get_context_detail).
     for(const name of sections){
@@ -231,11 +265,18 @@ class ResearchService {
       const answered=seen.filter(r=>r.cache!=='unavailable'),missing=[...new Set(seen.filter(r=>r.cache==='unavailable').map(r=>r.origin))];
       const p={from:[...new Set(answered.map(r=>r.origin))].join(' + ')||null,cache:section.status!=='ok'?'unavailable':answered.some(r=>r.cache==='stale')?'stale':!answered.length?'derived':answered.every(r=>r.cache==='hit'||r.cache==='shared')?'reused':'fetched',
         ...(section.status==='ok'&&missing.length?{unavailableFrom:missing.join(' + ')}:{})};
-      if(section.status!=='ok'){out[name]={unavailable:section.reason};provenance[name]=p;continue;}
+      if(section.status!=='ok'){out[name]={unavailable:section.reason};gaps.push([name,`${name} unavailable (${section.reason})`]);provenance[name]=p;continue;}
       if(name==='events'){filings=section.data?.filings??[];eventsRead=!section.data?.filingsUnavailable;}
+      if(name==='financials'&&section.data?.missing?.length)gaps.push([name,`financials partly unavailable (${section.data.missing.map(m=>`${m.part}: ${m.code}`).join(', ')})`]);
       out[name]=digest(name,section.data);provenance[name]={...p,retrievedAt:new Date(section.retrievedAt).toISOString(),...(section.stale?{stale:true}:{})};
       if(JSON.stringify(prune(out[name]))!==JSON.stringify(prune(section.data))){originals[name]=section.data;Object.assign(provenance[name],{complete:false,original:`originalSections/${name}`});}
     }
+    // A section that could not be read says where else its figures may be: sections valid for this instrument, not ones
+    // this same reply shows as unavailable, and none read from the company's filings when those were the failure.
+    for(const [name,text] of gaps){const fund=FUND_TYPES.has(id.type),valid=us?US_SECTIONS:SECTIONS.filter(s=>s!=='fund'&&s!=='holdings');if(fund)continue;
+      const noFilings=us?/^(SEC_|NOT_IN_SEC)/.test(out[name].unavailable??''):!this.dartReady()||Object.values(trace).flat().some(r=>r.source==='dart'&&r.cache==='unavailable');
+      const names=(ALTERNATIVES[name]??[]).filter(([s,,only])=>valid.includes(s)&&!(only==='KR'&&us)&&!out[s]?.unavailable&&!(noFilings&&FROM_FILINGS.has(s))).map(([s,what])=>`${s} (${what})`);
+      if(names.length)out[name]={...out[name],alternatives:`${text}. The same figures may be in: ${names.join(', ')}.`};}
     if(us&&sections.some(s=>s==='fund'||s==='holdings'))out.fundData='Fund details and holdings are available for Korean-listed funds only: for this U.S. listing the leverage factor, holdings and weights cannot be read here, so treat them as unverified.';
     // What the instrument is, stated on its own so it never depends on which sections were read or kept: type, the daily
     // multiple and material risks. The multiple is your setting when you made one, then the fund data when read, then
@@ -261,6 +302,17 @@ class ResearchService {
     const result=prune(out);result[TRACE]={originals,reads:trace};return result;
   }
 }
+// A part that could not be read is asked for again hourly this many times, then daily.
+const TRIES=3,again=tries=>tries>TRIES?24*HOUR:HOUR,unread=value=>Boolean(value?.missing?.some(m=>!CONFIRMED.has(m.code)));
+// A read with one report missing never takes away what was stored from it: those periods stay, with their read date.
+function keepStored(value,hit){
+  const lost=(value.missing??[]).flatMap(m=>m.part==='annual'?[true]:m.part==='interim'?[false]:[]);if(!hit||!lost.length)return value;
+  const kept=(hit.value.periods??[]).filter(p=>lost.includes(p.yearEnd)&&!value.periods.some(q=>q.end===p.end&&q.yearEnd===p.yearEnd)).map(p=>({...p,retrievedAt:p.retrievedAt??seoulDate(hit.at)}));
+  if(!kept.length)return value;const {notAvailable,...rest}=value,old=lost.includes(true)?hit.value.notAvailable:notAvailable;
+  return {...rest,periods:[...value.periods,...kept].sort((a,b)=>b.end.localeCompare(a.end)),definitions:{...hit.value.definitions,...value.definitions},...(old?{notAvailable:old}:{})};
+}
+// EPS by fiscal year end ('2025-12') from the annual report's dividend table; the table gives the last year's end date.
+function epsOf(dart){const d=dart?.dividends,m=/^(\d{4})\D?(\d{2})/.exec(d?.fiscalYearEnd??'');return m?(d.epsYears??[]).filter(r=>Number.isFinite(r.eps)).map(r=>({end:`${r.year}-${m[2]}`,eps:r.eps})):[];}
 // Per-section shortening for the agents.
 function digest(name,d){
   if(name==='analysts')return {...d,latest:d.latest?.slice(0,4),targetRevisions:d.targetRevisions?{...d.targetRevisions,recent:d.targetRevisions.recent.slice(0,3)}:undefined};
@@ -268,7 +320,7 @@ function digest(name,d){
   // Preliminary earnings: only the figures the company disclosed; the rest is listed as not disclosed.
   if(name==='events')return {upcoming:d.upcoming?.slice(0,6),earnings:d.earnings,...(d.preliminaryEarnings?{preliminaryEarnings:d.preliminaryEarnings.unavailable?{source:d.preliminaryEarnings.source,unavailable:d.preliminaryEarnings.unavailable}:{...d.preliminaryEarnings,metrics:Object.fromEntries(Object.entries(d.preliminaryEarnings.metrics??{}).filter(([k])=>(d.preliminaryEarnings.disclosed??[]).includes(k)))}}:{}),filings:d.filings?.filter(f=>!['ownership','periodic'].includes(f.kind)).slice(0,10).map(({date,kind,title})=>({date,kind,title})),filingsUnavailable:d.filingsUnavailable};
   if(name==='financials'&&d.currency==='USD')return {periods:(d.periods??[]).slice(0,4).map(({filed,...r})=>r),source:d.source};
-  if(name==='financials')return {periods:(d.periods??[]).slice(0,4).map(({period,revenueKRW,operatingProfitKRW,netIncomeKRW,operatingMarginPct,netMarginPct,roePct,roaPct,debtRatioPct,currentRatioPct,revenueGrowthPct,operatingProfitGrowthPct,eps,bps,evToEbitda})=>({period,revenueKRW,operatingProfitKRW,netIncomeKRW,operatingMarginPct,netMarginPct,roePct,roaPct,debtRatioPct,currentRatioPct,revenueGrowthPct,operatingProfitGrowthPct,eps,bps,evToEbitda})),annualRatios:d.periods?.length?undefined:d.annualRatios,note:'Periods not ending in December are year to date.'};
+  if(name==='financials')return {periods:(d.periods??[]).slice(0,4).map(({end,yearEnd,totalAssetsKRW,totalLiabilitiesKRW,equityKRW,currentAssetsKRW,currentLiabilitiesKRW,...r})=>r),source:d.source,basis:d.basis,reports:d.reports,definitions:d.definitions,vendorFigures:d.vendorFigures,missing:d.missing,unreadable:d.unreadable,pending:d.pending,notAvailable:d.notAvailable,note:'Interim periods are year to date; quarter is the last three months alone.'};
   // The release's own results and guidance sentences in full; its text shortened so the reply stays within one tool response.
   if(name==='about')return {...d,...(typeof d.overview==='string'&&d.overview.length>1200?{overview:d.overview.slice(0,1200),truncated:true}:{})};
   // The text starts the reply and the rest stays readable: provenance.release.original holds every character. The
