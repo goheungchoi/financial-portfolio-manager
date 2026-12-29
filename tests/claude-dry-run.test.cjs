@@ -47,8 +47,9 @@ test('the reservation figures: the first request from the latest review size, up
   const {a,db}=world();db.exec("CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, payload TEXT NOT NULL)");
   const limits=open=>({maxUSDPerDay:open,unlimitedBudget:false});
   // Item 12 step 1: Claude's first-request limit was 80,000 bytes ($1.25, up to $5.86). A1 (2026-12-09): reserved at the
-  // refusal limit, 96,000 bytes: $1.32, and up to $5.93.
-  let r=a.claudeReservation('claude-opus-5-5',limits(1));assert.equal(r.firstRequestUSD,1.32);assert.equal(r.firstRequestBasis,'the first-request size limit');assert.equal(r.upToUSD,5.93);assert.equal(r.requestsUpTo,4);assert.equal(r.blocked,true,'$1.00 is below one request');
+  // refusal limit, 96,000 bytes: $1.32, and up to $5.93. Review-size design 2 (2026-12-29): follow-ups of up to 208,000
+  // bytes, $6.91.
+  let r=a.claudeReservation('claude-opus-5-5',limits(1));assert.equal(r.firstRequestUSD,1.32);assert.equal(r.firstRequestBasis,'the first-request size limit');assert.equal(r.upToUSD,6.91);assert.equal(r.requestsUpTo,4);assert.equal(r.blocked,true,'$1.00 is below one request');
   db.prepare('INSERT INTO events(id,payload) VALUES(?,?)').run('e1',JSON.stringify({title:'Review size',body:JSON.stringify({wireBytes:59277})}));
   r=a.claudeReservation('claude-opus-5-5',limits(1));assert.equal(r.firstRequestUSD,1.15);assert.match(r.firstRequestBasis,/59,277 bytes/);
   assert.equal(a.claudeReservation('claude-opus-5-5',limits(1.2)).blocked,false);assert.equal(a.claudeReservation('claude-opus-5-5',{maxUSDPerDay:1,unlimitedBudget:true}).blocked,false);

@@ -18,9 +18,9 @@ function fixture(){const rows=(n,f)=>Array.from({length:n},(_,i)=>f(i));const te
     positionMemory:rows(12,i=>({symbol:`00${1000+i}`,lastEntry:{rationale:text(500),thesis:text(300)}})),marketNarrative:{asOf:'x',regime:'neutral',summary:text(1500),drivers:rows(8,i=>({kind:'trigger',title:text(80),detail:text(400)}))},
     sectorLeads:{KR:{asOf:'x',sectors:rows(20,i=>({name:text(20),pct:i}))}},discovery:{enabled:true,watchlist:rows(15,i=>({symbol:'W'+i,reason:text(200)}))}};}
 const sha=v=>crypto.createHash('sha256').update(JSON.stringify(v)).digest('hex').slice(0,16);
-test('the limit by model: Claude 80,000 for a first request, OpenAI 70,000; 140,000 for a follow-up for every model',()=>{
+test('the limit by model: Claude 80,000 for a first request, OpenAI 70,000; a follow-up 208,000 on Claude, 140,000 on OpenAI',()=>{
   assert.equal(M.reviewByteLimit({},CLAUDE),80000);assert.equal(M.reviewByteLimit({},'claude-opus-5-5'),80000);assert.equal(M.reviewByteLimit({},SOL),70000);assert.equal(M.reviewByteLimit({},{openaiModel:'gpt-6-luna'}),70000);
-  assert.equal(M.reviewByteLimit({}),70000,'no model: as before');for(const m of [CLAUDE,SOL,undefined])assert.equal(M.reviewByteLimit({continuation:[]},m),140000);
+  assert.equal(M.reviewByteLimit({}),70000,'no model: as before');for(const m of [SOL,undefined])assert.equal(M.reviewByteLimit({continuation:[]},m),140000);assert.equal(M.reviewByteLimit({continuation:[]},CLAUDE),208000);
   assert.deepEqual([...M.contextKeep(CLAUDE)],['performance']);assert.deepEqual(M.contextKeep(SOL),[]);
 });
 test('on Claude the first context keeps performance whole (history included), fits 80,000, and no other section is cut more than at 70,000',()=>{

@@ -159,7 +159,7 @@ test('size limits before sending, as on OpenAI (the first request on Claude: ref
   await client(t).decide({...CTX,big:'x'.repeat(90000)},OPTS).catch(()=>{});assert.equal(t.sent.length,1);t.sent.length=0;
   // 75,000 bytes: over OpenAI's 70,000, within Claude's 80,000: sent.
   await client(t).decide({...CTX,big:'x'.repeat(75000)},OPTS).catch(()=>{});assert.equal(t.sent.length,1);t.sent.length=0;
-  await assert.rejects(client(t).decide(CTX,{...OPTS,continuation:[{role:'user',content:'x'.repeat(150000)}]}),e=>e.message==='CONTINUATION_OVER_BUDGET');assert.equal(t.sent.length,0);
+  await assert.rejects(client(t).decide(CTX,{...OPTS,continuation:[{role:'user',content:'x'.repeat(210000)}]}),e=>e.message==='CONTINUATION_OVER_BUDGET');assert.equal(t.sent.length,0);
   assert.throws(()=>new A.AnthropicClient('bad key'),/INVALID_PROVIDER_FILE/);
 });
 test('the worker router: every call goes to the Claude client (B3); the key is not exposed',async()=>{

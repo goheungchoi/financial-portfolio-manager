@@ -13,7 +13,7 @@ function transport(...replies){const sent=[];const fn=async(url,init)=>{sent.pus
 // The worker's path: the client's error becomes the reply the main process rebuilds (provider-error-reply.cjs, kis-service.cjs).
 const viaWorker=async fn=>{try{return await fn();}catch(e){const r=errorReply('decision',e);throw Object.assign(new Error(r.code),{usage:r.usage,model:r.model,responseChars:r.responseChars,...(r.detail?{detail:r.detail}:{})});}};
 const CTX={universe:[{symbol:'005930'},{symbol:'NASD:GOOGL'}],quotes:[{symbol:'005930',price:217000},{symbol:'NASD:GOOGL',price:323.68}]};
-const run=(t,{context=CTX,evidence={get:async()=>({status:'ok',data:'fixture'})},log=()=>{},compact=async x=>x}={})=>{const c=new AnthropicClient(KEY,t);return researchReview({context,evidence,log,compact,detail:()=>({status:'complete',complete:true}),request:opts=>c.decide(context,{...CLAUDE,...opts})});};
+const run=(t,{context=CTX,evidence={get:async()=>({status:'ok',data:'fixture'})},log=()=>{},compact=async x=>x,model=null}={})=>{const c=new AnthropicClient(KEY,t);return researchReview({context,evidence,log,compact,...(model?{model}:{}),detail:()=>({status:'complete',complete:true}),request:opts=>c.decide(context,{...CLAUDE,...opts})});};
 
 test('A4: four rounds (three tool rounds and a final decision) sum usage; metrics have the OpenAI shape plus droppedThinking',async()=>{
   const t=transport(...[1,2,3].map(n=>reply({content:[thinking(n),evidenceCall('toolu_'+n)],stop_reason:'tool_use'})),reply());
@@ -26,7 +26,7 @@ test('A4: four rounds (three tool rounds and a final decision) sum usage; metric
   // The same review on OpenAI: identical metric keys, Claude adds droppedThinking.
   let n=0;const openai=new AiClient('fixture_key_123',async()=>{n++;const out=n<4?[{type:'function_call',call_id:'c'+n,name:'get_market_evidence',arguments:JSON.stringify({symbol:'005930',dataset:'company'})}]:[{type:'message',content:[{type:'output_text',text:JSON.stringify(hold)}]}];return {ok:true,text:async()=>JSON.stringify({status:'completed',output:out,usage:{input_tokens:1,output_tokens:1}})};});
   const o=await researchReview({context:CTX,evidence:{get:async()=>({status:'ok',data:'fixture'})},log:()=>{},compact:async x=>x,detail:()=>({status:'complete',complete:true}),request:opts=>openai.decide(CTX,{openaiModel:'gpt-6-sol',reasoningEffort:'low',...opts})});
-  assert.deepEqual(Object.keys(r.metrics).filter(k=>k!=='droppedThinking').sort(),Object.keys(o.metrics).sort());assert.equal(r.metrics.droppedThinking,0);assert.ok(!('droppedThinking' in o.metrics),'OpenAI metrics unchanged');
+  assert.deepEqual(Object.keys(r.metrics).filter(k=>!['droppedThinking','contextRewrites'].includes(k)).sort(),Object.keys(o.metrics).sort());assert.equal(r.metrics.droppedThinking,0);assert.equal(r.metrics.contextRewrites,0);assert.ok(!('droppedThinking' in o.metrics)&&!('contextRewrites' in o.metrics),'OpenAI metrics unchanged');
   assert.equal(r.metrics.toolCalls,o.metrics.toolCalls);
 });
 test('A4: condensing mid-review rewrites older results only; the turns stay byte-identical; drop_block is sent; drops are counted',async()=>{
@@ -104,4 +104,14 @@ test('A4: a Claude format failure counts toward the review backoff; a completed 
   await assert.rejects(a.review('User request'));assert.equal(a.lastError,'INVALID_AI_RESPONSE');assert.equal(a.reviewBackoff().count,1);assert.equal(a.reviewBackoff().until,0,'one failure: no pause');
   await a.review('User request');assert.equal(a.lastError,null);assert.equal(a.reviewBackoff().count,0,'cleared by a completed review');
   await assert.rejects(a.review('User request'));await assert.rejects(a.review('User request'));const b=a.reviewBackoff();assert.equal(b.count,2);assert.ok(b.until>Date.now()+14*60000,'two in a row pause automatic reviews');assert.match(b.lastRule??'',/not valid JSON/);
+});
+test('review-size design 2: with the trading model given, what Claude is sent keeps every earlier message, the system, tools and form byte for byte, with at most four cache marks',async()=>{
+  const big={get:async()=>({status:'ok',...Object.fromEntries(Array.from({length:60},(_,i)=>['part'+i,{note:'evidence '.repeat(30)+i}]))})};
+  const four=n=>Array.from({length:4},(_,i)=>evidenceCall(`toolu_${n}_${i}`,i%2?'NASD:GOOGL':'005930'));
+  const t=transport(...[1,2,3].map(n=>reply({content:[thinking(n),...four(n)],stop_reason:'tool_use'})),reply());const logs=[];
+  const r=await run(t,{evidence:big,model:CLAUDE,context:{...CTX,filler:'x'.repeat(90000)},log:(k,title)=>logs.push(title)});
+  assert.equal(r.decision.action,'Hold');assert.equal(t.sent.length,4);assert.ok(!logs.includes('Research context condensed'));assert.ok(Buffer.byteLength(JSON.stringify(t.sent[3].messages))>140000,'over the old limit');
+  const J=JSON.stringify,marks=b=>J(b).split('"cache_control"').length-1;
+  for(let i=1;i<4;i++){const a=t.sent[i-1],b=t.sent[i];assert.equal(J(b.messages.slice(0,a.messages.length)),J(a.messages),'request '+(i+1));for(const k of ['model','system','tools','thinking','output_config'])assert.equal(J(b[k]),J(a[k]),k);}
+  for(const b of t.sent)assert.ok(marks(b)<=4,String(marks(b)));assert.deepEqual(t.sent.map(b=>b.tool_choice.type),['auto','auto','auto','none']);
 });

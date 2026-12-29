@@ -459,7 +459,8 @@ running session only; saved settings are unchanged and it ends at restart. Tradi
   (OpenAI) or 80,000 (Claude) and refused only over the refusal limit (`reviewRefusalLimit`: OpenAI 70,000, Claude
   96,000; 2026-12-09); `shape`, the size failure, the dry run, the replays, the budget reservation, Claude dry-run
   estimate and both clients' request checks use the refusal limit, and the Claude check measures the first request as
-  `shape` does (without the cache mark). Follow-up research rounds 140,000 for every model. Scout: 180,000 for the whole request
+  `shape` does (without the cache mark). Follow-up research rounds: Claude 208,000
+  (`CLAUDE_FOLLOW_UP_BYTES`, 2026-12-29), OpenAI 140,000. Scout: 180,000 for the whole request
   (`scout.cjs:102`, `SCOUT_REQUEST_BYTES`). Narrative: 120,000 (`automation.cjs:1780`). Compacting: 400,000
   (`automation.cjs:1029`). On Claude the `performance` section is never shortened (`CLAUDE_CONTEXT_KEEP`, `:42`).
 - **Timeouts**: OpenAI decision 75 s (`ai-client.cjs` `decide`, `AbortSignal.timeout(75000)`); Claude decision 300 s,
@@ -969,7 +970,18 @@ under one text is never counted for another (`:56-58`).
      shaping limit after every step;
    - if the mandatory snapshot alone is over the refusal limit: `CONTEXT_MANDATORY_TOO_LARGE`; if everything was
      shortened and it is still over the refusal limit: `CONTEXT_OVER_BUDGET`. Nothing is sent (`:203-205`).
-4. During research, `context-fit.cjs` keeps follow-up requests under 140,000 bytes: older results (never the latest
+4. During research on a **Claude** trading model, nothing already sent is changed (2026-12-29): a change would make Claude
+   drop its earlier reasoning and send the conversation again instead of reading it from the cache. Each result is cut
+   once, when it is added (`research-review.cjs` `claudeRoom`), to at most 16,000 bytes: the space left, less a model
+   turn for each later research round (the largest seen in this review, at least 5,333), split evenly over the calls
+   still possible (four a round). Space for a plan correction (16,000) is kept as far as each call still gets 8,000. The
+   cut counts the names of the parts it leaves out (`review-context.cjs` `bound`, strict; names that do not fit are
+   counted in `omittedNotListed`). The follow-up limit, 208,000 bytes, is the first request's 96,000 + 12 calls × 8,000
+   + 16,000 for the model's turns. With under 1,500 bytes a call left, results may take 8,000 each, and older results
+   are shortened as below, against 208,000, only when what the round really holds does not fit. A review's Research metrics hold
+   `droppedThinking` and `contextRewrites` (how often results were shortened), and Console says "Review size · reasoning
+   dropped" once when Claude dropped any.
+   On **OpenAI** models, `context-fit.cjs` keeps follow-up requests under 140,000 bytes: older results (never the latest
    round) are condensed by the compacting model — "keeps every figure, date and refusal" — and, failing that, become
    references (`:1-6`). A round that still does not fit is not sent (`CONTINUATION_OVER_BUDGET`).
    Before each round's results are added, room is kept for them (`research-review.cjs` `preRound`): 8,000 bytes per

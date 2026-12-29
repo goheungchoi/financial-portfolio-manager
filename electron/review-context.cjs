@@ -288,7 +288,9 @@ function detailPart(detail,{section,part='',from=0},limit=8000){
 // in it the originals are). Parts in PINNED (identity, the next-session marker, instrument risk and provenance) come
 // first and are never shortened or left out, wherever they sat in the reply.
 const PINNED=['nextSession','status','symbol','name','market','asOf','instrument','fundData','provenance'];
-function bound(value,limit=16000,{ref=null,always=false}={}){
+// strict (reviews on Claude, review-size design 2): the names of the parts left out count too, so a reply is never over
+// limit however many parts it had; names that do not fit are counted, and reading the section from its top lists them all.
+function bound(value,limit=16000,{ref=null,always=false,strict=false}={}){
   const full=ref?{fullResult:{section:ref,read:'Each path in cuts, omittedParts and provenance originals: get_context_detail with this section, that path as part, from 0, then next.from.'}}:{};
   // A reply that must name its full result counts that reference in its size: when both do not fit, it is shortened.
   const named=always&&ref&&value&&typeof value==='object'&&!Array.isArray(value);
@@ -299,18 +301,23 @@ function bound(value,limit=16000,{ref=null,always=false}={}){
   // but they are bounded like the rest: a reply never grows past its limit because of them.
   const spare=500+outBytes(full),out={},omitted=[],shortened=[],cuts=[];
   const ordered=[...PINNED.filter(k=>Object.hasOwn(value,k)).map(k=>[k,value[k]]),...Object.entries(value).filter(([k])=>!PINNED.includes(k))];
+  // The size of out with one more part, from the parts' own sizes (measuring all of out for each part took seconds on a
+  // reply with thousands of parts): the braces and quotes are 4 bytes, a comma joins the parts.
+  let used=4;const added=(k,v)=>{const n=outBytes({[k]:v})-4;return n?n+(used>4?1:0):0;},put=(k,v)=>{used+=added(k,v);out[k]=v;};
   for(const [k,v] of ordered){
-    if(outBytes({...out,[k]:v})<=limit-spare){out[k]=v;continue;}
-    const room=limit-spare-outBytes({...out,[k]:null});
-    if(room>=1200&&v&&typeof v==='object'){const cut=shrink(v,room-200);if(cut&&outBytes({...out,[k]:cut.value})<=limit-spare-200){out[k]=cut.value;shortened.push(segment(k));cuts.push(...cut.cuts.map(c=>({...c,path:c.path?`${segment(k)}/${c.path}`:segment(k)})));continue;}}
+    if(used+added(k,v)<=limit-spare){put(k,v);continue;}
+    const room=limit-spare-used-added(k,null);
+    if(room>=1200&&v&&typeof v==='object'){const cut=shrink(v,room-200);if(cut&&used+added(k,cut.value)<=limit-spare-200){put(k,cut.value);shortened.push(segment(k));cuts.push(...cut.cuts.map(c=>({...c,path:c.path?`${segment(k)}/${c.path}`:segment(k)})));continue;}}
     omitted.push(segment(k));
   }
   // Every part's list cuts come before its text cuts, so when the list of cuts must give way, the text cuts go first
   // and the count left out is stated; the shortened parts themselves stay readable by name.
-  cuts.sort((a,b)=>('items' in a?0:1)-('items' in b?0:1));let unlisted=0;
-  const result=()=>({...out,...(omitted.length?{omittedParts:omitted}:{}),...(shortened.length?{shortenedParts:shortened}:{}),...(cuts.length?{cuts}:{}),...(unlisted?{cutsNotListed:unlisted}:{}),...full,
+  cuts.sort((a,b)=>('items' in a?0:1)-('items' in b?0:1));let unlisted=0,names=omitted.length;
+  const result=()=>({...out,...(omitted.length?{omittedParts:names<omitted.length?omitted.slice(0,names):omitted}:{}),...(names<omitted.length?{omittedNotListed:omitted.length-names}:{}),...(shortened.length?{shortenedParts:shortened}:{}),...(cuts.length?{cuts}:{}),...(unlisted?{cutsNotListed:unlisted}:{}),...full,
     note:(omitted.length?'Some parts were left out to fit':'Long texts and lists in some parts were shortened to fit')+(unlisted?` (${unlisted} more cuts inside shortenedParts are not listed)`:'')+(ref?'; read them in full from fullResult.':'; request them separately or a narrower part.')});
   while(cuts.length&&outBytes(result())>limit){cuts.pop();unlisted++;}
+  if(strict&&outBytes(result())>limit){let low=0,high=omitted.length;while(low<high){names=Math.ceil((low+high)/2);if(outBytes(result())<=limit)low=names;else high=names-1;}names=low;
+    if(outBytes(result())>limit)return {status:'too_large',bytes:outBytes(value),...(ref?{fullResult:{section:ref}}:{}),note:ref?'Too large for one reply: read it with get_context_detail from fullResult.section.':'Ask for a narrower request.'};}
   return result();
 }
 // Statements kept whole when a response is shortened: a guidance sentence cut in half loses its qualification.
@@ -345,7 +352,8 @@ function shrink(value,limit){
 const TRACE=Symbol.for('fpm.research-trace');
 // Results and detail reads are listed by call id in the order they were answered, so a call id used twice keeps both
 // (occurrence 0, 1, ... matching the order of their outputs in the conversation).
-function resultStore(base=null){
+// strict: every bounded result is within its limit (bound).
+function resultStore(base=null,{strict=false}={}){
   const stored={},byCall=new Map();let count=0;
   const details=()=>({...(base??{}),...stored}),originalsOf=value=>{const o=value?.[TRACE]?.originals;return o&&Object.keys(o).length?o:null;};
   const add=(callId,entry)=>{if(!byCall.has(callId))byCall.set(callId,[]);byCall.get(callId).push(entry);};
@@ -353,11 +361,14 @@ function resultStore(base=null){
   return {details,
     // Keeps a result and returns it bounded to limit, naming the section that holds all of it.
     keep(callId,value,limit){const ref=`result-${++count}`,originals=originalsOf(value);
-      stored[ref]=originals?{...value,originalSections:originals}:value;add(callId,{value,ref});return bound(value,limit,{ref,always:Boolean(originals)});},
+      stored[ref]=originals?{...value,originalSections:originals}:value;add(callId,{value,ref});return bound(value,limit,{ref,always:Boolean(originals),strict});},
+    // A call answered without a result ("not run"): it takes its place among that id's answers, so the k-th output of an id
+    // stays its k-th answer when the id is used again.
+    none(callId){add(callId,{});},
     // An answer given again within a new limit: a kept result bounded from all of it, or a detail read made again from
     // the same position, so its next.from always follows what the reply holds. Null when the call is not listed.
-    again(callId,limit,occurrence=0){const e=byCall.get(callId)?.[occurrence];if(!e)return null;
-      return e.read?part(e.read,Math.min(8000,limit)):bound(e.value,limit,{ref:e.ref,always:Boolean(originalsOf(e.value))});},
+    again(callId,limit,occurrence=0){const e=byCall.get(callId)?.[occurrence];if(!e||!e.read&&!e.ref)return null;
+      return e.read?part(e.read,Math.min(8000,limit)):bound(e.value,limit,{ref:e.ref,always:Boolean(originalsOf(e.value)),strict});},
     // call id → the sections holding its kept results, in order (null for a detail read).
     refs:()=>new Map([...byCall].map(([id,list])=>[id,list.map(e=>e.ref??null)])),
     read(args,limit,callId=null){if(callId!=null)add(callId,{read:args});return part(args,limit);}};

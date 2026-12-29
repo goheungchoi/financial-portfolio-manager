@@ -12,11 +12,11 @@ const claudeShape=c=>RC.shape(c,{limit:M.reviewByteLimit({},CLAUDE),refuse:M.rev
 function sized(total){const base={environment:'kis',market:'KR',currency:'KRW',cash:1000000,equity:5000000,orders:[],universe:[{symbol:'990001'}],positions:{'990001':{quantity:1,notes:''}}};
   const pad=total-RC.wire(base);assert.ok(pad>0);const c={...base,positions:{'990001':{quantity:1,notes:'x'.repeat(pad)}}};assert.equal(RC.wire(c),total);return c;}
 
-test('the limits: Claude shapes toward 80,000 and refuses over 96,000; OpenAI 70,000 for both; follow-ups 140,000',()=>{
+test('the limits: Claude shapes toward 80,000 and refuses over 96,000; OpenAI 70,000 for both; follow-ups 208,000 on Claude, 140,000 on OpenAI',()=>{
   assert.equal(M.reviewByteLimit({},CLAUDE),80000);assert.equal(M.reviewRefusalLimit({},CLAUDE),96000);assert.equal(M.reviewRefusalLimit({},'claude-opus-5-5'),96000);
   for(const m of [SOL,{openaiModel:'gpt-6-luna'},undefined]){assert.equal(M.reviewRefusalLimit({},m),70000);assert.equal(M.reviewRefusalLimit({},m),M.reviewByteLimit({},m));}
-  for(const m of [CLAUDE,SOL,undefined])assert.equal(M.reviewRefusalLimit({continuation:[]},m),140000);
-  assert.equal(cf.LIMIT,140000,'the follow-up limit is unchanged');
+  for(const m of [SOL,undefined])assert.equal(M.reviewRefusalLimit({continuation:[]},m),140000);assert.equal(M.reviewRefusalLimit({continuation:[]},CLAUDE),208000);
+  assert.equal(cf.LIMIT,140000,'the OpenAI follow-up limit is unchanged');
 });
 test('over the shaping limit after every step but under the refusal limit: sent, with the same steps, and the report says so',()=>{
   const c=sized(90000);const today=RC.shape(c,{limit:80000,keep:M.contextKeep(CLAUDE)}),now=claudeShape(c);
