@@ -1,4 +1,5 @@
 import {Note} from './Note';
+import {DataSources} from './DataSources';
 import {Row} from './SettingsUI';
 import {useEffect,useState} from 'react';
 import type {ReactNode} from 'react';
@@ -88,6 +89,8 @@ export function Connections({kis,kisBusy,onImport,onRefresh,onDisconnect,onNavig
     </section>
 
     <SecCard/>
+
+    <DataSources/>
 
     <section className="settings-card connection-card" aria-label="External agent bridge">
       <div className="card-head"><div><h2>External agent bridge</h2><small>MCP stdio bridge · paper snapshots and risk-checked proposals only</small></div></div>

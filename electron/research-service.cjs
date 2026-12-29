@@ -37,6 +37,8 @@ const list=key=>v=>!v?.[key]?.length;
 const EMPTY={overview:v=>v?.price==null,analysts:v=>!v?.brokerages,estimates:list('years'),dividends:list('payments'),holdings:list('holdings'),daily:list('closes'),'index-daily':list('closes'),meetings:list('meetings'),valuation:list('monthly')};
 // Price histories: every listing has one, so an empty one with nothing saved is asked for again after an hour.
 const ALWAYS=new Set(['daily','index-daily']);
+// Where a stock may have none, so an empty list is an answer.
+const MAY_BE_NONE=new Set(['analysts','estimates','dividends','meetings','holdings']);
 // A bad or empty reply while a saved copy is shown, or for a price history: asked again after an hour, not ten minutes.
 const BAD_REPLY=new Set(['INVALID_RESPONSE','EMPTY_REPLY']);
 const failureTtl=(reason,source,hit)=>BAD_REPLY.has(reason)&&(hit||ALWAYS.has(source)||source==='valuation')?HOUR:FAILURE_TTL;
@@ -47,10 +49,15 @@ function prune(value){
   if(value&&typeof value==='object'){const out={};for(const [k,v] of Object.entries(value)){const p=prune(v);if(p!==undefined)out[k]=p;}return Object.keys(out).length?out:undefined;}
   return value===null||value===''?undefined:value;
 }
+// A saved copy shown because its source failed says so, with the cause.
+const staleOf=main=>main.stale?{stale:true,...(main.staleReason?{staleReason:main.staleReason}:{})}:{};
 class ResearchService {
   // classify(symbol, name): the product classification the order checks use (exposure.cjs Exposure.classify, with your
   // overrides and the English names of U.S. listings); by default one on the same database.
-  constructor({db,master,kis,provider,kisReady=()=>true,dartReady=()=>false,secReady=()=>false,clock=Date.now,classify=null}){
+  constructor({db,master,kis,provider,kisReady=()=>true,dartReady=()=>false,secReady=()=>false,clock=Date.now,classify=null,health=null,badReply=null}){
+    // health: which sources answer (source-health.cjs); only a request really made is noted. badReply: a KIS answer this
+    // class judged bad or empty after the request itself succeeded, for the KIS failure log.
+    this.health=health;this.badReply=badReply;
     this.db=db;this.master=master;this.kis=kis;this.provider=provider;this.kisReady=kisReady;this.dartReady=dartReady;this.secReady=secReady;this.clock=clock;this.inflight=new Map();this.failures=new Map();
     this.classify=classify??((symbol,name,known)=>(this.exposure??=new (require('./exposure.cjs').Exposure)(db)).classify(symbol,name,known));
     db.exec('CREATE TABLE IF NOT EXISTS research_cache(symbol TEXT NOT NULL,source TEXT NOT NULL,at INTEGER NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(symbol,source));CREATE TABLE IF NOT EXISTS research_snapshots(symbol TEXT NOT NULL,day TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(symbol,day))');
@@ -76,38 +83,48 @@ class ResearchService {
     const failed=this.failures.get(symbol+source);if(failed&&!refresh&&this.clock()-failed.at<(failed.ttl??FAILURE_TTL)){note(hit?'stale':'unavailable');return hit?{status:'ok',retrievedAt:hit.at,data:hit.value,stale:true,staleReason:failed.reason}:{status:'unavailable',reason:failed.reason};}
     // A read that joins one in flight is labelled by how that read ended: shared when it answered, stale or unavailable when not.
     const key=symbol+'|'+source;if(this.inflight.has(key))return this.inflight.get(key).then(r=>{note(r.status!=='ok'?'unavailable':r.stale?'stale':'shared');return r;});
+    const vendor=spec.from==='kis'?'KIS':spec.from.startsWith('dart')?'DART':'SEC';let asked=true,absent=false;
     const task=(async()=>{
       try{
         let value,mark='';
-        if(spec.from==='dart'||spec.from==='dart-about'){if(!this.dartReady())return {status:'unavailable',reason:'DART_KEY_MISSING'};value=await this.provider(spec.from==='dart'?'dart-company':'dart-about',{symbol});if(value?.status==='unavailable')return {status:'unavailable',reason:value.reason};if(source==='dart')value=keepFiled(value,hit);}
+        if(spec.from==='dart'||spec.from==='dart-about'){if(!this.dartReady())return {status:'unavailable',reason:'DART_KEY_MISSING'};value=await this.provider(spec.from==='dart'?'dart-company':'dart-about',{symbol});if(value?.status==='unavailable'){this.health?.fail(vendor,source,value.reason,symbol);return {status:'unavailable',reason:value.reason};}if(source==='dart'){this.noteParts(value,symbol);value=keepFiled(value,hit);}}
         else if(spec.from==='dart-financials'){
           // The reports to read are chosen from the filing list, so that is read first (its own cache answers as a rule).
-          if(!this.dartReady())return {status:'unavailable',reason:'DART_KEY_MISSING'};const list=await this.source(symbol,'dart');if(list.status!=='ok')throw new Error(list.reason);
+          if(!this.dartReady())return {status:'unavailable',reason:'DART_KEY_MISSING'};asked=false;const list=await this.source(symbol,'dart');if(list.status!=='ok')throw new Error(list.reason);asked=true;
           const periodic=list.data?.periodic??(list.data?.filings??[]).filter(f=>f.kind==='periodic').map(({date,title})=>({date,title}));mark=JSON.stringify(periodic.slice(0,2));
           value=await this.provider('dart-financials',{symbol,periodic,...(hit?{previous:{version:hit.value.version,parts:hit.value.parts}}:{})});
           // No report with statements: the same answer for an hour, without asking again; after three times, for a day.
-          if(value?.status==='unavailable'){const before=this.failures.get(symbol+source),tries=(before?.mark===mark?before.tries:0)+1;this.failures.set(symbol+source,{at:this.clock(),reason:value.reason,ttl:again(tries),tries,mark});return hit?{status:'ok',retrievedAt:hit.at,data:hit.value,stale:true}:{status:'unavailable',reason:value.reason};}
+          if(value?.status==='unavailable'){this.health?.fail(vendor,source,value.reason,symbol);const before=this.failures.get(symbol+source),tries=(before?.mark===mark?before.tries:0)+1;this.failures.set(symbol+source,{at:this.clock(),reason:value.reason,ttl:again(tries),tries,mark});return hit?{status:'ok',retrievedAt:hit.at,data:hit.value,stale:true}:{status:'unavailable',reason:value.reason};}
           if(!value?.periods?.length)throw new Error('DART_INVALID_RESPONSE');value=keepStored(value,hit);}
-        else if(['sec','sec-filings','sec-earnings','sec-about'].includes(spec.from)){if(!this.secReady())return {status:'unavailable',reason:'SEC_CONTACT_MISSING'};value=await this.provider(spec.from==='sec'?'sec-company':spec.from,{symbol});if(value?.status==='unavailable')return {status:'unavailable',reason:value.reason};}
+        else if(['sec','sec-filings','sec-earnings','sec-about'].includes(spec.from)){if(!this.secReady())return {status:'unavailable',reason:'SEC_CONTACT_MISSING'};value=await this.provider(spec.from==='sec'?'sec-company':spec.from,{symbol});if(value?.status==='unavailable'){this.health?.fail(vendor,source,value.reason,symbol);return {status:'unavailable',reason:value.reason};}}
         else{if(!this.kisReady())throw new Error('KIS_NOT_CONNECTED');value=await this.kis('research-section',{symbol,section:source});
-          const absent=value==null||value.listAbsent===true;if(value?.listAbsent!==undefined){const {listAbsent,...rest}=value;value=rest;}
+          absent=value==null||value.listAbsent===true;if(value?.listAbsent!==undefined){const {listAbsent,...rest}=value;value=rest;}
           if(EMPTY[source]?.(value)&&hit&&!EMPTY[source](hit.value)){
             // A list left out of the reply can mean "none", and is also how an ended service looks: with something saved, a
             // bad reply, on every day.
-            if(absent)throw new Error('INVALID_RESPONSE');
+            if(absent){this.badReply?.({section:source,symbol,code:'INVALID_RESPONSE'});throw new Error('INVALID_RESPONSE');}
             const now=this.clock(),first=hit.emptyReplyAt;
             if(!(first&&now-first>=12*HOUR&&seoulDate(first)<seoulDate(now))){if(!first)this.db.prepare('UPDATE research_cache SET payload=? WHERE symbol=? AND source=?').run(JSON.stringify({...hit.value,emptyReplyAt:now}),symbol,source);
+              this.health?.fail(vendor,source,'EMPTY_REPLY',symbol);this.badReply?.({section:source,symbol,code:'EMPTY_REPLY'});
               this.failures.set(symbol+source,{at:this.clock(),reason:'EMPTY_REPLY',ttl:Math.max(spec.ttl,HOUR)});return {status:'ok',retrievedAt:hit.at,data:hit.value,stale:true,staleReason:'EMPTY_REPLY'};}}}
         if((source==='financials'||source==='valuation')&&unread(value))value={...value,tries:(hit&&unread(hit.value)&&hit.value.triedFor===mark?hit.value.tries??0:0)+1,triedFor:mark};
         const at=this.clock();this.db.prepare('INSERT INTO research_cache VALUES(?,?,?,?) ON CONFLICT(symbol,source) DO UPDATE SET at=excluded.at,payload=excluded.payload').run(symbol,source,at,JSON.stringify(value));this.failures.delete(symbol+source);this.snapshot(symbol,source,value);
+        // An empty list is the answer "none" where a stock may have none: the source works. The list left out proves nothing
+        // either way. A source that always has something and gave nothing did not answer.
+        if(!EMPTY[source]?.(value)||(MAY_BE_NONE.has(source)&&!absent))this.health?.ok(vendor,source);else if(ALWAYS.has(source))this.health?.fail(vendor,source,'EMPTY_REPLY',symbol);
         return {status:'ok',retrievedAt:at,data:value};
       }catch(error){let reason=code(error);if(reason==='NOT_AN_ETF'&&this.identity(symbol).type!=='etn')reason='INVALID_RESPONSE';// an ETF always has a NAV
+        // An error without a code of its own is the app's, not the source's.
+        if(asked&&(reason!=='DATA_SOURCE_UNAVAILABLE'||(error?.code??error?.message)===reason))this.health?.fail(vendor,source,error?.notSent===true?error:reason,symbol);
         this.failures.set(symbol+source,{at:this.clock(),reason,ttl:failureTtl(reason,source,hit)});return hit?{status:'ok',retrievedAt:hit.at,data:hit.value,stale:true,staleReason:reason}:{status:'unavailable',reason};}
     })();
     // Registered before it settles and removed after, even when the task finished without waiting.
     this.inflight.set(key,task);void task.finally(()=>{if(this.inflight.get(key)===task)this.inflight.delete(key);});
     return task.then(r=>{note(r.status!=='ok'?'unavailable':r.stale?'stale':hit?'refreshed':'fetched');return r;});
   }
+  // The parts of an OpenDART answer that are requests of their own.
+  noteParts(value,symbol){if(!this.health)return;for(const [section,part,read] of [['dividends','dividend table',value?.dividends],['preliminary','preliminary earnings',value?.preliminary&&!value.preliminary.unavailable]]){
+    const failed=value?.missing?.find(m=>m.part===part);if(failed)this.health.fail('DART',section,failed.code,symbol);else if(read)this.health.ok('DART',section);}}
   // A public section built from its sources; sources are fetched one after another (KIS calls are paced anyway).
   async section(symbol,name,refresh=false){
     if(!SECTIONS.includes(name))return {status:'unavailable',reason:'UNKNOWN_SECTION'};
@@ -125,7 +142,7 @@ class ResearchService {
       const payout=new Map((table?.dividends?.years??[]).filter(r=>r.payoutRatioPct!=null).map(r=>[`${r.year}-${year}`,r.payoutRatioPct]));
       const e=await this.source(symbol,'estimates'),ev=new Map(e.status==='ok'?(e.data?.years??[]).map((y,i)=>[/^\d{4}$/.test(y)?y+'-12':y,e.data.evToEbitda?.[i]]).filter(([y,v])=>/^\d{4}-\d{2}$/.test(y)&&v!=null):[]);
       const {parts:_kept,tries:_tries,triedFor:_for,...shown}=main.data,add=(p,k,m)=>p[k]==null&&m.has(p.end)?{[k]:m.get(p.end)}:{},periods=shown.periods.map(p=>p.yearEnd?{...p,...add(p,'eps',eps),...add(p,'payoutRatioPct',payout),...add(p,'evToEbitda',ev)}:p);
-      return {status:'ok',retrievedAt:main.retrievedAt,data:{...shown,periods,...(periods.some(p=>p.evToEbitda!=null)?{vendorFigures:{evToEbitda:'KIS estimates (the broker\'s own figure)'}}:{})},...(main.stale?{stale:true}:{})};}
+      return {status:'ok',retrievedAt:main.retrievedAt,data:{...shown,periods,...(periods.some(p=>p.evToEbitda!=null)?{vendorFigures:{evToEbitda:'KIS estimates (the broker\'s own figure)'}}:{})},...staleOf(main)};}
     if(name==='dividends'){if(main.status!=='ok')return main;return {status:'ok',retrievedAt:at,data:{...main.data,annualReport:ok('dart')?.dividends??null,...(parts.dart.status!=='ok'?{annualReportUnavailable:parts.dart.reason}:!ok('dart')?.dividends&&unreadPart(ok('dart'),'dividend table')?{annualReportUnavailable:unreadPart(ok('dart'),'dividend table')}:{})}};}
     if(name==='events'){
       const dart=ok('dart'),meetings=ok('meetings')?.meetings??[],dividends=ok('dividends');if(!dart&&!ok('meetings'))return {status:'unavailable',reason:parts.dart.reason??parts.meetings.reason};
@@ -166,7 +183,7 @@ class ResearchService {
       if(main.status!=='ok')return main;const o=ok('overview');const current={price:o?.price??null,per:o?.per??null,pbr:o?.pbr??null};
       const vs=(value,range)=>value&&range?.median?Math.round((value/range.median-1)*1000)/10:null;
       const history=this.valuationOf(parts);
-      return {status:'ok',retrievedAt:main.retrievedAt,data:{...history,current,perVsMedianPct:vs(current.per,history.perRange),pbrVsMedianPct:vs(current.pbr,history.pbrRange)},...(main.stale?{stale:true}:{})};
+      return {status:'ok',retrievedAt:main.retrievedAt,data:{...history,current,perVsMedianPct:vs(current.per,history.perRange),pbrVsMedianPct:vs(current.pbr,history.pbrRange)},...staleOf(main)};
     }
     if(name==='peers'){
       const id=this.identity(symbol);const list=this.master?.peers?.(symbol,5)??[];if(!list.length)return {status:'unavailable',reason:'NO_PEERS'};
@@ -178,8 +195,8 @@ class ResearchService {
     }
     if(name==='factors')return this.factors(symbol,refresh);
     if(name==='fairvalue')return this.fairValue(symbol,parts,refresh);
-    if((name==='analysts'||name==='estimates')&&main.status==='ok'){const trend=this.consensusTrend(symbol);return {status:'ok',retrievedAt:main.retrievedAt,data:{...main.data,...(trend?{consensusTrend:trend}:{})},...(main.stale?{stale:true}:{})};}
-    return main.status==='ok'?{status:'ok',retrievedAt:main.retrievedAt,data:main.data,...(main.stale?{stale:true}:{})}:main;
+    if((name==='analysts'||name==='estimates')&&main.status==='ok'){const trend=this.consensusTrend(symbol);return {status:'ok',retrievedAt:main.retrievedAt,data:{...main.data,...(trend?{consensusTrend:trend}:{})},...staleOf(main)};}
+    return main.status==='ok'?{status:'ok',retrievedAt:main.retrievedAt,data:main.data,...staleOf(main)}:main;
   }
   // Year-end PER history: KIS month-end prices with the EPS of the annual reports, then of the estimates' past years.
   valuationOf(parts){const ok=s=>parts[s]?.status==='ok'?parts[s].data:null;const december=r=>/-12$/.test(r.end);const e=ok('estimates');

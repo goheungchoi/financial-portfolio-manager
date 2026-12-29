@@ -27,7 +27,7 @@ class UsCalendar {
   // failure when there were any (Nasdaq also leaves the list out on days without reports). The refresh succeeded when at
   // least half of the days were read and one of them held a list; otherwise it is due again at the next hourly check.
   // Re-reads every weekday in the window; a symbol takes the date of the day that lists it, and past dates are dropped.
-  async refresh({fetcher,known,today,days=21,pause=()=>new Promise(r=>setTimeout(r,800))}){
+  async refresh({fetcher,known,today,days=21,health=null,pause=()=>new Promise(r=>setTimeout(r,800))}){
     let read=0,failed=0,lists=0;const dates=weekdays(today,days);
     for(const date of dates){
       try{const body=await getJSON(fetcher,`https://api.nasdaq.com/api/calendar/earnings?date=${date}`);
@@ -42,7 +42,8 @@ class UsCalendar {
     try{const rows=parseScreener(await getJSON(fetcher,'https://api.nasdaq.com/api/screener/stocks?tableonly=true&limit=200&offset=0&sortcolumn=marketCap&sortorder=desc&download=false'));
       if(rows.length){this.db.exec('BEGIN IMMEDIATE');try{this.db.exec('DELETE FROM us_largest');const put=this.db.prepare('INSERT OR IGNORE INTO us_largest VALUES(?,?,?)');rows.forEach((r,i)=>{const symbol=appSymbol(r.ticker,known);if(symbol)put.run(symbol,i+1,r.marketCapUSD);});this.db.exec('COMMIT');}catch(error){this.db.exec('ROLLBACK');throw error;}}}
     catch{failed++;}
-    if(lists&&read>=dates.length/2)this.setMeta('refreshedAt',this.clock());this.setMeta('days',read);this.setMeta('error',failed?`${failed} of ${dates.length+1} requests failed`:lists?'':'no day held a list of companies');
+    if(lists&&read>=dates.length/2){this.setMeta('refreshedAt',this.clock());health?.ok('NASDAQ','calendar');}else health?.fail('NASDAQ','calendar','NASDAQ_UNAVAILABLE');
+    this.setMeta('days',read);this.setMeta('error',failed?`${failed} of ${dates.length+1} requests failed`:lists?'':'no day held a list of companies');
     return {read,failed};
   }
 }

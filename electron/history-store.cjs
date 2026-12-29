@@ -187,9 +187,11 @@ class HistoryRefresher{
         catch{this.inRow=0;this.pauseUntil=t+30*60000;this.plan=null;this.status.failed++;this.status.why='the store could not be written';return;}
         // An empty page, or a deeper one with no stored row in it, is that stock's failure. An empty one is about the stock
         // (halted for long, just listed), so it does not count toward the three in a row that pause the reading.
+        // Which sources answer: a page without rows counts as not answered, and any page with rows clears it.
+        if(r.failed==='EMPTY_PAGE')this.deps.health?.fail('HISTORY',marketOf(task.symbol),'EMPTY_REPLY',task.symbol);else this.deps.health?.ok('HISTORY',marketOf(task.symbol));
         if(r.failed){try{this.deps.store.fail(task.symbol,{kind:task.kind,day:task.day,now:t});}catch{}this.status.failed++;if(r.failed!=='EMPTY_PAGE'&&++this.inRow>=3){this.inRow=0;this.pauseUntil=t+30*60000;this.plan=null;}return;}
         this.inRow=0;this.progressed=true;this.status.read++;if(r.reset)this.status.resets++;},
-      error=>{const code=error?.code??error?.message;const t=this.clock();
+      error=>{const code=error?.code??error?.message;const t=this.clock();this.deps.health?.fail('HISTORY',marketOf(task.symbol),error,task.symbol);
         if(code==='RATE_LIMITED'){this.rateStopUntil=t+3*3600000;this.plan=null;return;}
         if(CONNECTION.includes(code)){this.pauseUntil=t+5*60000;this.plan=null;return;}
         try{this.deps.store.fail(task.symbol,{kind:task.kind,day:task.day,now:t});}catch{}this.status.failed++;

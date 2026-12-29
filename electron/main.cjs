@@ -94,7 +94,7 @@ let running = false;
 let domain;
 let store;
 let paper;
-let automation;let notifier;let agentBridge;let live;let remembered;let detectFlows=()=>{};let inFlightOf=()=>null;let fundingOf=()=>null;let lastInFlightReading=null;let newsBusy=false;let lastNews=0;let closing=false;let lastReconcile=0;
+let sourceHealth=null;let automation;let notifier;let agentBridge;let live;let remembered;let detectFlows=()=>{};let inFlightOf=()=>null;let fundingOf=()=>null;let lastInFlightReading=null;let newsBusy=false;let lastNews=0;let closing=false;let lastReconcile=0;
 // An imported key turns AI decisions on. Refused only because the saved Claude trading model has no dry run that counts: the key
 // stays loaded, since that dry run needs it, and the saved settings stay as they are. Any other refusal fails the import, as before.
 function selectAiDecisions(){
@@ -143,6 +143,11 @@ async function refreshNews() {
     if(automation.providerStatus.dartConnected)sources.push(['DART',providerService.request('disclosures',{seen:automation.newsEvents.receipts()})]);
     const results=await Promise.allSettled(sources.map(([,task])=>task));const items=results.flatMap(r=>r.status==='fulfilled'?r.value:[]);
     automation.newsSourceErrors=results.map((r,i)=>r.status==='rejected'?sources[i][0]:null).filter(Boolean);
+    // Counting never stops the news: a feed address that cannot be read is only not counted.
+    try{const hosts=[...new Set(feeds.map(url=>{try{return new URL(url).hostname;}catch{return null;}}).filter(Boolean))],feedOf=name=>feeds.includes(name)?new URL(name).hostname:'tickers';
+      // Which sources answer: a feed by its host name only, the per-stock headlines as one row.
+      sourceHealth?.news(results.map((r,i)=>[sources[i][0],r]).filter(([name])=>name!=='KIS news'&&name!=='DART').map(([name,r])=>({section:feedOf(name),ok:r.status==='fulfilled',error:r.reason})),hosts);
+      results.forEach((r,i)=>{const at={'KIS news':['KIS','news'],DART:['DART','disclosures']}[sources[i][0]];if(at){if(r.status==='fulfilled')sourceHealth?.ok(...at);else sourceHealth?.fail(...at,r.reason);}});}catch{}
     const failed=sources.length>0&&results.every(r=>r.status==='rejected');
     if(!failed){automation.news=[...new Map(items.map(item=>[item.url,item])).values()].sort((a,b)=>(Date.parse(b.published)||0)-(Date.parse(a.published)||0)).slice(0,200);automation.newsUpdatedAt=Date.now();automation.newsEvents.ingest(items,automation.relevantSecurities());}
     automation.newsError=failed?'NEWS_REFRESH_FAILED':null;
@@ -431,7 +436,13 @@ app.whenReady().then(async () => {
   // Company research for the agents and the Company page: KIS sections plus OpenDART filings, cached per source.
   // SEC EDGAR contact email saved in the app (Connections). A providers-file secContactEmail still works when none is saved here.
   const secContact=()=>store.getSetting('sec-contact-email');
-  const research=new (require('./research-service.cjs').ResearchService)({db:store.db,master,classify:(symbol,name,known)=>exposure.classify(symbol,name,known),kis:(operation,payload)=>kisService.request(operation,payload),provider:(operation,payload)=>providerService.request(operation,['sec-company','sec-filings','sec-earnings','sec-about'].includes(operation)?{...payload,contact:secContact()}:payload),kisReady:()=>Boolean(kisState.snapshot),dartReady:()=>Boolean(automation.providerStatus.dartConnected),secReady:()=>Boolean(automation.providerStatus.secConnected||secContact())});
+  // Which data sources answer (design 3b): set up and in use now, by source.
+  sourceHealth=new (require('./source-health.cjs').SourceHealth)(store.db,{ready:(source,section)=>{const p=automation.providerStatus,kis=Boolean(kisState.snapshot);
+    return source==='KIS'?kis&&(section!=='news'||automation.config.kisNews!==false):source==='INDEX'?kis:source==='HISTORY'?kis&&Boolean(automation.config.scoutEnabled):source==='DART'?Boolean(p.dartConnected):source==='SEC'?Boolean(p.secConnected||secContact()):source==='FRED'?Boolean(p.fredConnected):source==='NEWS'?section!=='tickers'||Boolean(automation.config.usTickerNews):true;}});
+  automation.sourceHealth=sourceHealth;const checkSources=()=>{if(!closing)try{sourceHealth.check((id,message)=>notifier.notify(id,message));}catch{}};
+  setTimeout(checkSources,90000).unref();setInterval(checkSources,600000).unref();
+  ipcMain.handle('sources:health',event=>{authorize(event);return sourceHealth.view();});
+  const research=new (require('./research-service.cjs').ResearchService)({db:store.db,health:sourceHealth,badReply:({section,symbol,code})=>{const now=Date.now();kisService.noteFailure('research-section',new Error(code),{enqueuedAt:now,startedAt:now,generation:kisService.generation,section,symbol});},master,classify:(symbol,name,known)=>exposure.classify(symbol,name,known),kis:(operation,payload)=>kisService.request(operation,payload),provider:(operation,payload)=>providerService.request(operation,['sec-company','sec-filings','sec-earnings','sec-about'].includes(operation)?{...payload,contact:secContact()}:payload),kisReady:()=>Boolean(kisState.snapshot),dartReady:()=>Boolean(automation.providerStatus.dartConnected),secReady:()=>Boolean(automation.providerStatus.secConnected||secContact())});
   // Sectors S1: the typed label, KIS's category by the fixed table (the index-sector name from the master's code for a Korean
   // listing, then the research overview's name), the app's stored assignment, else Unclassified (sectors.cjs).
   // Per symbol, at most once in 30 seconds: the master row, its index name, the research overview, the stored assignment
@@ -490,7 +501,7 @@ app.whenReady().then(async () => {
   // U.S. earnings dates for every listed company (Nasdaq's calendar, refreshed daily), and the 200 largest U.S. companies.
   const usCalendar=new (require('./us-calendar.cjs').UsCalendar)(store.db);automation.usCalendar=usCalendar;
   const seoulDay=()=>new Date(Date.now()+9*3600000).toISOString().slice(0,10);
-  let usCalendarBusy=false;const refreshUsCalendar=async()=>{if(usCalendarBusy||closing)return;const last=usCalendar.status().refreshedAt;if(last&&Date.now()-last<20*3600000)return;usCalendarBusy=true;try{await usCalendar.refresh({fetcher:fetch,known:symbol=>Boolean(master.get(symbol)),today:seoulDay()});}catch{}finally{usCalendarBusy=false;}};
+  let usCalendarBusy=false;const refreshUsCalendar=async()=>{if(usCalendarBusy||closing)return;const last=usCalendar.status().refreshedAt;if(last&&Date.now()-last<20*3600000)return;usCalendarBusy=true;try{await usCalendar.refresh({health:sourceHealth,fetcher:fetch,known:symbol=>Boolean(master.get(symbol)),today:seoulDay()});}catch{}finally{usCalendarBusy=false;}};
   setTimeout(()=>void refreshUsCalendar(),45000).unref();setInterval(()=>void refreshUsCalendar(),3600000).unref();
   // U.S. symbols the agents can act on: holdings, the watchlist, scout targets and the review's starter list.
   const usRelevant=()=>[...new Set([...(usSnapshot?.holdings??[]).map(h=>h.symbol),...(automation.discovery?.symbols('US')??[]),...(()=>{try{return scoutTargets('US');}catch{return [];}})(),...usStarters.current(watchScope())])];
@@ -570,7 +581,7 @@ app.whenReady().then(async () => {
   const screenAllowed=W.makeAllowed({closing:()=>closing,scoutOn:()=>automation.config.scoutEnabled,connected:()=>Boolean(kisState.snapshot),
     sessionsOf:(market,day)=>MS.sessionsOn(market,day,{closedDays:automation.screens.closedDays(),environment:kisState.snapshot?.environment??'mock',enabled:automation.sessionOptions()}),
     lateWindow:require('./outside-fills.cjs').lateWindow,queueBusy:()=>kisService.isBusy,cooldownUntil:()=>kisService.cooldownUntil,ordersActive});
-  const screenRefresher=new (require('./history-store.cjs').HistoryRefresher)({store:screenStore,set:()=>require('./screen-universe.cjs').nightlySet(automation.screens),
+  const screenRefresher=new (require('./history-store.cjs').HistoryRefresher)({health:sourceHealth,store:screenStore,set:()=>require('./screen-universe.cjs').nightlySet(automation.screens),
     request:(symbol,end)=>kisService.request('history-page',{symbol,end}),allowed:screenAllowed,closedDays:automation.screens.closedDays,clock:Date.now});
   automation.screenRefresher=screenRefresher;
   // Live prices for screens (screen-run.cjs): a read is sent only while no app order is being sent or cancelled (an engine
@@ -853,7 +864,7 @@ app.whenReady().then(async () => {
   const B=require('./benchmark-refresh.cjs'),benchmarkIndexes=Object.keys(require('./performance.cjs').INDEXES),badIndexes=new Map();
   const refreshBenchmarks=(only=null)=>{if(benchmarkTask||!kisState.snapshot)return benchmarkTask;const generation=kisGeneration;benchmarkTask=(async()=>{const today=require('./kis-activity.cjs').seoulDate();const first=performance.history(kisState.snapshot.accountKey)[0]?.day;
       const startOf=index=>performance.closes(index).at(-1)?.day??new Date(Math.min(Date.parse((first??today)+'T00:00:00Z')-10*86400000,Date.parse(today+'T00:00:00Z')-200*86400000)).toISOString().slice(0,10);
-      await B.readIndexes({indexes:only??benchmarkIndexes,startOf,end:today,request:request=>kisService.request('index-history',{request}),current:()=>generation===kisGeneration,save:(index,rows)=>performance.saveCloses(index,require('./performance.cjs').finishedRows(index,rows)),bad:badIndexes});
+      await B.readIndexes({health:sourceHealth,indexes:only??benchmarkIndexes,startOf,end:today,request:request=>kisService.request('index-history',{request}),current:()=>generation===kisGeneration,save:(index,rows)=>performance.saveCloses(index,require('./performance.cjs').finishedRows(index,rows)),bad:badIndexes});
       if(!only)benchmarkAt=Date.now();benchmarkError=[...badIndexes.values()][0]?.code??null;automation.detectEpisodes();})().catch(error=>{benchmarkError=/^[A-Z_]{3,40}$/.test(error.message)?error.message:'BENCHMARK_FAILED';}).finally(()=>{benchmarkTask=null;});return benchmarkTask;};
   // Every six hours, and soon after each Korean or U.S. close so the day's final closes replace nothing provisional.
   setInterval(()=>{const due=B.dueIndexes({indexes:benchmarkIndexes,at:benchmarkAt,bad:badIndexes,closedSince:require('./performance.cjs').closedSince});if(due.length)void refreshBenchmarks(due.length===benchmarkIndexes.length?null:due);},600000).unref();
@@ -912,7 +923,7 @@ app.whenReady().then(async () => {
   // Macro inputs (ECOS / FRED) through the provider worker, refreshed every 6 hours while the app is open.
   // UI tests seed a snapshot and never reach the network.
   const {MacroStore}=require('./macro.cjs');const macro=new MacroStore(store.db);automation.macro=macro;let macroTask=null,macroAt=0,macroError=null;const macroSeed=process.env.PORTFOLIO_SMOKE_DATA?process.env.PORTFOLIO_MACRO_SEED??null:null;
-  const refreshMacro=()=>{if(macroTask)return macroTask;macroTask=(async()=>{const result=macroSeed?{...JSON.parse(macroSeed),fetchedAt:Date.now()}:process.env.PORTFOLIO_SMOKE_DATA?null:await providerService.request('macro');if(result){macro.save(result);costs.saveRates(result.series.find(s=>s.id==='KR_USDKRW')?.history,'ECOS USD/KRW reference rate');}macroAt=Date.now();macroError=null;})().catch(error=>{macroError=/^[A-Z_]{3,40}$/.test(error.message)?error.message:'MACRO_FAILED';}).finally(()=>{macroTask=null;});return macroTask;};
+  const refreshMacro=()=>{if(macroTask)return macroTask;macroTask=(async()=>{const result=macroSeed?{...JSON.parse(macroSeed),fetchedAt:Date.now()}:process.env.PORTFOLIO_SMOKE_DATA?null:await providerService.request('macro');if(result){if(!macroSeed)sourceHealth?.calendar(result);macro.save(result);costs.saveRates(result.series.find(s=>s.id==='KR_USDKRW')?.history,'ECOS USD/KRW reference rate');}macroAt=Date.now();macroError=null;})().catch(error=>{macroError=/^[A-Z_]{3,40}$/.test(error.message)?error.message:'MACRO_FAILED';}).finally(()=>{macroTask=null;});return macroTask;};
   setTimeout(()=>{void refreshMacro();},macroSeed?0:30000).unref?.();setInterval(()=>{if(Date.now()-macroAt>6*3600000)void refreshMacro();},600000).unref();
   const macroState=()=>({snapshot:macro.get(),refreshing:Boolean(macroTask),error:macroError,ecosConnected:Boolean(automation.providerStatus.ecosConnected),fredConnected:Boolean(automation.providerStatus.fredConnected)});
   // What needs the user's attention, for the Overview panel and navigation badges. Read-only.
@@ -939,6 +950,8 @@ app.whenReady().then(async () => {
     try{for(const o of automation.stopNotices()){const k=o.notice.kind;items.push({id:'stop-notice-'+o.id,tone:k==='ask'?'action':'info',
       title:k==='closed'?`Stop for ${o.symbol} closed: you sold the shares outside the app`:k==='reduced'?`Stop for ${o.symbol} reduced to the shares you hold`:`Stop for ${o.symbol}: check it on the Agent Desk`,
       detail:o.notice.words,tab:'Journal',action:k==='ask'?'Open Agent Desk':'Open Journal',dismissible:true});}}catch{}
+    // Data sources that do not answer (source-health.cjs): one line per source while it is down.
+    try{const {said}=require('./source-health.cjs');for(const g of sourceHealth.downGroups())items.push({id:'source-down-'+g.source,tone:'warning',title:`Data unavailable: ${g.name} since ${said(g.since)}`,detail:'Reviews run without it. The app keeps trying.',tab:'Connections',action:'Open Connections'});}catch{}
     if(!kisState.snapshot)items.push({id:'connect',tone:'info',title:'Connect your KIS account',detail:'Holdings, prices and broker trading appear after you import your KIS credentials.',tab:'Connections',action:'Open Connections'});
     for(const [engine,label,tab] of [[live,'Korea','KIS trading'],[usLive,'U.S.','U.S. stocks']]){try{const ready=engine.orders().filter(o=>o.status==='Ready'&&o.expiresAt>now);if(ready.length){counts.approvals[tab]=ready.length;items.push({id:'approve-'+tab,tone:'action',title:`${plural(ready.length,label+' order')} waiting for your approval`,detail:ready.slice(0,3).map(o=>`${o.side} ${o.quantity} ${o.symbol}`).join(' · ')+` · expires ${new Date(Math.min(...ready.map(o=>o.expiresAt))).toLocaleTimeString('en-GB',{timeZone:'Asia/Seoul'})} KST`,tab,action:'Review orders'});}}catch{}}
     try{const learning=automation.memory.summary();if(learning.pending){counts.lessons=learning.pending;items.push({id:'lessons',tone:'info',title:`Optional: ${plural(learning.pending,'learning note')} to look at`,detail:'Learning feedback from completed trades. Nothing is waiting on it: no order and no money depends on this.',tab:'Journal',action:'Open Journal'});}}catch{}

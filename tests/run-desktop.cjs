@@ -52,6 +52,7 @@ const cases=[
   ["The token fix: KIS never took it with orders watched while stopped: may be sent right away; the app never checked KIS",'token-desktop.cjs',['--mode=not-taken-watched'],data('token-not-taken-watched')],
   ["The token fix: KIS never took it while trading runs: no before-line; KIS showed no order like it",'token-desktop.cjs',['--mode=not-taken-running'],data('token-not-taken-running')],
   ["The token fix: Connections' one-sign-in-a-minute wait line",'token-desktop.cjs',['--mode=connections-wait'],data('token-connections-wait')],
+  ['Data sources on Connections: not answering, working, not set up, the counts behind More, Home\'s line, both themes, narrow','data-sources-desktop.cjs',[],data('data-sources')],
   ['In-app updates against a local release server','update-desktop.cjs',[],data('updates')]
 ];
 const report={startedAt:new Date().toISOString(),status:'passed',cases:[],fixtureOnly:true};

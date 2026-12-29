@@ -1378,6 +1378,9 @@ class Automation {
         if(!Number.isFinite(context.equity))reasons.push('total equity unavailable (a market or the exchange rate is missing)');context.equityReliability={reliable:!reasons.length,...(reasons.length?{reasons}:{})};}
       // Data gaps that persisted across reviews, with the research already tried (electron/research-gaps.cjs).
       if(context.environment!=='local-paper'){const gaps=this.researchGaps.context(watchScope);if(gaps.length)context.researchGaps=gaps;}
+      // Data sources that do not answer (electron/source-health.cjs), present only while one is down. The review gate and the
+      // unchanged-review skip compare their own lists of fields, so this never starts a review or counts as a change.
+      if(context.environment!=='local-paper')try{const down=this.sourceHealth?.context();if(down)context.sourcesDown=down;}catch{}
       {const open=this.waits.context(watchScope,{enforced:this.config.reviewGate==='on'||this.config.researchSuppression==='on'});if(open.length)context.waits=open;const pending=this.pending.context(watchScope);if(pending.length)context.pendingDecisions=pending;
         if(context.agentDesk){const symbols=[...new Set([...Object.keys(context.positions??{}),...(context.universe??[]).map(r=>r.symbol)])];const list=this.assessments.context(watchScope,{context,symbols,events:this.newsEvents.list(300),movePct:this.config.eventTolerancePct??3});if(list.length)context.assessments=list;}}
       // The previous review on this account, so a reversal (Hold to Buy, waiting to acted) explains what changed.

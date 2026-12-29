@@ -362,3 +362,4 @@ tests/dart-financials.test.cjs
 tests/review-append-only.test.cjs
 tests/hourly-cache-longer.test.cjs
 tests/source-health.test.cjs
+tests/source-health-record.test.cjs

@@ -305,6 +305,7 @@ here; parts 2 and 3 describe them.
 | `watchlist` | discovery.cjs:8 | scope, symbol, payload JSON; PK(scope, symbol) | one watched symbol of an account (source user or AI, reason, pin) | Watchlist | removal; AI entries capped (discovery.cjs:12) |
 | `research_cache` | research-service.cjs:39 | symbol, source, at, payload JSON; PK(symbol, source) | the latest answer of one source for one symbol; `emptyReplyAt` in the payload is the time of a first empty reply | ResearchService | one row per pair; overwritten, except by a first empty reply (3.8b) |
 | `research_snapshots` | research-service.cjs:39 | symbol, day, payload JSON; PK(symbol, day) | a per-day research record (inferred) | ResearchService | kept |
+| `source_health` | source-health.cjs (constructor) | source, section, firstFailAt, lastFailAt, lastOkAt, failures, symbols (count), failDays (different days with a failure), lastFailDay, lastCode, seen (short hashes of the stocks, local only), alertedAt, recoveredAt; PK(source, section) | whether one part of a data source answers (3.8c) | SourceHealth | kept; a news host no longer read is deleted |
 | `research_gaps` | research-gaps.cjs:30 | scope, symbol, payload JSON; PK | a lasting data gap for a symbol | research-gaps.cjs (part 3) | deleted when closed |
 | `macro_snapshot` | macro.cjs:119 | id=1, payload JSON | the last macro reading | MacroStore | one row |
 | `us_earnings` | us-calendar.cjs:19 | symbol PK, date, payload JSON | the next listed U.S. earnings date of a company | UsCalendar | past dates deleted (us-calendar.cjs:36) |
@@ -516,6 +517,27 @@ Each feature: what it does / where the data comes from / where it is shown. Scre
 - **Known limits**: a company dropped from a day whose list is now left out keeps its old report date until it passes.
   Saved estimates that KIS leaves out for good stay, marked stale, without end. Whether KIS sends an empty list or
   leaves it out when there is none has not been seen on a live account.
+
+### 3.8c Which sources answer
+
+- `source_health` (source-health.cjs) keeps one row per source and part: KIS research sections, OpenDART (filings,
+  statements, descriptions, dividend tables, preliminary figures, daily disclosures), SEC, the FRED and Nasdaq calendars,
+  the nightly history per market, each index, and news by host name (the per-stock headlines are one row).
+- **Counted**: a request really made that failed, was a bad reply, or was empty where there is always an answer or a
+  saved one. **Not counted**: not connected, a missing key or contact, a confirmed none, a saved copy shown during the
+  back-off, the app's own rate-limit wait, no network, a refused key or OpenDART's daily limit, and an error of the app
+  itself. A good answer clears the failures; so do an empty list where a stock may have none and a FRED calendar that
+  lists none of the tracked releases yet. A list left out with nothing saved changes nothing. Stocks are kept as short hashes; no
+  address, query or key is stored.
+- **Down**: no good answer between the first and the last failure, these at least 3 Korean calendar days apart, failures
+  on at least 3 different days, and
+  3 stocks or 10 failures; for FRED, Nasdaq, the indexes and the nightly history, 3 failures. A source not
+  asked for 3 days, or not set up, is not reported. Counting starts with the first run of the version with this table.
+- **Told**: one alert per source when it turns down ("Data unavailable: <name> since <date>. Reviews run without it.")
+  and one when it answers again, on the desktop and the phone as set; Home's line; the Data sources card; and the trading
+  review's `sourcesDown` (3-ai.md). Checked every 10 minutes. It limits no trading.
+- A bad or empty reply that leaves a saved copy in place also reaches `kis_failures`, once an hour per stock and
+  section, and the section then says why it is stale (`staleReason`).
 
 ### 3.9 Macro snapshot
 

@@ -120,14 +120,14 @@ const TYPES={environment:'string',market:'string',currency:'string',baseCurrency
   sectorLeads:'object',discovery:'object',topStories:'array',similarEpisodes:'array',eventCalendar:'array',macro:'object|array',marketRegime:'object',portfolioExposure:'object',marketNarrative:'object',
   decisionScoreboard:'object',reviewInterval:'object',extendedSessions:'array',performance:'object',scoutBrief:'object',news:'array',scoutPlan:'object',planGap:'object',planByTime:'object',lending:'object',positionSizing:'object',previousReview:'object',reviewedLessons:'array',
   lessonConflicts:'array',assessments:'array',positionMemory:'array',orderBooks:'object',reviewScope:'object',ordersPerReview:'number',notHeldPriceReviews:'string',
-  ordersMadeOutsideApp:'object',buybackBlocked:'object',openOrdersOutsideApp:'array',appBuysWait:'object'};
+  ordersMadeOutsideApp:'object',buybackBlocked:'object',openOrdersOutsideApp:'array',appBuysWait:'object',sourcesDown:'array'};
 const EXTRA_MANDATORY=['depositCash','reportedCash','cashBasis','pendingSaleProceeds','unsettledKRW','unsettledUncertainKRW','unsettledUSBuysKRW','paperVersion','extendedSessions','notHeldPriceReviews'];
 // Orders made outside the app (outside-context.cjs): the block and the open orders are kept whole (bounded at 20 rows);
 // the trades are background.
-const PROTECTIVE=['agentDesk','orderFollowUp','pendingDecisions','waits','reviewWatches','researchGaps','buybackBlocked','openOrdersOutsideApp','appBuysWait'];
+const PROTECTIVE=['agentDesk','orderFollowUp','pendingDecisions','waits','reviewWatches','researchGaps','buybackBlocked','openOrdersOutsideApp','appBuysWait','sourcesDown'];
 const REFERENCE_ORDER=['sectorLeads','lending','discovery','topStories','similarEpisodes','eventCalendar','macro','marketRegime','portfolioExposure','marketNarrative','decisionScoreboard','reviewInterval','performance',
   'researchGaps','scoutBrief','news','scoutPlan','planGap','planByTime','positionSizing','reviewWatches','previousReview','reviewedLessons','lessonConflicts','assessments','ordersMadeOutsideApp','positionMemory','orderBooks','reviewScope','waits','pendingDecisions',
-  'appBuysWait','openOrdersOutsideApp','buybackBlocked','orderFollowUp','agentDesk'];
+  'sourcesDown','appBuysWait','openOrdersOutsideApp','buybackBlocked','orderFollowUp','agentDesk'];
 const UNREGISTERED_BYTES=2000;
 // The version of these rules, saved with every size-failure record (electron/context-failures.cjs).
 const SCHEMA='review-context 2026-11-04';
@@ -153,6 +153,8 @@ const KEEP={
   // Stage L3 (review): a reference of the lending facts keeps their time, age note, counts and tradable.
   lending:l=>({listReadAt:l.listReadAt??null,...(l.note?{note:l.note}:{}),stocks:l.stocks,withShares:l.withShares,tradable:l.tradable}),
   orderFollowUp:f=>({orders:f.orders}),
+  // At most 5 short rows (source-health.cjs context): kept whole.
+  sourcesDown:d=>({rows:d}),
   pendingDecisions:p=>({rows:tightPending(p)}),waits:w=>({rows:tightWait(w)}),
   reviewWatches:w=>({levels:w.map(x=>({symbol:x.symbol,direction:x.direction,price:x.price,percent:x.percent,...(x.priceFired?{priceFired:true}:{})}))}),
   researchGaps:g=>({gaps:g.map(x=>({id:x.id,symbol:x.symbol,...(x.metric?{metric:x.metric,period:x.period}:{}),reviews:x.reviews,since:x.since,status:x.status,cause:x.cause,...(x.symbolWait?{symbolWait:{dataReviews:x.symbolWait.dataReviews,since:x.symbolWait.since}}:{})}))}),
@@ -215,6 +217,8 @@ function shape(context,{limit=require('./ai-models.cjs').reviewByteLimit({}),ref
     if(bytes(next)<bytes(value)){detail[key]??=getPath(context,key);out={...out,[key]:next};steps.push({section:key,kind,bytesSaved:bytes(value)-bytes(next)});}}
   const available=Object.keys(detail);if(available.length)out={...out,detailAvailable:available};
   const mandatory=Object.fromEntries(Object.keys(out).filter(k=>classOf(k)==='mandatory').map(k=>[k,out[k]]));
+  // The list of data sources that do not answer is never the reason a review is refused: left out first.
+  if(context.sourcesDown!=null&&wire(out)>refuse){const {sourcesDown,...rest}=context;const r=shape(rest,{limit,refuse,target,keep});return {...r,steps:[...r.steps,{section:'sourcesDown',kind:'left out',bytesSaved:bytes(sourcesDown)}]};}
   const sent=wire(out),over=refuse>limit&&sent>limit&&sent<=refuse?{shapingLimitBytes:limit,overShaping:`over the shaping size after every step: ${sent.toLocaleString('en-US')} of ${limit.toLocaleString('en-US')} (sent; refusal limit ${refuse.toLocaleString('en-US')})`}:refuse>limit?{shapingLimitBytes:limit}:{};
   return {context:out,detail,steps,fits:sent<=refuse,report:{...report(out,refuse),...over,...(unregistered.length?{unregistered}:{}),...(issues.length?{typeIssues:issues}:{})},mandatoryBytes:wire(mandatory),unregistered,issues};
 }
