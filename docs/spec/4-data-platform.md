@@ -545,9 +545,14 @@ Each feature: what it does / where the data comes from / where it is shown. Scre
   2- and 10-year Treasury, CPI y/y, unemployment, VIX, WTI, Brent, broad dollar index, high-yield spread
   (`SERIES`, macro.cjs:4-20). Plus a release calendar (CPI, jobs, GDP, PPI, PCE, retail sales, JOLTS; macro.cjs:23)
   and FOMC days from a hand-kept schedule to January 2028 (`FOMC`, macro.cjs; the Federal Reserve calls each date
-  tentative until the meeting before it). A FRED reply without any of these releases in the next 45 days is a failure
-  (`NO_TRACKED_RELEASES`). When the calendar could not be read, its saved dates still ahead stay, `calendarReadAt` keeps
-  the time of the last good read, and the AI's macro note says so.
+  tentative until the meeting before it). When the calendar could not be read, its saved dates still ahead stay,
+  `calendarReadAt` keeps the time of the last good read, and the AI's macro note says so.
+- **Agency dates** (`AGENCY`, macro.cjs): the seven releases' 2027 dates from the BLS, BEA and Census schedules, kept by
+  hand. With a FRED key, a release FRED has no date ahead for within 45 days shows these instead, each row naming its
+  agency as the source; once FRED lists one, that release shows only FRED's. No time of day is given. The note then says
+  the dates are the agencies' (`agencyDates`: `all` or `some`). A FRED reply without any of these releases is an error
+  (`NO_TRACKED_RELEASES`) only when the table has none for the next 45 days either. From 45 days before the table's last
+  date the Data sources card says so (`agencyEnd`); no alert, nothing in the review. The dates start no review.
 - **Source**: fetched in the provider worker (`macro`); works without keys (FRED CSV downloads, ECOS sample access
   limited to 10 rows); keys add full ECOS access and the FRED release calendar (provider-worker.cjs:26-28;
   macro.cjs:3, 76). First refresh 30 s after start, then every 6 hours (main.cjs:599). One row, `macro_snapshot`; a

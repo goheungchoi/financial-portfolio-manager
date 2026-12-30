@@ -139,12 +139,12 @@ test('the U.S. earnings calendar: a day without its list keeps its dates and cou
   c.setMeta('refreshedAt',1);assert.deepEqual(await run(()=>null),{read:7,failed:1});assert.equal(c.status().companies,1,'the stored day stays');assert.equal(c.status().refreshedAt,1);
   await run(i=>i<5?'down':[]);assert.equal(c.status().refreshedAt,1,'3 of 8 days');await run(i=>i<4?'down':[]);assert.equal(c.status().refreshedAt,NOW,'4 of 8 days');
 });
-test('the release calendar: none of the tracked releases in 45 days is a failure; the dates still ahead stay, with their age',async()=>{
+test('the release calendar: none of the tracked releases in 45 days: FRED dates still ahead stay, with their age, and the agencies give the rest',async()=>{
   const {fetchMacro,MacroStore,FOMC}=require('../electron/macro.cjs');const db=new DatabaseSync(':memory:');let now=Date.parse('2026-12-20T03:00:00Z');const store=new MacroStore(db,()=>now);
   const read=async rows=>store.save(await fetchMacro(async url=>new URL(url).pathname==='/fred/releases/dates'?{ok:true,json:async()=>({release_dates:rows})}:{ok:false,status:500},{now,fredKey:'a'.repeat(32)}));
   const good=await read([{release_name:'Consumer Price Index',date:'2026-12-22'},{release_name:'Employment Situation',date:'2027-01-08'}]);assert.equal(good.calendarReadAt,now);assert.ok(!good.errors.some(e=>e.id==='CALENDAR'));
   const last=now;now=NOW;for(let i=0;i<2;i++){const bad=await read([{release_name:'Some Regional Survey',date:'2026-12-30'}]);
-    assert.equal(bad.errors.find(e=>e.id==='CALENDAR').code,'NO_TRACKED_RELEASES');assert.deepEqual(bad.calendar.map(e=>e.date+' '+e.event),['2027-01-08 U.S. jobs report','2027-01-27 FOMC decision']);assert.equal(bad.calendarReadAt,last);}
-  assert.match(store.context().note,/could not be read \(last read 2026-12-20\)/);assert.deepEqual(store.context().upcoming,[{date:'2027-01-08',event:'U.S. jobs report'}]);
+    assert.ok(!bad.errors.some(e=>e.id==='CALENDAR'));assert.deepEqual(bad.calendar.filter(e=>/FRED|Federal/.test(e.source)).map(e=>e.date+' '+e.event),['2027-01-08 U.S. jobs report','2027-01-27 FOMC decision'],'no agency row for the jobs report: FRED has a date');assert.equal(bad.agencyDates,'some');assert.equal(bad.calendarReadAt,last);}
+  assert.match(store.context().note,/those it does not list yet are shown from the agencies' published schedules\.$/);assert.deepEqual(store.context().upcoming,[{date:'2027-01-05',event:'U.S. job openings (JOLTS)'},{date:'2027-01-08',event:'U.S. jobs report'}]);
   assert.equal(FOMC.filter(d=>d.startsWith('2027')).length,8);assert.ok(FOMC.every((d,i)=>!i||d>FOMC[i-1])&&FOMC.every(d=>new Date(d+'T00:00:00Z').getUTCDay()===3),'Wednesdays, in order');
 });

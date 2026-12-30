@@ -101,6 +101,20 @@ async function fetchCalendar(fetch,key,now){
 const FOMC=['2026-01-28','2026-03-18','2026-04-29','2026-06-17','2026-07-29','2026-09-16','2026-10-28','2026-12-09',
   '2027-01-27','2027-03-17','2027-04-28','2027-06-09','2027-07-28','2027-09-15','2027-10-27','2027-11-17','2028-01-26'];
 const fomcRows=(today,days=45)=>{const end=iso(shiftDays(new Date(today+'T00:00:00Z'),days));return FOMC.filter(d=>d>=today&&d<=end).map(date=>({date,market:'US',event:'FOMC decision',source:'Federal Reserve schedule'}));};
+// The same releases as the agencies themselves list them for 2027, for the time FRED does not list them yet. Read 2026-12-30:
+// BLS https://www.bls.gov/schedule/2027/home.htm; BEA https://www.bea.gov/news/schedule/next-year (GDP: every estimate);
+// Census https://www.census.gov/economic-indicators/calendar-listview.html. Agencies move dates. Extend each year.
+const AGENCY={
+  'U.S. job openings (JOLTS)':['BLS schedule',['2027-01-05','2027-02-02','2027-03-09','2027-03-30','2027-05-04','2027-06-02','2027-06-29','2027-08-03','2027-08-31','2027-10-05','2027-11-02','2027-12-01']],
+  'U.S. jobs report':['BLS schedule',['2027-01-08','2027-02-05','2027-03-05','2027-04-02','2027-05-07','2027-06-04','2027-07-02','2027-08-06','2027-09-03','2027-10-08','2027-11-05','2027-12-03']],
+  'U.S. CPI':['BLS schedule',['2027-01-13','2027-02-11','2027-03-10','2027-04-13','2027-05-12','2027-06-10','2027-07-14','2027-08-11','2027-09-14','2027-10-14','2027-11-10','2027-12-10']],
+  'U.S. PPI':['BLS schedule',['2027-01-14','2027-02-12','2027-03-12','2027-04-14','2027-05-13','2027-06-11','2027-07-15','2027-08-10','2027-09-10','2027-10-15','2027-11-12','2027-12-15']],
+  'U.S. GDP':['BEA schedule',['2027-01-28','2027-02-25','2027-03-31','2027-04-29','2027-05-27','2027-06-25','2027-07-29','2027-08-25','2027-09-30','2027-10-28','2027-11-24','2027-12-22']],
+  'U.S. PCE inflation':['BEA schedule',['2027-01-28','2027-02-25','2027-03-31','2027-04-29','2027-05-27','2027-06-25','2027-07-29','2027-08-25','2027-09-30','2027-10-28','2027-11-24','2027-12-22']],
+  'U.S. retail sales':['Census Bureau schedule',['2027-01-15','2027-02-17','2027-03-16','2027-04-16','2027-05-14','2027-06-16','2027-07-16','2027-08-16','2027-09-16','2027-10-15','2027-11-16','2027-12-15']]};
+const AGENCY_END=Object.values(AGENCY).flatMap(([,days])=>days).sort().at(-1);
+// listed: the releases FRED has a date ahead for; those keep FRED's dates alone.
+const agencyRows=(today,listed,days=45)=>{const end=iso(shiftDays(new Date(today+'T00:00:00Z'),days));return Object.entries(AGENCY).filter(([event])=>!listed.has(event)).flatMap(([event,[source,dates]])=>dates.filter(d=>d>=today&&d<=end).map(date=>({date,market:'US',event,source})));};
 function calendarRows(rows,today){
   if(!Array.isArray(rows))throw new Error('INVALID_RESPONSE');const seen=new Set();
   return [...fomcRows(today),...rows.flatMap(row=>{const match=RELEASES.find(([name])=>String(row.release_name??'').toLowerCase().includes(name.toLowerCase()));if(!match||!isDay(row.date)||row.date<today)return [];const key=match[1]+row.date;if(seen.has(key))return [];seen.add(key);return [{date:row.date,market:'US',event:match[1],source:FRED_CALENDAR}];})].sort((a,b)=>a.date.localeCompare(b.date)).slice(0,30);
@@ -121,23 +135,35 @@ async function fetchUsdKrw(fetch,key,days){
   for(const day of days.slice(0,20)){if(!isDay(day))continue;const end=new Date(day+'T00:00:00Z');rows.push(...await ecosWindow(fetch,key||ECOS_SAMPLE,spec,shiftDays(end,-7),end));}
   return [...new Map(rows.map(r=>[r.date,r])).values()];
 }
+// Where the release dates come from, for the AI (the screen says the same in MacroView.tsx).
+function calendarNote(snap){
+  const failed=snap.errors?.find(e=>e.id==='CALENDAR');
+  if(failed?.code==='NO_TRACKED_RELEASES')return 'FRED does not list the dates of the tracked U.S. releases yet, so they may be missing from upcoming.';
+  if(failed)return `The FRED release calendar could not be read${snap.calendarReadAt?` (last read ${iso(new Date(snap.calendarReadAt))})`:''}, ${snap.agencyDates?"so U.S. release dates it did not give come from the agencies' published schedules.":'so U.S. releases may be missing from upcoming.'}`;
+  if(snap.agencyDates==='all')return "FRED does not list these dates yet; shown from the agencies' published schedules.";
+  if(snap.agencyDates)return "Release dates come from the FRED calendar; those it does not list yet are shown from the agencies' published schedules.";
+  return snap.calendar?'Release dates come from the FRED calendar.':'No release calendar is connected.';
+}
 class MacroStore {
   constructor(db,clock=Date.now){this.db=db;this.clock=clock;db.exec('CREATE TABLE IF NOT EXISTS macro_snapshot(id INTEGER PRIMARY KEY CHECK(id=1),payload TEXT NOT NULL)');}
   // Keeps the last good value of a series when a later refresh fails for it. A release calendar that could not be read
-  // keeps the FRED dates still ahead from the last good read, whose time stays in calendarReadAt.
+  // keeps the FRED dates still ahead from the last good read, whose time stays in calendarReadAt. With a FRED key, the
+  // agencies' dates fill in the releases FRED has no date for; FRED listing none of them is then no error.
   save(result){
     const previous=this.get();const keep=(previous?.series??[]).filter(old=>!result.series.some(s=>s.id===old.id)&&result.errors.some(e=>e.id===old.id)).map(old=>({...old,stale:true}));
-    const failed=result.errors.some(e=>e.id==='CALENDAR'),today=iso(new Date(result.fetchedAt)),fred=(previous?.calendar??[]).filter(e=>e.source===FRED_CALENDAR);
-    const calendar=failed?[...(result.calendar??[]).filter(e=>e.source!==FRED_CALENDAR),...fred.filter(e=>e.date>=today)].sort((a,b)=>a.date.localeCompare(b.date)):result.calendar??null;
-    const calendarReadAt=failed?previous?.calendarReadAt??(fred.length?previous.fetchedAt:null):result.calendarAccess==='key'?result.fetchedAt:null;
-    const value={...result,calendarReadAt,series:SERIES.map(spec=>[...result.series,...keep].find(s=>s.id===spec.id)).filter(Boolean),calendar};
+    const failed=result.errors.find(e=>e.id==='CALENDAR'),today=iso(new Date(result.fetchedAt)),fred=(previous?.calendar??[]).filter(e=>e.source===FRED_CALENDAR);
+    const kept=failed?fred.filter(e=>e.date>=today):[],known=failed?[...(result.calendar??[]).filter(e=>e.source!==FRED_CALENDAR),...kept]:result.calendar??null;
+    const listed=new Set((known??[]).filter(e=>e.source===FRED_CALENDAR&&e.date>=today).map(e=>e.event)),agency=known&&result.calendarAccess==='key'?agencyRows(today,listed):[];
+    const calendar=known&&[...known,...agency].sort((a,b)=>a.date.localeCompare(b.date)),unlisted=failed?.code==='NO_TRACKED_RELEASES'&&agency.length>0;
+    const calendarReadAt=failed&&!(unlisted&&!kept.length)?previous?.calendarReadAt??(fred.length?previous.fetchedAt:null):result.calendarAccess==='key'?result.fetchedAt:null;
+    const value={...result,errors:unlisted?result.errors.filter(e=>e!==failed):result.errors,agencyDates:agency.length?listed.size?'some':'all':null,calendarReadAt,series:SERIES.map(spec=>[...result.series,...keep].find(s=>s.id===spec.id)).filter(Boolean),calendar};
     this.db.prepare('INSERT INTO macro_snapshot VALUES(1,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload').run(JSON.stringify(value));return value;
   }
   get(){const row=this.db.prepare('SELECT payload FROM macro_snapshot WHERE id=1').get();return row?JSON.parse(row.payload):null;}
   // Compact AI context: latest values and the next two weeks of releases.
   context(){
     const snap=this.get();if(!snap)return null;const today=iso(new Date(this.clock())),until=iso(shiftDays(new Date(this.clock()),14));
-    return {asOf:iso(new Date(snap.fetchedAt)),indicators:snap.series.map(s=>({name:s.name,market:s.market,value:s.value,unit:s.unit,date:s.date,change:s.change,...(s.stale?{stale:true}:{})})),upcoming:(snap.calendar??[]).filter(e=>e.date>=today&&e.date<=until).map(({date,event})=>({date,event})),note:snap.errors?.some(e=>e.id==='CALENDAR')?`Change is versus the previous observation. The FRED release calendar could not be read${snap.calendarReadAt?` (last read ${iso(new Date(snap.calendarReadAt))})`:''}, so U.S. releases may be missing from upcoming.`:snap.calendar?'Change is versus the previous observation. Release dates come from the FRED calendar.':'Change is versus the previous observation. No release calendar is connected.'};
+    return {asOf:iso(new Date(snap.fetchedAt)),indicators:snap.series.map(s=>({name:s.name,market:s.market,value:s.value,unit:s.unit,date:s.date,change:s.change,...(s.stale?{stale:true}:{})})),upcoming:(snap.calendar??[]).filter(e=>e.date>=today&&e.date<=until).map(({date,event})=>({date,event})),note:'Change is versus the previous observation. '+calendarNote(snap)};
   }
 }
-module.exports={FOMC,SERIES,RELEASES,parseFredCsv,parseFredJson,parseEcos,summarize,fetchMacro,fetchUsdKrw,calendarRows,MacroStore};
+module.exports={FOMC,AGENCY,AGENCY_END,SERIES,RELEASES,parseFredCsv,parseFredJson,parseEcos,summarize,fetchMacro,fetchUsdKrw,calendarRows,MacroStore};

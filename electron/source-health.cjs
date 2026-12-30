@@ -32,7 +32,8 @@ function isDown(row,now){if(!row?.firstFailAt||!row.lastFailAt||now-row.lastFail
   return dayNumber(row.lastFailAt)-dayNumber(row.firstFailAt)>=DOWN_DAYS&&row.failDays>=DOWN_DAYS&&(SOURCES[row.source]?.single?row.failures>=3:row.symbols>=3||row.failures>=10);}
 class SourceHealth{
   // ready(source, section): whether the source is set up and in use now. fomcEnd(): the last listed decision day.
-  constructor(db,{clock=Date.now,ready=()=>true,fomcEnd=()=>require('./macro.cjs').FOMC.at(-1)}={}){this.db=db;this.clock=clock;this.ready=ready;this.fomcEnd=fomcEnd;
+  // agencyEnd(): the last U.S. release date in the agencies' table.
+  constructor(db,{clock=Date.now,ready=()=>true,fomcEnd=()=>require('./macro.cjs').FOMC.at(-1),agencyEnd=()=>require('./macro.cjs').AGENCY_END}={}){this.db=db;this.clock=clock;this.ready=ready;this.fomcEnd=fomcEnd;this.agencyEnd=agencyEnd;
     db.exec('CREATE TABLE IF NOT EXISTS source_health(source TEXT NOT NULL,section TEXT NOT NULL,firstFailAt INTEGER,lastFailAt INTEGER,lastOkAt INTEGER,failures INTEGER NOT NULL DEFAULT 0,symbols INTEGER NOT NULL DEFAULT 0,failDays INTEGER NOT NULL DEFAULT 0,lastFailDay TEXT,lastCode TEXT,seen TEXT,alertedAt INTEGER,recoveredAt INTEGER,PRIMARY KEY(source,section))');}
   row(source,section){return this.db.prepare('SELECT * FROM source_health WHERE source=? AND section=?').get(source,section)??null;}
   rows(){return this.db.prepare('SELECT * FROM source_health').all().filter(r=>SOURCES[r.source]);}
@@ -62,7 +63,8 @@ class SourceHealth{
     for(const g of this.downGroups(now,back.map(r=>({...r,firstFailAt:r.recoveredAt})))){for(const s of g.sections)this.db.prepare('UPDATE source_health SET recoveredAt=NULL WHERE source=? AND section=?').run(g.source,s);notify(`source-back:${g.source}:${now}`,`${g.name} is answering again.`);}
     for(const g of this.downGroups(now,this.down(now).filter(r=>!r.alertedAt))){for(const s of g.sections)this.db.prepare('UPDATE source_health SET alertedAt=? WHERE source=? AND section=?').run(now,g.source,s);notify(`source-down:${g.source}:${now}`,`Data unavailable: ${g.name} since ${said(g.since)}. Reviews run without it.`);}}
   // The Federal Reserve's decision days are a fixed list: said when its last day is under 45 days away.
-  fomc(now=this.clock()){const end=this.fomcEnd();if(!end)return null;const from=Date.parse(end+'T00:00:00Z')/DAY-FOMC_DAYS+1;return dayNumber(now)>=from?{end,since:new Date(from*DAY).toISOString().slice(0,10)}:null;}
+  // The agencies' release dates end the same way, but FRED usually lists later ones by then, so only the card says it.
+  fomc(now=this.clock(),end=this.fomcEnd()){if(!end)return null;const from=Date.parse(end+'T00:00:00Z')/DAY-FOMC_DAYS+1;return dayNumber(now)>=from?{end,since:new Date(from*DAY).toISOString().slice(0,10)}:null;}
   // For the trading review: only what is down, oldest first, at most 5 rows; null when nothing is.
   context(){const now=this.clock(),f=this.fomc(now);
     const rows=[...this.down(now).map(r=>({what:plainName(r.source,[r.section]),since:seoulDate(r.firstFailAt),note:'The app has not been able to read this source since that day; its data is missing or older.'})),
@@ -72,6 +74,6 @@ class SourceHealth{
   view(){const now=this.clock(),rows=this.rows(),down=this.down(now);
     return {sources:Object.entries(SOURCES).map(([id,s])=>{const mine=rows.filter(r=>r.source===id),bad=down.filter(r=>r.source===id),setUp=id==='NEWS'?mine.some(r=>this.ready(id,r.section)):this.ready(id,null);
       return {id,name:s.name,setUp,downSince:bad[0]?.firstFailAt??null,down:bad.map(r=>sectionName(id,r.section)),lastOkAt:Math.max(0,...mine.map(r=>r.lastOkAt??0))||null,
-        sections:mine.map(r=>({name:sectionName(id,r.section),down:bad.some(b=>b.section===r.section),lastOkAt:r.lastOkAt??null,lastFailAt:r.lastFailAt??null,failures:r.failures,symbols:r.symbols,lastCode:r.lastCode??null})).sort((a,b)=>a.name.localeCompare(b.name))};}),fomcEnd:this.fomc(now)?.end??null};}
+        sections:mine.map(r=>({name:sectionName(id,r.section),down:bad.some(b=>b.section===r.section),lastOkAt:r.lastOkAt??null,lastFailAt:r.lastFailAt??null,failures:r.failures,symbols:r.symbols,lastCode:r.lastCode??null})).sort((a,b)=>a.name.localeCompare(b.name))};}),fomcEnd:this.fomc(now)?.end??null,agencyEnd:this.ready('FRED',null)?this.fomc(now,this.agencyEnd())?.end??null:null};}
 }
 module.exports={SourceHealth,SOURCES,isDown,plainName,said};
