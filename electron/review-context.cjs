@@ -222,6 +222,12 @@ function shape(context,{limit=require('./ai-models.cjs').reviewByteLimit({}),ref
   const sent=wire(out),over=refuse>limit&&sent>limit&&sent<=refuse?{shapingLimitBytes:limit,overShaping:`over the shaping size after every step: ${sent.toLocaleString('en-US')} of ${limit.toLocaleString('en-US')} (sent; refusal limit ${refuse.toLocaleString('en-US')})`}:refuse>limit?{shapingLimitBytes:limit}:{};
   return {context:out,detail,steps,fits:sent<=refuse,report:{...report(out,refuse),...over,...(unregistered.length?{unregistered}:{}),...(issues.length?{typeIssues:issues}:{})},mandatoryBytes:wire(mandatory),unregistered,issues};
 }
+// The symbols a decision may name (review size Part B, 2027-01-01): exactly the universe in this context, which must be the
+// one that was sent. Both clients read it here from their own request, so the list is never wider than what the AI was
+// shown. A universe in a form this does not know is an explicit failure, never an empty or a guessed list.
+function shownSymbols(context){const rows=context?.universe;
+  if(!Array.isArray(rows))throw Object.assign(new Error('VALIDATION_STATE_INVALID'),{detail:'the stocks shown in this request cannot be read'});
+  return rows.map(row=>row.symbol);}
 // What a request consists of: total wire bytes against the limit and the largest sections.
 // The failure for a first request that does not fit: CONTEXT_MANDATORY_TOO_LARGE when the snapshot a decision must always
 // see is over the (refusal) limit on its own, CONTEXT_OVER_BUDGET when everything that could be shortened was and the whole is still
@@ -415,4 +421,4 @@ function sizingCash(context){
   return context;
 }
 const cashOf=context=>({cash:context.cash??null,markets:(context.markets??[]).map(m=>[m.market,m.cash]),trigger:context.triggerEvidence??null});
-module.exports={KEEP,SCHEMA,TYPES,PROTECTIVE,REFERENCE_ORDER,EXTRA_MANDATORY,UNREGISTERED_BYTES,classOf,focusSymbols,reference,sizeFailure,sameInputs,cashOf,sizingCash,detailPart,chunks,combineTradingCosts,shape,report,bound,resultStore,wire,bytes,outBytes,MANDATORY,SUMMARIES,COMPRESS,PINNED,DETAIL_TOOL};
+module.exports={shownSymbols,KEEP,SCHEMA,TYPES,PROTECTIVE,REFERENCE_ORDER,EXTRA_MANDATORY,UNREGISTERED_BYTES,classOf,focusSymbols,reference,sizeFailure,sameInputs,cashOf,sizingCash,detailPart,chunks,combineTradingCosts,shape,report,bound,resultStore,wire,bytes,outBytes,MANDATORY,SUMMARIES,COMPRESS,PINNED,DETAIL_TOOL};

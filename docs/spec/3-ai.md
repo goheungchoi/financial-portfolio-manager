@@ -1000,7 +1000,10 @@ under one text is never counted for another (`:56-58`).
    target. The target is rounded to whole bytes per call, so a request can be up to calls − 1 bytes above that least
    size. Nothing is logged as condensed when nothing changed, in reviews and in the scout (2026-12-09).
 5. Validation never reads the shaped prompt: the position memory and quotes *before* shaping travel beside the request
-   (`validationOf`, `automation.cjs:53`, `:775`; `ai-client.cjs:335-337`).
+   (`validationOf`, `automation.cjs:53`, `:775`; `ai-client.cjs:335-337`). The one exception is the list of stocks a decision
+   may name: both clients read it from the request they sent (`review-context.cjs` `shownSymbols`), so it is exactly the
+   universe the AI was shown, never wider. A quote, a holding or a watched stock outside that universe cannot be traded.
+   If the universe cannot be read, the decision is refused (`VALIDATION_STATE_INVALID`).
 
 ### 3.3 Field-by-field outline of the trading review context
 
