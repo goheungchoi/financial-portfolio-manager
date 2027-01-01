@@ -356,10 +356,11 @@ class AnthropicClient {
     };
     return new S({...LOCKED,apiKey:this.#key,maxRetries:0,timeout,fetch:fetchFn});
   }
-  async decide(context,options={}){const more=C.furtherOrders(options);const tooLarge=grammarCount(flatDecisionSchema(Boolean(context.scoutBrief),Boolean(context.scoutPlan?.targets?.length),C.trailOn(context),more))>GRAMMAR_LIMIT;
+  async decide(context,options={}){const more=C.furtherOrders(options),rows=require('./review-context.cjs').untabled(context);const tooLarge=grammarCount(flatDecisionSchema(Boolean(rows.scoutBrief),Boolean(rows.scoutPlan?.targets?.length),C.trailOn(rows),more))>GRAMMAR_LIMIT;
     return this.withFallback('decide',form=>this.decideAs(context,options,form),{tooLarge,model:options.openaiModel});}
   async decideAs(context,options={},form='enforced') {
-    const RI=require('./review-instructions.cjs');
+    // rowed: the same context with rows in place of tables, for everything read here; the request carries context itself.
+    const RI=require('./review-instructions.cjs'),rowed=require('./review-context.cjs').untabled(context);
     const selected=M.settings(options);if(M.vendorOf(selected.model)!=='anthropic')throw new Error('INVALID_MODEL_SETTINGS');
     let reportedUsage=null,returnedModel=selected.model;const call={responseChars:null,sizes:null};
     // Item 12 step 2 (a): in a research review (tools offered) the context is one text block with a cache mark, so a
@@ -382,8 +383,8 @@ class AnthropicClient {
       // Instruction rewrite step 3: the core and the parts as separate blocks. The core keeps its own breakpoint when parts
       // follow, so a part change (a setting) still reads the tools and the core from the cache; with no part text the system
       // is the two blocks it was. options.instructionSet is 'proposed' only in the replay.
-      const textBlocks=RI.reviewBlocks(RI.partsFor(context),options.instructionSet);
-      const brief=Boolean(context.scoutBrief),targets=Boolean(context.scoutPlan?.targets?.length);const trail=C.trailOn(context);const enforced=form!=='text';const more=C.furtherOrders(options);const flatSchema=enforced?flatDecisionSchema(brief,targets,trail,more):null;
+      const textBlocks=RI.reviewBlocks(RI.partsFor(rowed),options.instructionSet,{tables:true});
+      const brief=Boolean(rowed.scoutBrief),targets=Boolean(rowed.scoutPlan?.targets?.length);const trail=C.trailOn(rowed);const enforced=form!=='text';const more=C.furtherOrders(options);const flatSchema=enforced?flatDecisionSchema(brief,targets,trail,more):null;
       // Hourly cache, stage B: the system blocks' marks live one hour when the engine expects the next scheduled review
       // within the hour in an open session (options.cacheHour, set once per review); the context block and the top-level
       // continuation mark stay five minutes, after them, as Anthropic requires (a longer lifetime before a shorter one).
@@ -396,7 +397,7 @@ class AnthropicClient {
         // call them.
         // Item 12 step 2, 4.4: also when the review's first call had them (its context is the marked block, made only in a
         // research review), so a correction after a one-call review keeps the cached prefix (tools come first in it).
-        ...(options.research||hasToolHistory(input)||Array.isArray(input[0]?.content)?{tools:toTools(C.reviewTools(context)),tool_choice:options.research&&!options.final?{type:'auto'}:{type:'none'}}:{}),
+        ...(options.research||hasToolHistory(input)||Array.isArray(input[0]?.content)?{tools:toTools(C.reviewTools(rowed)),tool_choice:options.research&&!options.final?{type:'auto'}:{type:'none'}}:{}),
         // Thinking is always adaptive on Claude Opus 5.5; drop_block keeps a review going when condensing rewrote an older
         // tool result (a thinking block after the change is dropped instead of failing the request).
         thinking:{type:'adaptive',block_binding:{prefix_mismatch_behavior:'drop_block'}},
@@ -437,7 +438,7 @@ class AnthropicClient {
       // review with this rule, never a retry (decisionWithRetry retries request failures only).
       const answer=onlyObject(output,{empty:'no decision and no tool request',invalid:'a decision that is not valid JSON'});
       let raw=answer,dropped=[];if(enforced){({decision:raw,dropped}=rebuildDecision(answer,flatSchema));}
-      const memory=C.validationMemory(context,options);const decision=C.validateDecision(raw,require('./review-context.cjs').shownSymbols(context),{requirePlan:true,memory,quotes:options.validation?.quotes??context.quotes??[],...(Number.isFinite(options.validation?.now)?{now:options.validation.now}:{}),context,more:C.furtherOrders(options)});
+      const memory=C.validationMemory(rowed,options);const decision=C.validateDecision(raw,require('./review-context.cjs').shownSymbols(context),{requirePlan:true,memory,quotes:options.validation?.quotes??rowed.quotes??[],...(Number.isFinite(options.validation?.now)?{now:options.validation.now}:{}),context:rowed,more:C.furtherOrders(options)});
       // A Buy held back for an incomplete plan keeps its conversation, so the review can ask once for the missing field.
       return {...base,decision,answerForm:enforced?'enforced':'text',...(dropped.length?{textPartsDropped:dropped}:{}),...(C.correctable(decision)?{continuation:[...input,{type:'anthropic_turn',content:blocks}]}:{})};
     }catch(error){const safe=new Error(require('./ai-errors.cjs').publicCode(error)??(['TimeoutError','AbortError'].includes(error.name)?'AI_TIMEOUT':'AI_REQUEST_FAILED'));safe.usage=reportedUsage;safe.model=returnedModel;safe.responseChars=call.responseChars;if(error.detail)safe.detail=error.detail;

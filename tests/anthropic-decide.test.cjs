@@ -30,7 +30,7 @@ test('request shape: system cached with the format text, Claude tools, auto then
   assert.equal(body.model,'claude-opus-5-5');assert.equal(body.max_tokens,32000);// B2: thinking counts toward max_tokensassert.equal(body.service_tier,'standard_only');
   // Grammar design option A: the instructions, then the shape block (the app's schema with its bounds), cached together.
   // The enforced form (artifacts/reviews/2026-11-13-enforced-form): the instructions, then the format text, cached together.
-  assert.deepEqual(body.system,[{type:'text',text:C.REVIEW_INSTRUCTIONS},{type:'text',text:A.FORMAT_TEXT,cache_control:{type:'ephemeral'}}]);
+  assert.deepEqual(body.system,[{type:'text',text:C.REVIEW_INSTRUCTIONS+'\n\n'+require('../electron/review-instructions.cjs').TABLES_TEXT},{type:'text',text:A.FORMAT_TEXT,cache_control:{type:'ephemeral'}}]);
   assert.equal(body.tools.length,C.reviewTools(FULL).length);assert.deepEqual(body.tools.map(x=>x.name),C.reviewTools(FULL).map(x=>x.name),'same tools, same order');
   for(const tool of body.tools)assert.deepEqual(Object.keys(tool).sort(),['description','input_schema','name']);
   assert.deepEqual(body.tool_choice,{type:'auto'});

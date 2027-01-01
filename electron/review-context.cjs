@@ -15,6 +15,7 @@
 // part reads it, so it is never shortened.
 const MANDATORY=['environment','market','currency','baseCurrency','equity','cash','positions','orders','orderReconciliation','equityReliability','equityUncertainty','ordersPerReview',
   'markets','risk','emergency','marketSession','executionEnabled','automaticExecutionEnabled','buyingPower','productRisk','quotes','universe','triggerEvidence','fx','tradingCosts','userGuidelines','objective'];
+const CT=require('./context-tables.cjs'),CP=require('./context-pages.cjs');
 const bytes=value=>Buffer.byteLength(JSON.stringify(value??null));
 const wire=context=>Buffer.byteLength(JSON.stringify([{role:'user',content:JSON.stringify(context)}]));
 const clip=(text,n)=>{const s=String(text??'');return s.length>n?s.slice(0,n-1)+'…':s;};
@@ -97,6 +98,8 @@ const TIGHT=[
   ['reviewWatches',w=>Array.isArray(w)?w.map(x=>({...x,...(x.reason?{reason:clipBytes(x.reason,100)}:{})})):w],
   ['agentDesk',d=>d&&Array.isArray(d.notes)?{...d,notes:d.notes.map(n=>({...n,note:clipBytes(n.note,200)}))}:d],
 ];
+// The step's name in the "Review size" log, in words: the other steps shorten, this one does not.
+const TABLE_STEP='written as a table, nothing left out',PAGE_STEP='first page, the rest readable',SMALL_STEP='shorter first page, the rest readable',LAST_STEP='one-share costs of the stocks that matter now, the rest readable';
 const getPath=(o,p)=>p.split('.').reduce((v,k)=>v?.[k],o);
 const setPath=(o,p,v)=>{const [k,...rest]=p.split('.');return rest.length?{...o,[k]:setPath(o[k]??{},rest.join('.'),v)}:{...o,[k]:v};};
 // Every section a review context may hold, with its JSON type (null always allowed). Audit 2026-11-04: agentDesk,
@@ -196,9 +199,13 @@ function reference(key,value,focus,{short=false}={}){const pick=rows=>!short?row
 // refuse: the refusal limit (ai-models.cjs reviewRefusalLimit), at or above limit; default limit, the one number as
 // before. Shaping uses only limit, so a request that fits today is shortened step for step as before; fits says whether
 // the request is at or under refuse. A request sent over limit says so in its report (overShaping).
+// tables (Claude, ai-models.cjs contextTables): first the lists of context-tables.cjs are written as tables, which loses
+// nothing; a later step works on the rows and its result is written as tables again. After the cost rows, the long lists
+// keep a first page (context-pages.cjs), and after every reference the one-share costs of other stocks are left out, each
+// with where to read the rest. Without it, today's shaping, step for step.
 // keep: sections never shortened (no summary, compress or reference step), by model (ai-models.cjs contextKeep: on
 // Claude, performance). Empty (every model but Claude): today's shaping, step for step.
-function shape(context,{limit=require('./ai-models.cjs').reviewByteLimit({}),refuse=limit,target=0.92,keep=[]}={}){
+function shape(context,{limit=require('./ai-models.cjs').reviewByteLimit({}),refuse=limit,target=0.92,keep=[],tables=false}={}){
   let out=context;const detail={},steps=[];const focus=focusSymbols(context);const kept=k=>keep.includes(String(k).split('.')[0]);
   // The contract: unregistered sections and values of an unexpected type are reported; a large unregistered section is a
   // reference from the start, so it cannot grow the request unchecked.
@@ -212,28 +219,40 @@ function shape(context,{limit=require('./ai-models.cjs').reviewByteLimit({}),ref
   // section as it was before its first reference).
   const before={},order=[...unregistered.filter(k=>!(k in detail)),...REFERENCE_ORDER];
   const REFERENCES=order.map(key=>[key,value=>{before[key]=value;return reference(key,value,focus);}]),BRIEF=order.map(key=>[key,value=>reference(key,before[key]??value,focus,{short:true})]);
-  for(const [list,kind] of [[COMPRESS,'compressed'],[COST_ROWS,'compacted'],[TIGHT,'tightened'],[REFERENCES,'referenced'],[BRIEF,'referenced in brief']])for(const [key,fn] of list){if(measured()<=limit*target)break;
-    if(kind!=='compacted'&&classOf(key)==='mandatory'||out[key]==null||kept(key))continue;const value=out[key],next=fn(value);
+  const TABLED=tables?CT.STEPS.map(key=>[key,value=>CT.tabled(key,value)]):[];let tabling=false;
+  // Pages (context-pages.cjs), on Claude only: each built from the section as it was before its first page, as the references are.
+  const unpaged={},compare=tables?CP.ranking(context):null,PAGED=tables?CP.PAGES.map(([key])=>[key,null]):[],LAST=tables?[['tradingCosts',null]]:[];
+  const cut=(key,kind)=>{const value=unpaged[key]??CT.plainSection(key,out[key]),whole=getPath(context,key);
+    const r=kind===LAST_STEP?CP.costsOfNow(value,whole,new Set([...focus,...(Array.isArray(context.scoutPlan?.targets)?context.scoutPlan.targets.map(t=>t?.symbol):[])])):CP.page(key,value,whole,compare,kind===PAGE_STEP?0:1);if(!r)return;
+    const next=CT.tabled(key,r.value),saved=bytes(out[key])-bytes(next);if(saved<=0)return;unpaged[key]??=value;detail[key]=r.detail;out={...out,[key]:next};steps.push({section:key,kind,bytesSaved:saved,...(r.of?{shown:r.rows,of:r.of}:{})});};
+  for(const [list,kind] of [[TABLED,TABLE_STEP],[COMPRESS,'compressed'],[COST_ROWS,'compacted'],[PAGED,PAGE_STEP],[PAGED,SMALL_STEP],[TIGHT,'tightened'],[REFERENCES,'referenced'],[BRIEF,'referenced in brief'],[LAST,LAST_STEP]])for(const [key,fn] of list){if(measured()<=limit*target)break;
+    if(fn===null){if(out[key]!=null&&!kept(key))cut(key,kind);continue;}
+    if(kind===TABLE_STEP){tabling=true;if(out[key]==null)continue;const value=out[key],next=fn(value);if(bytes(next)<bytes(value)){out={...out,[key]:next};steps.push({section:key,kind,bytesSaved:bytes(value)-bytes(next)});}continue;}
+    if(kind!=='compacted'&&classOf(key)==='mandatory'||out[key]==null||kept(key))continue;const value=out[key],next=tabling?CT.tabled(key,fn(unpaged[key]??CT.plainSection(key,value))):fn(value);
     if(bytes(next)<bytes(value)){detail[key]??=getPath(context,key);out={...out,[key]:next};steps.push({section:key,kind,bytesSaved:bytes(value)-bytes(next)});}}
   const available=Object.keys(detail);if(available.length)out={...out,detailAvailable:available};
   const mandatory=Object.fromEntries(Object.keys(out).filter(k=>classOf(k)==='mandatory').map(k=>[k,out[k]]));
+  // With tables, every armed order is sent whole at every size, so it counts as part of what a decision must always see.
+  if(tables&&out.agentDesk?.conditionalOrders)mandatory.agentDesk={conditionalOrders:out.agentDesk.conditionalOrders};
   // The list of data sources that do not answer is never the reason a review is refused: left out first.
-  if(context.sourcesDown!=null&&wire(out)>refuse){const {sourcesDown,...rest}=context;const r=shape(rest,{limit,refuse,target,keep});return {...r,steps:[...r.steps,{section:'sourcesDown',kind:'left out',bytesSaved:bytes(sourcesDown)}]};}
+  if(context.sourcesDown!=null&&wire(out)>refuse){const {sourcesDown,...rest}=context;const r=shape(rest,{limit,refuse,target,keep,tables});return {...r,steps:[...r.steps,{section:'sourcesDown',kind:'left out',bytesSaved:bytes(sourcesDown)}]};}
   const sent=wire(out),over=refuse>limit&&sent>limit&&sent<=refuse?{shapingLimitBytes:limit,overShaping:`over the shaping size after every step: ${sent.toLocaleString('en-US')} of ${limit.toLocaleString('en-US')} (sent; refusal limit ${refuse.toLocaleString('en-US')})`}:refuse>limit?{shapingLimitBytes:limit}:{};
   return {context:out,detail,steps,fits:sent<=refuse,report:{...report(out,refuse),...over,...(unregistered.length?{unregistered}:{}),...(issues.length?{typeIssues:issues}:{})},mandatoryBytes:wire(mandatory),unregistered,issues};
 }
 // The symbols a decision may name (review size Part B, 2027-01-01): exactly the universe in this context, which must be the
 // one that was sent. Both clients read it here from their own request, so the list is never wider than what the AI was
-// shown. A universe in a form this does not know is an explicit failure, never an empty or a guessed list.
-function shownSymbols(context){const rows=context?.universe;
+// shown. A universe written as a table gives exactly the symbols of its rows; one in a form this does not know is an explicit
+// failure, never an empty or a guessed list.
+function shownSymbols(context){let rows=context?.universe;if(CT.isTable(rows))try{rows=CT.untable(rows,'symbol');}catch{rows=null;}
   if(!Array.isArray(rows))throw Object.assign(new Error('VALIDATION_STATE_INVALID'),{detail:'the stocks shown in this request cannot be read'});
   return rows.map(row=>row.symbol);}
 // What a request consists of: total wire bytes against the limit and the largest sections.
 // The failure for a first request that does not fit: CONTEXT_MANDATORY_TOO_LARGE when the snapshot a decision must always
 // see is over the (refusal) limit on its own, CONTEXT_OVER_BUDGET when everything that could be shortened was and the whole is still
 // over. Both are local: nothing was sent to the provider.
+// shortened: each section that lost something, once; a list written as a table lost nothing and is not one.
 function sizeFailure(shaped,{stage='first request'}={}){const r=shaped.report;const code=shaped.mandatoryBytes>r.limitBytes?'CONTEXT_MANDATORY_TOO_LARGE':'CONTEXT_OVER_BUDGET';
-  return Object.assign(new Error(code),{detail:{limit:'app bytes',stage,wireBytes:r.wireBytes,limitBytes:r.limitBytes,mandatoryBytes:shaped.mandatoryBytes,largest:r.largest,shortened:shaped.steps.map(s=>s.section)}});}
+  return Object.assign(new Error(code),{detail:{limit:'app bytes',stage,wireBytes:r.wireBytes,limitBytes:r.limitBytes,mandatoryBytes:shaped.mandatoryBytes,largest:r.largest,shortened:[...new Set(shaped.steps.filter(s=>s.kind!==TABLE_STEP).map(s=>s.section))]}});}
 function report(context,limit){return {wireBytes:wire(context),limitBytes:limit,largest:Object.entries(context).map(([k,v])=>[k,bytes(v)]).sort((a,b)=>b[1]-a[1]).slice(0,10).map(([k,b])=>`${k}:${b}`)};}
 const DETAIL_TOOL={type:'function',name:'get_context_detail',description:'Read a context section that was given as a summary (listed in detailAvailable), or a tool result that was shortened or had parts left out (its fullResult.section, result-N), in bounded parts. A research section whose provenance says complete false has its original at the path in provenance.original, inside that result. part: empty for the whole section, or a path of names, list indexes and symbols separated by / (for example rows/3/thesis, or NASD:NVDA/0/notes where a symbol selects the rows about it), as given in an earlier reply. from: 0 to start; for a long list or text, a reply that does not reach the end gives next.from, and reading the same part from there continues exactly where it stopped. A reply with last true ends that list or text; complete false otherwise means omittedParts or rows given by path name what is still to read.',strict:true,
   parameters:{type:'object',properties:{section:{type:'string'},part:{type:'string'},from:{type:'integer'}},required:['section','part','from'],additionalProperties:false}};
@@ -421,4 +440,4 @@ function sizingCash(context){
   return context;
 }
 const cashOf=context=>({cash:context.cash??null,markets:(context.markets??[]).map(m=>[m.market,m.cash]),trigger:context.triggerEvidence??null});
-module.exports={shownSymbols,KEEP,SCHEMA,TYPES,PROTECTIVE,REFERENCE_ORDER,EXTRA_MANDATORY,UNREGISTERED_BYTES,classOf,focusSymbols,reference,sizeFailure,sameInputs,cashOf,sizingCash,detailPart,chunks,combineTradingCosts,shape,report,bound,resultStore,wire,bytes,outBytes,MANDATORY,SUMMARIES,COMPRESS,PINNED,DETAIL_TOOL};
+module.exports={untabled:CT.untabled,shownSymbols,KEEP,SCHEMA,TYPES,PROTECTIVE,REFERENCE_ORDER,EXTRA_MANDATORY,UNREGISTERED_BYTES,classOf,focusSymbols,reference,sizeFailure,sameInputs,cashOf,sizingCash,detailPart,chunks,combineTradingCosts,shape,report,bound,resultStore,wire,bytes,outBytes,MANDATORY,SUMMARIES,COMPRESS,PINNED,DETAIL_TOOL};

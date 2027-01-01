@@ -5,7 +5,7 @@
 // which recorded reviews would be skipped; it cannot show that skipping them was right, nor what later reviews would
 // have decided, so treat its savings as estimates until observation in the app confirms them.
 const {DatabaseSync}=require('node:sqlite');const path=require('node:path');
-const RG=require('../electron/review-gate.cjs');
+const RG=require('../electron/review-gate.cjs');const {untabled}=require('../electron/review-context.cjs');// a Claude review may be stored with tables
 const day=process.argv[2]??new Date(Date.now()+9*3600000).toISOString().slice(0,10);
 const file=process.argv[3]??path.join(process.env.APPDATA??'','Financial Portfolio Manager','portfolio.sqlite');
 const db=new DatabaseSync(file,{readOnly:true});const from=Date.parse(day+'T00:00:00+09:00'),to=from+86400000;
@@ -13,7 +13,7 @@ const config=JSON.parse(db.prepare('SELECT payload FROM automation_settings').ge
 const reviews=new Map(db.prepare('SELECT id,payload FROM reviews').all().map(r=>[r.id,JSON.parse(r.payload)]));
 const cost=new Map();for(const r of db.prepare('SELECT payload FROM ai_calls').all()){const c=JSON.parse(r.payload);if(c.reviewId)cost.set(c.reviewId,(cost.get(c.reviewId)??0)+(c.cost?.micro??0));}
 const events=db.prepare("SELECT name FROM sqlite_master WHERE name='news_events'").get()?db.prepare('SELECT payload FROM news_events').all().map(r=>JSON.parse(r.payload)):[];
-const rows=db.prepare('SELECT id,payload FROM review_contexts').all().map(r=>{const p=JSON.parse(r.payload);const id=p.reviewId??r.id;return {id,context:p.context??p,review:reviews.get(id)};})
+const rows=db.prepare('SELECT id,payload FROM review_contexts').all().map(r=>{const p=JSON.parse(r.payload);const id=p.reviewId??r.id;return {id,context:untabled(p.context??p),review:reviews.get(id)};})
   .filter(r=>r.review&&r.review.timestamp>=from&&r.review.timestamp<to).sort((a,b)=>a.review.timestamp-b.review.timestamp);
 const kst=t=>new Date(t+9*3600000).toISOString().slice(11,16),usd=m=>Math.round(m/1e4)/100;
 let base=null;const out={day,reviews:rows.length,scheduled:0,wouldSkip:0,skippedUSD:0,totalUSD:0,skippedDecisions:{},skippedWithOrders:0,backstops:0,reasons:{},closedMarketRepeats:0};const lines=[];const pending=new Map();

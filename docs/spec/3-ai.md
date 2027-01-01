@@ -919,6 +919,12 @@ order:
 
 **The interval range** (2026-12-17, the planner's ruling on the user's range): once the user saved a range (`context.reviewInterval.range`), the core's interval sentence (`RANGE_FROM`, "a normal cadence of 1–60 minutes …") is sent as `RANGE_TO` ("from reviewInterval.shortest to reviewInterval.longest minutes; reviewInterval.normal is the user’s own …", no numbers, no preference for shorter or longer), and `set_review_interval` has its range description (`TOOL_RANGE`; the same name and parameters). The mark is the part id `interval-range` (no text, after the more-orders part); the record carries the version `… range` and `fingerprint(set,{range:true})`, which adds the id, `RANGE_TO` and `TOOL_RANGE` after everything else (`cb618ac5ee97150a`; several orders `1fb79fab38b13ff9`; with shorts `c7bec4040c0db288` / `e89b9deff72c12cc`). With no range saved every text, version and fingerprint is as before. The Claude dry-run gate (`claudeTradingDryRun`) maps only this variant to its base text: a dry run made with either text counts for both, in both directions, so saving a range asks no new dry run and logs no "Claude dry run advised"; every other change (shorts, several orders, any text) is compared as before. Reviews and dry runs record the fingerprint they sent. The range applies only where a set's core has `RANGE_FROM` (the current set): a replay with the proposed set sends its own text with the range tool description and records the proposed version and fingerprint with no `interval-range` mark (the tool difference there is accepted).
 
+**The tables text** (`TABLES_TEXT`, 2027-01-01): on Claude every review, dry run and replay request carries it after the
+core, in the same block, also when the request holds no table, so the cached text never varies. Its version ends in
+` tables` and its fingerprint adds the text last (`a0f6c85d3b4bdfdf`, several orders `854f02cd53b85e19`, shorts
+`37804fb4fd3be8ee`, both `99717784210abf3a`). A Claude dry run counts only under these, so one made before it asks for a
+new one at the next Start. OpenAI requests, versions and fingerprints are unchanged.
+
 The several-orders fingerprint adds the more-orders part and the eight schema variants with `moreOrders`. The short
 fingerprint (`{short:true}`, B3e) then adds the short part's id and text, so with shorts off both fingerprints are
 unchanged (`1004c642ceabd60d`, `ed412ea0edf116a2` with several orders), and with shorts on they are `5108190b5fb2a210`
@@ -954,8 +960,10 @@ under one text is never counted for another (`:56-58`).
      limits, prices, trigger evidence (plus `EXTRA_MANDATORY`, `:121`);
    - long background sections start as **summaries**, listed in `detailAvailable`, the full text readable with
      `get_context_detail`;
-   - if still over: background sections are **compressed** section by section, then trading-cost rows lose fee
-     breakdowns, then a tighter step, then sections become **references** in `REFERENCE_ORDER` (`:123-125`, first to
+   - if still over, on Claude first: lists are written as **tables** (next points), which loses nothing. Only if that is
+     not enough, and on OpenAI at once: background sections are **compressed** section by section, then trading-cost rows lose fee
+     breakdowns, then on Claude **first pages** (next points), then a tighter step,
+     then sections become **references** in `REFERENCE_ORDER` (`:123-125`, first to
      go: `sectorLeads`, `discovery`, `topStories` … last: `orderFollowUp`, `agentDesk`). A reference of a
      **protective** section (`agentDesk`, `orderFollowUp`, `pendingDecisions`, `waits`, `reviewWatches`,
      `researchGaps`) keeps all its protection and execution state (`KEEP`, `:151-175`);
@@ -966,6 +974,35 @@ under one text is never counted for another (`:56-58`).
      first 6 sectors and the first 4 groups that move together plus any later one about a focus symbol (symbols and
      weight). A list kept this way is not also a focus row. On OpenAI, where the refusal limit is the shaping limit
      (70,000), a context within a few hundred bytes of it could now be refused (R1, 2026-12-16);
+   - **tables** (2027-01-01, Claude only, `context-tables.cjs`, `ai-models.cjs` `contextTables`): `performance` (the note
+     that is the same under several markets is said once, `sharedNote`), then `quotes`, `universe`, `tradingCosts`
+     (`heldSale`, `oneShare`), armed orders, `planByTime.holdings`, `scoutPlan.targets`, price-watch levels, `positionSizing.rows`,
+     `planGap.targets`, `discovery.watchlist` and `positionMemory`, one at a
+     time and only while the request is over its target. A table is `{same, columns, rows}`: `same` holds the fields
+     equal on every row, a name with a dot is a nested field, "-" means the row does not have the field. The first column
+     is the symbol, or the id for an armed order. Over 10 columns it is split into `{tables: [...]}` keyed the same way.
+     Nothing is lost: a list becomes a table only when reading it back gives the same rows and it is smaller. Read back,
+     a row has the same fields and values but maybe in another order, so nothing may compare rows as JSON text. Later steps
+     work on the rows. Armed orders, whole at every size, count in `mandatoryBytes` on Claude. A request within its target
+     and every OpenAI request are as before. The app reads rows everywhere (`untabled`): the client's checks, the dry run's
+     validation, and a stored review replayed on an OpenAI model. The dry run's tools read the whole context, as a review's do;
+   - **first pages** (2027-01-01, Claude only, `context-pages.cjs`), one section at a time while over the target:
+     | Section | First page | Stays whole | Bytes, normal / smaller |
+     |---|---|---|---|
+     | `positionMemory` | `texts`: rationale, thesis, invalidation | `facts`: every record's ids, fills, prices, dates | 5,000 / 2,500 |
+     | `agentDesk` | `notes` | armed orders, triggers | 2,500 / 1,200 |
+     | `scoutPlan` | `texts`: each target's thesis | every target's role and weight | 2,500 / 1,200 |
+     | `planGap` | `targets`, largest gap first | the totals | 1,500 / 700 |
+     | `positionSizing` | `rows` | the risk settings | 1,500 / 700 |
+     | `discovery` | `watchlist`, in its own order | the rest | 900 / 900 |
+
+     Order: stocks named by the trigger, in an open or pending order, under an armed order (nearest to its level first),
+     just sold, then holdings by value, then the rest. `more` = `{rows, of, symbols, read: {section, part, from}}` says what
+     was left out and where it is (`of` counts the whole paged list: for `texts`, the records that have any); the section is kept in the same order for `get_context_detail`, and a page read is
+     logged and counted as a detail read. Nothing is paged that saves under 300 bytes. Never paged: holdings, cash, open
+     orders, limits, guidelines, quotes, the universe, sale estimates of holdings and armed orders;
+   - **last step** (Claude only, after references): `tradingCosts` keeps `oneShare` rows only for stocks held, ordered,
+     triggered, pending or planned, with `more` for the others. They stay in the universe and can be traded;
    - shortening aims below the shaping limit (`reviewByteLimit`, target 0.92) and stops there; the request is sent
      if it is at or under the refusal limit (`reviewRefusalLimit`, Claude 120,000), even when it is still over the
      shaping limit after every step;
@@ -1002,7 +1039,8 @@ under one text is never counted for another (`:56-58`).
 5. Validation never reads the shaped prompt: the position memory and quotes *before* shaping travel beside the request
    (`validationOf`, `automation.cjs:53`, `:775`; `ai-client.cjs:335-337`). The one exception is the list of stocks a decision
    may name: both clients read it from the request they sent (`review-context.cjs` `shownSymbols`), so it is exactly the
-   universe the AI was shown, never wider. A quote, a holding or a watched stock outside that universe cannot be traded.
+   universe the AI was shown, as rows or as a table, never wider. A quote, a holding or
+   a watched stock outside that universe cannot be traded.
    If the universe cannot be read, the decision is refused (`VALIDATION_STATE_INVALID`).
 
 ### 3.3 Field-by-field outline of the trading review context
@@ -1123,7 +1161,7 @@ review still completes.
 |---|---|---|---|---|
 | 1 | Protocol | Tools only in research rounds, only offered tools, ≤12 at once, bounded arguments; the final round must answer. Since S4 a tool request on the final round comes back from both clients flagged (`finalToolUse`), not thrown: the review loop and the scout loop answer each call "no tools in this round: give your answer now" (a script replaced by its stand-in) and make one more final request; a tool request in that one fails as before. run_screen requests are exempt from the clients' size checks (`screenArgs` answers them in words) | `ai-client.cjs` `decide` (`invalid(...)`), same in `anthropic-client.cjs:381-382` | `INVALID_AI_RESPONSE` with the rule → review fails; counts toward the format backoff |
 | 2 | Form | Valid JSON, exactly the expected keys, action/symbol/quantity/credit/loanDate rules of 3.5, symbol inside the universe | `checkDecision` (`ai-client.cjs:195-214`) | `INVALID_AI_RESPONSE`, the rule named with action, symbol, quantity only |
-| 3 | Validation state | The position memory used for checking must be the full list | `validationMemory` (`:103-104`) | `VALIDATION_STATE_INVALID` → review fails |
+| 3 | Validation state | The position memory used for checking must be the full list, and the universe shown must be readable | `validationMemory` (`:103-104`), `shownSymbols` | `VALIDATION_STATE_INVALID` → review fails |
 | 4 | **Incomplete plan** (withheld buy) | An opening (Buy, margin buy or short sale) needs horizon, thesis, invalidation, stop price, horizon days, portfolio impact, at least one evidence item with a source; a target price needs its valuation basis; unverified evidence needs the uncertainty statement. Covers and repayments need only the basic plan | `planGap` (`:94-100`), `checkOrder` (`:134-159`) | Held back (`kind:'plan'`); **one** correction request names the missing field (`research-review.cjs:102-103`); accepted only if then complete |
 | 5 | **Reversal** | An opening within 30 days (`REVERSAL_DAYS`) of a filled exit in the same direction needs a complete `reversal`. A reduction that reverses a recent entry is only flagged (`reversalFlag`), never held back | `position-memory.cjs` `reversalGap`, `enforce` (`:42-62`) | Held back (`kind:'reversal'`); one correction request; checked **again** by the conductor against the full memory after the answer (`automation.cjs:805`) |
 | 6 | Strategy axes | An opening on a horizon/instrument/direction/funding the account does not permit | `strategy-axes.cjs` (via `checkOrder`, `ai-client.cjs:159`, `denied`) | Held back; never re-asked ("never for permission", `:162-163`) |
@@ -1442,7 +1480,7 @@ call's share after release is an open item (project memory "Review cost").
 | `AI_DATA_RETENTION` | "Your Anthropic account is set to keep no data, and this model needs 30-day data retention. Allow it for the workspace in the Claude Console, or choose another model." | not retried; the model is held (1.8) |
 | `AI_REFUSED` | "The model declined this request; no decision was executed." | format (backoff) |
 | `INVALID_AI_RESPONSE` | "The model returned an invalid decision. No order was submitted." | format (backoff) |
-| `VALIDATION_STATE_INVALID` | "The review could not be checked against its position memory, so its decision was not used." | check |
+| `VALIDATION_STATE_INVALID` | "The review could not be checked against its position memory or the stocks it was shown, so its decision was not used." | check |
 | `CONTEXT_TOO_LARGE`, `CONTEXT_MANDATORY_TOO_LARGE`, `CONTEXT_OVER_BUDGET`, `CONTINUATION_OVER_BUDGET` | each says which part was over the app's byte limit and that nothing was sent | size (local) |
 | `AI_CONTEXT_LIMIT` | "The AI provider rejected the request as longer than the model context window." | size (provider) |
 | `STALE_DECISION` | "Settings or account context changed during review. Retry with saved settings." | staleness |

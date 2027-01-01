@@ -22,13 +22,13 @@ test('allowed while the short and cover paths cannot be sent (closed in this tes
   assert.equal(await sent(ALLOWED_PATH_OFF),await sent(offAllowedFalse));assert.doesNotMatch(await sent(ALLOWED_PATH_OFF),/SHORT SELLING/);assert.match(await sent(ON),/SHORT SELLING/);
   // The dry-run gate and the facts in automation: off while the paths are closed, whatever the switch says.
   const {Automation}=require('../electron/automation.cjs');const a=Object.create(Automation.prototype);a.config={scope:'kis'};a.shortsEnabled=()=>true;a.live={creditApproved:()=>true};assert.equal(a.shortFactsInForce(),false);
-  a.completedClaudeDryRun=()=>({instructions:{fingerprint:'1004c642ceabd60d'}});assert.ok(a.claudeTradingDryRun(),'today\'s dry run keeps counting');
+  a.completedClaudeDryRun=()=>({instructions:{fingerprint:RI.fingerprint(undefined,{tables:true})}});assert.ok(a.claudeTradingDryRun(),'today\'s dry run keeps counting');
   withPathsOpen(()=>{assert.equal(a.shortFactsInForce(),true);assert.equal(a.claudeTradingDryRun(),null,'with the paths open: a new dry run');});
 }));
 test('shorts on: both paths open in the code; the switch alone decides whether the review is told about shorts',()=>{
   const CP=require('../electron/credit-paths.cjs');assert.equal(CP.shortPathsOpen(),true);assert.equal(CP.shortPathsOpen({approved:true}),true);
   const {Automation}=require('../electron/automation.cjs');const a=Object.create(Automation.prototype);a.config={scope:'kis'};a.live={creditApproved:()=>false};
-  a.shortsEnabled=()=>false;assert.equal(a.shortFactsInForce(),false,'switch off: as 1.5.74');a.completedClaudeDryRun=()=>({instructions:{fingerprint:'1004c642ceabd60d'}});assert.ok(a.claudeTradingDryRun(),'switch off: the 1.5.74 dry run keeps counting');
+  a.shortsEnabled=()=>false;assert.equal(a.shortFactsInForce(),false,'switch off: as 1.5.74');a.completedClaudeDryRun=()=>({instructions:{fingerprint:RI.fingerprint(undefined,{tables:true})}});assert.ok(a.claudeTradingDryRun(),'switch off: the 1.5.74 dry run keeps counting');
   a.shortsEnabled=()=>true;assert.equal(a.shortFactsInForce(),true,'switch on: in force');assert.equal(a.claudeTradingDryRun(),null,'switch on: one new dry run');
 });
 test('the off pin: both fingerprints, versions and the text exactly as before; on: the short part after CREDIT, its own versions and fingerprints',()=>{
@@ -69,11 +69,11 @@ function harness(){require('./fixtures/order-book.cjs');const {Automation}=requi
 test('a Claude dry run counts only for the instructions in force: switching shorts on asks a new one, and Start is refused until then',()=>{
   const M=require('../electron/ai-models.cjs');M.setClaudeTradingForTests(true);try{const a=harness();let shorts=false;a.shortFactsInForce=()=>shorts;
     const use=fp=>{a.completedClaudeDryRun=()=>record(fp);return a.claudeTradingDryRun();};
-    assert.ok(use('1004c642ceabd60d'));assert.ok(use('ed412ea0edf116a2'));assert.equal(use('5108190b5fb2a210'),null,'off: a short dry run does not count');
-    shorts=true;assert.equal(use('1004c642ceabd60d'),null,'shorts on: the off dry run no longer counts');assert.equal(use('ed412ea0edf116a2'),null);
-    assert.ok(use('5108190b5fb2a210'));assert.ok(use('b28c18f472365dab'));
-    a.completedClaudeDryRun=()=>record('ed412ea0edf116a2');assert.throws(()=>a.configure({openaiModel:'claude-opus-5-5',claudeTradingConfirmed:true,enabled:true}),/CLAUDE_TRADING_DRY_RUN/,'Start is refused');
-    a.completedClaudeDryRun=()=>record('b28c18f472365dab');a.configure({openaiModel:'claude-opus-5-5',claudeTradingConfirmed:true});a.configure({enabled:true,autoSubmit:true});assert.equal(a.config.enabled,true,'with a dry run under the short text: Start goes through');
+    assert.ok(use('a0f6c85d3b4bdfdf'));assert.ok(use('854f02cd53b85e19'));assert.equal(use('37804fb4fd3be8ee'),null,'off: a short dry run does not count');
+    shorts=true;assert.equal(use('a0f6c85d3b4bdfdf'),null,'shorts on: the off dry run no longer counts');assert.equal(use('854f02cd53b85e19'),null);
+    assert.ok(use('37804fb4fd3be8ee'));assert.ok(use('99717784210abf3a'));
+    a.completedClaudeDryRun=()=>record('854f02cd53b85e19');assert.throws(()=>a.configure({openaiModel:'claude-opus-5-5',claudeTradingConfirmed:true,enabled:true}),/CLAUDE_TRADING_DRY_RUN/,'Start is refused');
+    a.completedClaudeDryRun=()=>record('99717784210abf3a');a.configure({openaiModel:'claude-opus-5-5',claudeTradingConfirmed:true});a.configure({enabled:true,autoSubmit:true});assert.equal(a.config.enabled,true,'with a dry run under the short text: Start goes through');
   }finally{M.setClaudeTradingForTests(false);}
 });
 // The context fields, from readings already held (no KIS read for the context).
@@ -156,10 +156,10 @@ test('the dry-run gate follows the instructions the scope\'s context gets: Korea
     const contexts={kis:open=>({environment:'kis',universe:[],positions:{},productRisk:kr(open)}),both:open=>({environment:'kis-combined',universe:[],positions:{},markets:[{market:'KR',productRisk:kr(open)},{market:'US'}]}),
       us:()=>({environment:'kis',market:'US',universe:[],positions:{}}),paper:()=>({environment:'local-paper',universe:[],positions:{}})};
     for(const scope of ['kis','both','us','paper'])for(const inForce of [false,true]){const a=harness();a.configure({scope});a.shortFactsInForce=()=>inForce;
-      const want=RI.record(contexts[scope](inForce)).fingerprint,other=want==='1004c642ceabd60d'?'5108190b5fb2a210':'1004c642ceabd60d';
+      const want=RI.record(contexts[scope](inForce),undefined,{tables:true}).fingerprint,off=RI.fingerprint(undefined,{tables:true}),other=want===off?RI.fingerprint(undefined,{short:true,tables:true}):off;
       a.completedClaudeDryRun=()=>record(want);assert.ok(a.claudeTradingDryRun(),`${scope}, in force ${inForce}: the dry run under the context's own text counts`);
       a.completedClaudeDryRun=()=>record(other);assert.equal(a.claudeTradingDryRun(),null,`${scope}, in force ${inForce}: another text does not`);
-      assert.equal(want,inForce&&['kis','both'].includes(scope)?'5108190b5fb2a210':'1004c642ceabd60d',`${scope} ${inForce}`);}
+      assert.equal(want,inForce&&['kis','both'].includes(scope)?'37804fb4fd3be8ee':'a0f6c85d3b4bdfdf',`${scope} ${inForce}`);}
   }finally{M.setClaudeTradingForTests(false);}
 });
 test('the review step itself: a Korean review\'s context carries each short\'s coverStop while the facts are in force, and none otherwise',async()=>{

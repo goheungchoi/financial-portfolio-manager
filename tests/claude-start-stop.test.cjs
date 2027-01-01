@@ -14,15 +14,18 @@ function harness(){const db=new DatabaseSync(':memory:');
   a.configure({scope:'kis',provider:'openai',shareKisWithOpenAI:true,shareKisWithAnthropic:true,openaiModel:'gpt-6-sol',reasoningEffort:'medium',anthropicUnlimitedCalls:true,anthropicUnlimitedBudget:true});
   a.providerStatus={aiConnected:true,openaiConnected:true,anthropicConnected:true};return a;}
 // On Claude Opus 5.5 and running, with a dry run that counts at the switch.
-function onClaude(){const a=harness();a.completedClaudeDryRun=()=>record(RI.fingerprint());
+function onClaude(){const a=harness();a.completedClaudeDryRun=()=>record(RI.fingerprint(undefined,{tables:true}));
   a.configure({openaiModel:'claude-opus-5-5',claudeTradingConfirmed:true,enabled:true,autoSubmit:true});
   const stopped=[];a.live={stop:()=>stopped.push('KR'),getState:()=>({})};a.usLive={stop:()=>stopped.push('US'),getState:()=>({})};return {a,stopped};}
 
 test('fix 2: the several-orders fingerprint counts as well as the single-order one; an older one does not',()=>{
   const a=harness();const use=r=>{a.completedClaudeDryRun=()=>r;return a.claudeTradingDryRun();};
   assert.equal(RI.fingerprint(undefined,{orders:true}),'ed412ea0edf116a2');assert.equal(RI.fingerprint(),'1004c642ceabd60d');
-  assert.ok(use(record('ed412ea0edf116a2')),'a several-orders dry run under today\'s text');
-  assert.ok(use(record('1004c642ceabd60d')),'a single-order dry run');
+  // The tables text (2027-01-01) is part of every Claude request, so a dry run made before it no longer counts.
+  assert.equal(use(record('1004c642ceabd60d')),null);assert.equal(use(record('ed412ea0edf116a2')),null);
+  assert.equal(RI.fingerprint(undefined,{orders:true,tables:true}),'854f02cd53b85e19');assert.equal(RI.fingerprint(undefined,{tables:true}),'a0f6c85d3b4bdfdf');
+  assert.ok(use(record('854f02cd53b85e19')),'a several-orders dry run under today\'s text');
+  assert.ok(use(record('a0f6c85d3b4bdfdf')),'a single-order dry run');
   // Risk-off text ('review 2026-11-25', the user's "Yes, both with dry run"): a dry run under 'review 2026-11-24' no longer
   // counts, so Start on Claude asks for a new one once after the update.
   assert.equal(use(record('bdfca4388d263737')),null,'a 2026-11-24 single-order dry run');assert.equal(use(record('ecd1189f47a389f2')),null,'a 2026-11-24 several-orders dry run');
@@ -39,7 +42,7 @@ test('fix 2: the switch to Claude saves with a several-orders dry run on record;
   M.setClaudeTradingForTests(true);try{const old=harness();old.completedClaudeDryRun=()=>record('ecd1189f47a389f2');
     assert.throws(()=>old.configure({openaiModel:'claude-opus-5-5',claudeTradingConfirmed:true}),/CLAUDE_TRADING_DRY_RUN/);assert.notEqual(old.config.openaiModel,'claude-opus-5-5');
     assert.throws(()=>old.configure({openaiModel:'claude-opus-5-5',claudeTradingConfirmed:true,enabled:true,autoSubmit:true}),/CLAUDE_TRADING_DRY_RUN/);assert.notEqual(old.config.enabled,true);}finally{M.setClaudeTradingForTests(false);}
-  M.setClaudeTradingForTests(true);try{const a=harness();a.completedClaudeDryRun=()=>record('ed412ea0edf116a2');
+  M.setClaudeTradingForTests(true);try{const a=harness();a.completedClaudeDryRun=()=>record('854f02cd53b85e19');
     a.configure({openaiModel:'claude-opus-5-5',claudeTradingConfirmed:true});assert.equal(a.config.openaiModel,'claude-opus-5-5');
     a.configure({enabled:true,autoSubmit:true});assert.equal(a.config.enabled,true,'Start\'s save goes through');}finally{M.setClaudeTradingForTests(false);}
   // automation.cjs: the Review F1 advice is shown when claudeTradingDryRun() is null, so it follows fix 2.

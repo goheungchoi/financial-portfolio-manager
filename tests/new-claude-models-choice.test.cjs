@@ -19,7 +19,7 @@ function world({db=new DatabaseSync(':memory:'),request,config=true}={}){const o
   return {a,db,ops,logs,alerts};}
 // A completed dry run of the current instructions on this account, as the app stores it.
 let n=0;function dryRun(db,model,extra={}){const id='d'+(++n),ts=Date.now()-1000+n;
-  db.prepare('INSERT INTO dry_runs VALUES(?,?,?)').run(id,ts,JSON.stringify({id,timestamp:ts,mode:'review',summary:{account:{key:'acct',label:'KIS live'}},review:{model,decision:{action:'Hold'},calls:1,costUSD:0.3,measurement:{totals:{costUSD:0.3},requests:[{answerForm:'enforced'}]},instructions:{version:RI.INSTRUCTIONS_VERSION,fingerprint:RI.fingerprint()},...extra}}));
+  db.prepare('INSERT INTO dry_runs VALUES(?,?,?)').run(id,ts,JSON.stringify({id,timestamp:ts,mode:'review',summary:{account:{key:'acct',label:'KIS live'}},review:{model,decision:{action:'Hold'},calls:1,costUSD:0.3,measurement:{totals:{costUSD:0.3},requests:[{answerForm:'enforced'}]},instructions:{version:RI.INSTRUCTIONS_VERSION,fingerprint:RI.fingerprint(undefined,{tables:true})},...extra}}));
   db.prepare('INSERT INTO ai_calls VALUES(?,?,?)').run(id+'-c','2026-12-24',JSON.stringify({reviewId:id,model,kind:'dry-run',status:'completed',usage:{inputTokens:1},accountedMicro:300000}));return id;}
 
 test('M3: who may use which Claude model: both Opus models for every agent, Sonnet 5.6 for all but trading, Haiku for compacting; the screens list the same',async()=>{

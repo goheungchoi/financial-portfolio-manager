@@ -72,6 +72,8 @@ const researchFollowUpLimit=(model,firstBytes)=>onClaude(model)?CLAUDE_FOLLOW_UP
 // in 19 of 27 reviews when it was shortened).
 const CLAUDE_CONTEXT_KEEP=Object.freeze(['performance']);
 const contextKeep=model=>onClaude(model)?CLAUDE_CONTEXT_KEEP:[];
+// Whether a first request may hold tables (context-tables.cjs): on Claude, whose instructions say how to read them.
+const contextTables=model=>onClaude(model);
 function reservation(config,context={},options={}){const input=options.continuation??[{role:'user',content:JSON.stringify(context)}];const bytes=Buffer.byteLength(JSON.stringify(input));if(bytes>(options.maxBytes??70000))throw new Error('CONTEXT_TOO_LARGE');return reservationAt(config,bytes,options.kind);}
 // B3: Claude's output cap per agent (thinking counts toward it): the decision and the scout 32,000; condensing 16,000 (it
 // hit 4,096 on GPT-6 Luna with no reasoning); the narrative and reflection 8,000. OpenAI keeps its own (settings()).
@@ -126,4 +128,4 @@ function budgetExceeded(config,usage,reserve,reflection=false){const calls=refle
 // The code reads the decision maker through decisionMaker: 'ai', 'rules' or 'external'.
 // Exactly the stored value the old comparisons accepted: 'openai' is the AI; any other value is not (as before).
 const decisionMaker=config=>{const p=config?.provider;return p==='openai'?'ai':p==='local'?'rules':p==='external'?'external':null;};
-module.exports={keepsConversation:onClaude,displayName,modelNames,mayServe,claudeTradingNames,decisionMaker,contextKeep,CLAUDE_CONTEXT_KEEP,orderCeiling,WORST_ANSWER,FURTHER_ORDER_TOKENS,ANSWER_RESERVE,CLAUDE_TRADING_MODELS,ratesFor,reviewByteLimit,reviewRefusalLimit,researchFollowUpLimit,MODELS,vendorOf,assertTradingModel,CLAUDE_TRADING_ENABLED,claudeTradingEnabled,setClaudeTradingForTests,settings,reservation,reservationAt,CLAUDE_OUTPUT,outputCap,usageEstimate,normalizeUsage,costDetails,budgetExceeded};
+module.exports={contextTables,keepsConversation:onClaude,displayName,modelNames,mayServe,claudeTradingNames,decisionMaker,contextKeep,CLAUDE_CONTEXT_KEEP,orderCeiling,WORST_ANSWER,FURTHER_ORDER_TOKENS,ANSWER_RESERVE,CLAUDE_TRADING_MODELS,ratesFor,reviewByteLimit,reviewRefusalLimit,researchFollowUpLimit,MODELS,vendorOf,assertTradingModel,CLAUDE_TRADING_ENABLED,claudeTradingEnabled,setClaudeTradingForTests,settings,reservation,reservationAt,CLAUDE_OUTPUT,outputCap,usageEstimate,normalizeUsage,costDetails,budgetExceeded};

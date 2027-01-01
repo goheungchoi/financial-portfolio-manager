@@ -43,11 +43,13 @@ function outcomeAll(decision,day,closesOf,benchmarkOf){
 const brief=d=>d?{action:d.action,symbol:d.symbol||null,quantity:d.quantity||0,...(Array.isArray(d.moreOrders)&&d.moreOrders.length?{more:d.moreOrders.map(o=>({action:o.action,symbol:o.symbol,quantity:o.quantity}))}:{})}:null;
 // The further orders a replay asks for: what the saved review asked for (its context's ordersPerReview), never more.
 const replayOrders=context=>Number.isInteger(context?.ordersPerReview)&&context.ordersPerReview>1?context.ordersPerReview:1;
+// A saved context whose stocks can be read, as rows or as the table it was sent with.
+const readable=context=>{try{require('./review-context.cjs').shownSymbols(context);return true;}catch{return false;}};
 // Picks recent reviews with a saved context; logged contexts from before saving began are used when they parse, marked approximate.
 function candidates({reviews,store,events,from,to,limit}){
   const out=[];for(const r of reviews){const day=new Date(r.timestamp+9*3600000).toISOString().slice(0,10);if(from&&day<from||to&&day>to)continue;if(!require('./decision-names.cjs').isAi(r.provider))continue;
     let context=store.context(r.id),approximate=false;if(!context){const logged=events.find(e=>e.runId===r.id&&e.title==='Supplied context');try{context=logged?JSON.parse(logged.body):null;approximate=Boolean(context);}catch{context=null;}}
-    if(context&&Array.isArray(context.universe))out.push({review:r,day,context,approximate});if(out.length>=limit)break;}
+    if(readable(context))out.push({review:r,day,context,approximate});if(out.length>=limit)break;}
   return out;
 }
 function summarize(rows){
@@ -97,6 +99,7 @@ function claudeSummary(rows,{estimate=null,stopped=null,capMicro=null,claudeSide
 // Each row records the text of each side (instruction rewrite design 6): the set's version and the parts its context was
 // given, and which context fields the replay filled, so a run is never read as a comparison of something it was not.
 // The version is the one the side's context carries (M-7 (c): a several-order context has the orders version).
-function textOf(pick,variant){const RI=require('./review-instructions.cjs');const side=(context,set)=>({version:RI.record(context,set).version,parts:RI.partsFor(context)});
-  return {instructions:{baseline:side(pick.context),variant:side(applyVariant(pick.context,variant),variant.proposedText?'proposed':undefined)},...(pick.filled?{filled:pick.filled}:{})};}
+// A side on Claude is always sent the tables text.
+function textOf(pick,variant,model=null){const RI=require('./review-instructions.cjs');const side=(context,set,m)=>({version:RI.record(context,set,{tables:require('./ai-models.cjs').contextTables(m)}).version,parts:RI.partsFor(context)});
+  return {instructions:{baseline:side(pick.context,undefined,model),variant:side(applyVariant(pick.context,variant),variant.proposedText?'proposed':undefined,variant.model??model)},...(pick.filled?{filled:pick.filled}:{})};}
 module.exports={ReplayStore,applyVariant,textOf,outcome,outcomeAll,symbolsOf,replayOrders,candidates,summarize,brief,LIMITS,HORIZON,EST,estimateMicro,claudeSummary,markdown,newId:()=>'R-'+randomUUID().slice(0,6)};

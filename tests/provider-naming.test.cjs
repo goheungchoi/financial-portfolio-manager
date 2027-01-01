@@ -58,7 +58,8 @@ test('pins: the start token of a fixed configuration and each client\'s request 
   // The risk-off text ('review 2026-11-25.5') changed the instructions both bodies carry: the pins taken before it were
   // openai dfc4223814d360cb, claude 6c2985ba7acc7046; ai-models-vendor and claude-context-cache put the sentence back and
   // still compare every other byte.
-  assert.deepEqual(await PINS.requestBodies(ROOT),{openai:'6d2c5bb8afd04b56',claude:'f8e789d30495ba9d'});// '.5': 6407cebba47f82f7 / 133b748182fa30eb before; '.4': 1f80fff93c755c6a / c5984315b1712590 before; '.3': 5edbc9cef56a995e / 6e179352ff3af321 before; '.2': eecdf1e0b7ea608a / 8f6cd7b5692119ff before
+  assert.deepEqual(await PINS.requestBodies(ROOT),{openai:'6d2c5bb8afd04b56',claude:'6980000e703d1371'});// claude: the tables text (2027-01-01), f8e789d30495ba9d before; openai unchanged
+  // '.5': 6407cebba47f82f7 / 133b748182fa30eb before; '.4': 1f80fff93c755c6a / c5984315b1712590 before; '.3': 5edbc9cef56a995e / 6e179352ff3af321 before; '.2': eecdf1e0b7ea608a / 8f6cd7b5692119ff before
 });
 // ---- P2: the settings read through true-named accessors; one source for "which company" on every screen.
 test('P2: decisionMaker reads the stored setting exactly as the old comparisons did; nothing compares the setting with "openai" any more',()=>{

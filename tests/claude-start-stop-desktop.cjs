@@ -13,7 +13,7 @@ const {app,dialog}=require('electron');const fs=require('node:fs');const path=re
 if(!process.env.PORTFOLIO_SMOKE_DATA)throw new Error('Isolated UI data directory required');
 app.setPath('userData',process.env.PORTFOLIO_SMOKE_DATA);
 const output=process.env.PORTFOLIO_REPORT_DIR??path.resolve('artifacts/claude-start-stop-desktop');fs.mkdirSync(output,{recursive:true});
-const RI=require('../electron/review-instructions.cjs');const ORDERS_FP=RI.fingerprint(undefined,{orders:true}),OLD_FP='d50342a570a47586';
+const RI=require('../electron/review-instructions.cjs');const ORDERS_FP=RI.fingerprint(undefined,{orders:true,tables:true}),OLD_FP='d50342a570a47586';
 const SENTENCE='Trading on Claude Opus 5.5 needs a dry run on this version first: Dashboard → Dry run → Claude Opus 5.5.';
 const ACCOUNT='claude-start-fixture';const dbFile=path.join(process.env.PORTFOLIO_SMOKE_DATA,'portfolio.sqlite');
 const {DatabaseSync}=require('node:sqlite');

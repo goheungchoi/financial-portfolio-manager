@@ -74,7 +74,7 @@ test('4: turning short selling on while auto trading runs on Claude is refused; 
     runs=false;assert.equal(a.shortsSwitchRefusal({was:false,next:true}),null,'stopped: Start then asks the dry run');runs=true;
     vendor='openai';assert.equal(a.shortsSwitchRefusal({was:false,next:true}),null,'OpenAI: no dry-run gate');}finally{AM.decisionMaker=was;}
   // Off again: the fingerprints in force are those without shorts, so the dry run made without shorts counts.
-  const b=Object.create(Automation.prototype);b.config={scope:'kis'};b.live={creditApproved:()=>false};b.completedClaudeDryRun=()=>({instructions:{fingerprint:'1004c642ceabd60d'}});
+  const b=Object.create(Automation.prototype);b.config={scope:'kis'};b.live={creditApproved:()=>false};b.completedClaudeDryRun=()=>({instructions:{fingerprint:require('../electron/review-instructions.cjs').fingerprint(undefined,{tables:true})}});
   b.shortsEnabled=()=>true;assert.equal(b.claudeTradingDryRun(),null,'on: one new dry run');b.shortsEnabled=()=>false;assert.ok(b.claudeTradingDryRun(),'off again: the earlier dry run counts');
   const fs=require('fs'),path=require('path');const main=fs.readFileSync(path.join(__dirname,'..','electron','main.cjs'),'utf8');assert.match(main,/const refused=automation\.shortsSwitchRefusal\(\{was:exposure\.policy\(account\)\.short\.enabled===true,next:value\.short\.enabled===true\}\);if\(refused\)throw new Error\(refused\);/);
   assert.match(fs.readFileSync(path.join(__dirname,'..','src','ShortLeverage.tsx'),'utf8'),/CLAUDE_SHORTS_RUNNING:'Nothing was saved. Stop auto trading first: turning short selling on changes what Claude is sent, so Start asks one new dry run\.'/);

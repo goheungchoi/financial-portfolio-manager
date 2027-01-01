@@ -637,10 +637,12 @@ class Automation {
         const dryOrders=this.ordersFor(override??this.agentModel('trading'));if(dryOrders>1)context.ordersPerReview=dryOrders;
         // Item 12 step 1: shaped with the dry run's own model's limit and kept sections, as a review would be.
         const dryModel=override??this.agentModel('trading'),dryM=require('./ai-models.cjs');
-        const shapedDry=require('./review-context.cjs').shape(require('./token-saver.cjs').compact(context),{limit:dryM.reviewByteLimit({},dryModel),refuse:dryM.reviewRefusalLimit({},dryModel),keep:dryM.contextKeep(dryModel)});const dryValidation=validationOf(context);
+        const shapedDry=require('./review-context.cjs').shape(require('./token-saver.cjs').compact(context),{limit:dryM.reviewByteLimit({},dryModel),refuse:dryM.reviewRefusalLimit({},dryModel),keep:dryM.contextKeep(dryModel),tables:dryM.contextTables(dryModel)});const dryValidation=validationOf(context);
         const size={...shapedDry.report,mandatoryBytes:shapedDry.mandatoryBytes,steps:shapedDry.steps,detailAvailable:shapedDry.context.detailAvailable??[]};
         this.log(id,'System','Review size',JSON.stringify({dryRun:true,...size}));
-        const providerContext=shapedDry.context;const transcript=[],requests=[];
+        // readContext: what the tools and everything else here read. On Claude the sent context may hold tables and first pages,
+        // so it is the whole context, as in a live review.
+        const providerContext=shapedDry.context,readContext=dryM.contextTables(dryModel)?context:providerContext;const transcript=[],requests=[];
         const trace=()=>({size,requests,transcript,detailReads:transcript.filter(t=>t.title.startsWith('Context detail')).map(t=>t.title.replace(/^Context detail · /,'')+' → '+t.body),condensed:transcript.filter(t=>t.title==='Research context condensed').map(t=>t.body)});
         // A refused request (Claude refused-request design 1): the first refused call's local record goes with the failed
         // dry run for the Dry-run panel; the console line carries its status, type and request id, never the message.
@@ -653,7 +655,7 @@ class Automation {
         const read=this.discovery?{...(this.discovery.research?{get_company_research:args=>this.discovery.research(args)}:{}),...(this.discovery.marketOverview?{get_market_overview:()=>this.discovery.marketOverview()}:{}),screen_market:args=>this.discovery.screen_market(args),search_securities:args=>this.discovery.search_securities(args),update_watchlist:noop('update_watchlist')}:null;
         // Every desk tool is a no-op except run_screen (and the older compute), which only read prices; in a dry run live()
         // uses the review's own quotes and reads nothing from KIS.
-        const desk=providerContext.agentDesk?(()=>{const real=this.deskActions(watchScope,providerContext,id,()=>{},null,{dryRun:true});return Object.fromEntries(Object.keys(real).map(k=>[k,k==='compute'||k==='run_screen'?real[k]:noop(k)]));})():null;
+        const desk=readContext.agentDesk?(()=>{const real=this.deskActions(watchScope,readContext,id,()=>{},null,{dryRun:true});return Object.fromEntries(Object.keys(real).map(k=>[k,k==='compute'||k==='run_screen'?real[k]:noop(k)]));})():null;
         const model=override??this.agentModel('trading');const models=require('./ai-models.cjs');let calls=0;const callIds=[];
         // Hourly cache, stage B: the dry run sends the one-hour form on Claude, so it proves what reviews will send.
         const request=async options=>{options={...options,...model,validation:dryValidation,...(dryOrders>1?{moreOrders:dryOrders-1}:{})};if(this.vendorOf(model.openaiModel)==='anthropic')options={...options,cacheHour:true};
@@ -665,12 +667,12 @@ class Automation {
           catch(error){require('./ai-accounting.cjs').settle(this.db,'ai_usage',day,callId,error,'failed-or-uncertain');throw error;}};
         // Condensing uses the routine model as a live review does (accounted as kind compact under this dry run's id).
         const log=(kind,title,body)=>{transcript.push({at:new Date().toISOString(),kind,title,body:String(body).slice(0,4000)});this.log(id,kind,title,String(body));};
-        let r;try{r=await require('./research-review.cjs').researchReview({context:providerContext,model,detail:shapedDry.detail,watched:watchedIn(this.discovery,providerContext),wrap:null,evidence:this.evidence,discovery:providerContext.discovery?.enabled?read:null,setInterval:noop('set_review_interval'),setWatch:noop('set_review_watch'),actions:desk,log,compact:require('./ai-models.cjs').decisionMaker(this.config)!=='ai'?null:payload=>this.compactResearch(id,payload),request});}
+        let r;try{r=await require('./research-review.cjs').researchReview({context:readContext,model,detail:shapedDry.detail,watched:watchedIn(this.discovery,readContext),wrap:null,evidence:this.evidence,discovery:readContext.discovery?.enabled?read:null,setInterval:noop('set_review_interval'),setWatch:noop('set_review_watch'),actions:desk,log,compact:require('./ai-models.cjs').decisionMaker(this.config)!=='ai'?null:payload=>this.compactResearch(id,payload),request});}
         catch(error){throw failed(error);}
         const micro=this.db.prepare('SELECT payload FROM ai_calls').all().map(row=>JSON.parse(row.payload)).filter(p=>p.reviewId===id).reduce((sum,p)=>sum+(p.accountedMicro??p.estimatedMicro??0),0);
         // Claude trading D-1: what made this dry run (the app version, the instruction set and fingerprint of its
         // context, and the form of its final answer), so the trading gate can ask for a new one after a text or schema change.
-        const measurement=dryRunMeasurement(this.db,id);let instructions=null;try{instructions=require('./ai-client.cjs').instructions(providerContext);}catch{}
+        const measurement=dryRunMeasurement(this.db,id);let instructions=null;try{instructions=require('./ai-client.cjs').instructions(require('./review-context.cjs').untabled(providerContext),undefined,{tables:require('./ai-models.cjs').contextTables(model)});}catch{}
         review={model:model.openaiModel,vendor:require('./decision-names.cjs').vendorOfModel(model.openaiModel),effort:model.reasoningEffort,decision:r.decision,usage:r.usage??null,research:r.metrics??null,calls,costUSD:Math.round(micro)/1e6,measurement,appVersion:this.appVersion(),instructions,answerForm:measurement?.requests?.at(-1)?.answerForm??null,tools:transcript.filter(t=>/request/i.test(t.title)).map(t=>t.title+': '+t.body.slice(0,120)),...trace()};
       }
       const record={id,timestamp:Date.now(),mode,summary,...(review?{review}:{})};
@@ -1561,7 +1563,7 @@ class Automation {
         if(EVIDENCE_TRIGGERS.includes(trigger)&&this.triggerEvidence)this.restoreEvents(this.watchScope(),this.triggerEvidence);throw new Error('CLAUDE_FIRST_REVIEW_PENDING');}
       // Review F1: after an update whose instructions differ from those of the last Claude dry run, reviewing goes on; one
       // Journal line and one alert (once per instruction fingerprint in a run) advise a new dry run.
-      try{const fp=require('./review-instructions.cjs').fingerprint(undefined,{short:this.instructionsShort()});if(this.claudeAdviceShown!==fp&&!this.claudeTradingDryRun(this.agentModel('trading').openaiModel)){this.claudeAdviceShown=fp;const text='The review instructions changed in this version; a Claude dry run on it is advised (Dashboard → Dry run).';
+      try{const fp=require('./review-instructions.cjs').fingerprint(undefined,{short:this.instructionsShort(),tables:true});if(this.claudeAdviceShown!==fp&&!this.claudeTradingDryRun(this.agentModel('trading').openaiModel)){this.claudeAdviceShown=fp;const text='The review instructions changed in this version; a Claude dry run on it is advised (Dashboard → Dry run).';
         this.log(randomUUID(),'System','Claude dry run advised',text);try{this.notify?.('claude-dry-run-advised',text);}catch{}}}catch{}}
     // The evidence that started this review, captured before anything is awaited: a later trigger replaces
     // this.triggerEvidence, and a review that fails before its context is built (account data) still puts it back.
@@ -1631,7 +1633,7 @@ class Automation {
         // Item 12 step 1: the trading model's first-request limit and the sections it keeps whole (on Claude, 80,000 and
         // performance; on OpenAI, 70,000 and none, as before). A1 (2026-12-09): shortened toward that limit, refused only
         // over the refusal limit (on Claude 120,000; on OpenAI the same 70,000).
-        const shaped=require('./review-context.cjs').shape(providerContext,{limit:require('./ai-models.cjs').reviewByteLimit({},selected),refuse:require('./ai-models.cjs').reviewRefusalLimit({},selected),keep:require('./ai-models.cjs').contextKeep(selected)});providerContext=shaped.context;const detail=shaped.detail;
+        const shaped=require('./review-context.cjs').shape(providerContext,{limit:require('./ai-models.cjs').reviewByteLimit({},selected),refuse:require('./ai-models.cjs').reviewRefusalLimit({},selected),keep:require('./ai-models.cjs').contextKeep(selected),tables:require('./ai-models.cjs').contextTables(selected)});providerContext=shaped.context;const detail=shaped.detail;
         this.log(id,'System','Review size',JSON.stringify({...shaped.report,mandatoryBytes:shaped.mandatoryBytes,steps:shaped.steps}));
         if(!shaped.fits){const failure=require('./review-context.cjs').sizeFailure(shaped,{stage:'first request'});this.saveSizeFailure(id,failure,{report:{...shaped.report,mandatoryBytes:shaped.mandatoryBytes},steps:shaped.steps,input:providerContext});throw failure;}
         this.replays.saveContext(id,providerContext);firstRequest=providerContext;
@@ -1673,7 +1675,7 @@ class Automation {
       {const PG=require('./plan-gap.cjs');const missing=PG.missingVerdicts(context,result.decision);const issues=PG.verdictIssues(context,result.decision,{earlier:this.verdictsToday()});if(missing.length||issues.length)this.log(id,'System','Plan verdicts incomplete',[missing.length?`No verdict on ${missing.join(', ')}.`:'',...issues].filter(Boolean).join(' '));}
       if(result.decision.scoutBrief){const {scoutBrief,...decision}=result.decision;result={...result,decision};if(context.scoutBrief){const value=this.briefScout(watchScope,scoutBrief,id);this.log(id,'Tool','Scout brief',JSON.stringify({brief:scoutBrief,result:value}));}}
       const contextEvidence={guidelines:this.config.guidelines,environment:context.environment,marketSession:context.marketSession??null,quote:context.quotes.find(q=>q.symbol===result.decision.symbol)??null,position:context.positions?.[result.decision.symbol]??null,emergency:context.emergency.active,reviewedLessons:context.reviewedLessons,lessonIds};
-      const recorded={model:result.model??null,contextEvidence,id,timestamp:Date.now(),scope:this.config.scope,account:this.accountTag(),trigger,provider:require('./decision-names.cjs').decisionMakerOf(result.provider),...(require('./decision-names.cjs').isAi(result.provider)?(v=>v?{vendor:v}:{})(['openai','anthropic'].includes(result.vendor)?result.vendor:require('./decision-names.cjs').vendorOfModel(result.model)):{}),...(require('./decision-names.cjs').isAi(result.provider)?{instructions:require('./ai-client.cjs').instructions(context)}:{}),...(context.reviewScope?{reviewScope:context.reviewScope.kind}:{}),alerts:this.alertTag(),...reviewSymbols(context,result.decision),decision:result.decision,proposalId:null,orderId:null,usage:result.usage??null,research:result.metrics??null,...((u=>u?{formulaUse:u}:{})((()=>{try{return formulaUse?.summary(result.decision)??null;}catch{return null;}})()))};
+      const recorded={model:result.model??null,contextEvidence,id,timestamp:Date.now(),scope:this.config.scope,account:this.accountTag(),trigger,provider:require('./decision-names.cjs').decisionMakerOf(result.provider),...(require('./decision-names.cjs').isAi(result.provider)?(v=>v?{vendor:v}:{})(['openai','anthropic'].includes(result.vendor)?result.vendor:require('./decision-names.cjs').vendorOfModel(result.model)):{}),...(require('./decision-names.cjs').isAi(result.provider)?{instructions:require('./ai-client.cjs').instructions(context,undefined,{tables:require('./ai-models.cjs').contextTables(result.model)})}:{}),...(context.reviewScope?{reviewScope:context.reviewScope.kind}:{}),alerts:this.alertTag(),...reviewSymbols(context,result.decision),decision:result.decision,proposalId:null,orderId:null,usage:result.usage??null,research:result.metrics??null,...((u=>u?{formulaUse:u}:{})((()=>{try{return formulaUse?.summary(result.decision)??null;}catch{return null;}})()))};
       this.db.prepare('INSERT INTO reviews VALUES(?,?)').run(id,JSON.stringify(recorded));
       // A completed review answers the watchlist alert trial's open alerts on the symbols it assessed.
       if(this.trialRunning())try{this.alertTrial.answered({reviewId:id,assessed:recorded.assessed??[]});}catch{}
@@ -1849,7 +1851,7 @@ class Automation {
     // B3e: the instructions in force: with the short part while shorts are enabled, so switching them on asks a new dry run.
     // The interval range (2026-12-17, the planner's ruling): the range sentence and tool description are mapped to their
     // base text here only, so a dry run made with either counts for both, in both directions. Nothing else is mapped.
-    if(r.instructions?.fingerprint){const RI=require('./review-instructions.cjs'),short=this.instructionsShort();return [false,true].flatMap(range=>[RI.fingerprint(undefined,{short,range}),RI.fingerprint(undefined,{orders:true,short,range})]).includes(r.instructions.fingerprint)?r:null;}
+    if(r.instructions?.fingerprint){const RI=require('./review-instructions.cjs'),short=this.instructionsShort();return [false,true].flatMap(range=>[RI.fingerprint(undefined,{short,range,tables:true}),RI.fingerprint(undefined,{orders:true,short,range,tables:true})]).includes(r.instructions.fingerprint)?r:null;}
     if(r.appVersion)return versionAtLeast(r.appVersion,'1.5.60')?r:null;
     return r.timestamp>=CLAUDE_FORMS_SINCE&&r.answerForm?r:null;}
   // Why a Claude trading model may not trade, or null (D-0 note section 2). cfg: the settings being saved, or the saved
@@ -3067,7 +3069,7 @@ class Automation {
         const set=variant.proposedText?'proposed':undefined;const baseline=await decide(pick.context);const changed=await decide(R.applyVariant(pick.context,variant),variant.model??modelConfig,set);
         for(const d of [baseline,changed]){const symbols=R.symbolsOf(d);if(symbols.length)await this.warmSeries(symbols);}
         const score=d=>R.outcomeAll(d,pick.day,s=>this.series?.closes(s),s=>/:/.test(s)?closes.SPX:closes.KOSPI);
-        rows.push({reviewId:pick.review.id,day:pick.day,approximate:pick.approximate,...R.textOf(pick,variant),original:R.brief(pick.review.decision),baseline:{decision:R.brief(baseline),explanation:baseline?.explanation?.slice(0,1200)??null,verdicts:baseline?.planVerdicts??[],usage:baseline?._usage??null,outcome:score(baseline)},variant:{decision:R.brief(changed),explanation:changed?.explanation?.slice(0,1200)??null,verdicts:changed?.planVerdicts??[],usage:changed?._usage??null,outcome:score(changed)},changed:JSON.stringify(R.brief(baseline))!==JSON.stringify(R.brief(changed))});
+        rows.push({reviewId:pick.review.id,day:pick.day,approximate:pick.approximate,...R.textOf(pick,variant,modelConfig),original:R.brief(pick.review.decision),baseline:{decision:R.brief(baseline),explanation:baseline?.explanation?.slice(0,1200)??null,verdicts:baseline?.planVerdicts??[],usage:baseline?._usage??null,outcome:score(baseline)},variant:{decision:R.brief(changed),explanation:changed?.explanation?.slice(0,1200)??null,verdicts:changed?.planVerdicts??[],usage:changed?._usage??null,outcome:score(changed)},changed:JSON.stringify(R.brief(baseline))!==JSON.stringify(R.brief(changed))});
       }
       const run=this.replays.saveRun({id,timestamp:Date.now(),variant,rows,summary:R.summarize(rows)});this.log(id,'System','Replay finished',JSON.stringify(run.summary));return run;
     }catch(error){this.log(id,'System','Replay failed',/^[A-Z_]{3,40}$/.test(error.message)?error.message:'REPLAY_FAILED');throw error;}
@@ -3105,7 +3107,7 @@ class Automation {
         else{try{changed=await call(vctx,vModel,variant.proposedText?'proposed':undefined);spentMicro+=changed.usage?.costMicro??0;}catch(error){if(error?.message!=='AI_BUDGET_EXHAUSTED')throw error;stopped={reason:'limit',left:picks.length-i-1};changed=blockedSide('limit');}}
         for(const r of [base,changed]){const symbols=R.symbolsOf(r?.decision);if(symbols.length)await this.warmSeries(symbols);}
         const b=side(base,score),v=changed.failure&&!changed.usage?changed:side(changed,score);
-        rows.push({reviewId:pick.review.id,day:pick.day,approximate:pick.approximate,...R.textOf(pick,variant),original:R.brief(pick.review.decision),baseline:b,variant:v,changed:Boolean(b.decision&&v.decision)&&JSON.stringify(b.decision)!==JSON.stringify(v.decision)});
+        rows.push({reviewId:pick.review.id,day:pick.day,approximate:pick.approximate,...R.textOf(pick,variant,modelConfig),original:R.brief(pick.review.decision),baseline:b,variant:v,changed:Boolean(b.decision&&v.decision)&&JSON.stringify(b.decision)!==JSON.stringify(v.decision)});
         if(stopped)break;
       }
       const claudeResult=R.claudeSummary(rows,{estimate,stopped,capMicro,claudeSide});

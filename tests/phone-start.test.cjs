@@ -168,7 +168,7 @@ test('review 4: on a real Automation set to Claude Opus 5.5 with no counted dry 
     const a=new Automation(db,new PaperEngine(db,[{symbol:'990001',price:100,name:'F'}],()=>[]),{request:async()=>({})},()=>{});
     a.configure({scope:'kis',provider:'openai',shareKisWithOpenAI:true,shareKisWithAnthropic:true,openaiModel:'gpt-6-sol',reasoningEffort:'medium',anthropicUnlimitedCalls:true,anthropicUnlimitedBudget:true});
     a.providerStatus={aiConnected:true,openaiConnected:true,anthropicConnected:true};
-    a.completedClaudeDryRun=()=>({id:'D',timestamp:Date.now(),model:'claude-opus-5-5',calls:3,costUSD:0.33,account:'KIS mock',appVersion:'1.6.0',instructions:{version:'v',fingerprint:RI.fingerprint()},answerForm:'enforced'});
+    a.completedClaudeDryRun=()=>({id:'D',timestamp:Date.now(),model:'claude-opus-5-5',calls:3,costUSD:0.33,account:'KIS mock',appVersion:'1.6.0',instructions:{version:'v',fingerprint:RI.fingerprint(undefined,{tables:true})},answerForm:'enforced'});
     a.configure({openaiModel:'claude-opus-5-5',claudeTradingConfirmed:true});assert.equal(a.config.openaiModel,'claude-opus-5-5');
     // The dry run no longer counts (for example after an update changed the review instructions).
     a.completedClaudeDryRun=()=>null;
@@ -226,7 +226,7 @@ test('second review 4: "Up to N orders per review." on a real Automation with se
   const M=require('../electron/ai-models.cjs');const RI=require('../electron/review-instructions.cjs');M.setClaudeTradingForTests(true);try{
     a.configure({scope:'kis',provider:'openai',shareKisWithOpenAI:true,shareKisWithAnthropic:true,openaiModel:'gpt-6-sol',reasoningEffort:'medium',anthropicUnlimitedCalls:true,anthropicUnlimitedBudget:true});
     a.providerStatus={aiConnected:true,openaiConnected:true,anthropicConnected:true};
-    a.completedClaudeDryRun=()=>({id:'D',timestamp:Date.now(),model:'claude-opus-5-5',calls:3,costUSD:0.33,account:'KIS mock',appVersion:'1.6.0',instructions:{version:'v',fingerprint:RI.fingerprint(undefined,{orders:true})},answerForm:'enforced'});
+    a.completedClaudeDryRun=()=>({id:'D',timestamp:Date.now(),model:'claude-opus-5-5',calls:3,costUSD:0.33,account:'KIS mock',appVersion:'1.6.0',instructions:{version:'v',fingerprint:RI.fingerprint(undefined,{orders:true,tables:true})},answerForm:'enforced'});
     a.configure({openaiModel:'claude-opus-5-5',claudeTradingConfirmed:true,severalOpenOrders:true,ordersPerReview:3});
     const n=a.ordersFor(a.agentModel('trading'));assert.equal(n,3,'several open orders allowed');assert.ok(C.startSummary(a).text.includes('Up to 3 orders per review.'));
     a.configure({ordersPerReview:1});assert.ok(!C.startSummary(a).text.includes('orders per review'),'one: no line');

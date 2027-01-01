@@ -87,7 +87,7 @@ test('every round of one review sends the same instructions, on both providers',
   const bodies=[];const fetch=async(url,init)=>{bodies.push(JSON.parse(init.body));return new Response(JSON.stringify({type:'error',error:{type:'invalid_request_error',message:'x'}}),{status:400,headers:{'content-type':'application/json'}});};
   const claude=new A.AnthropicClient('sk-ant-api03-'+'k'.repeat(40),fetch);
   for(const options of [{research:true},{research:true,final:true}])try{await claude.decide(ctx,{openaiModel:'claude-opus-5-5',reasoningEffort:'medium',...options});}catch{}
-  assert.ok(bodies.length>=2);for(const b of bodies)assert.equal(b.system[0].text,RI.reviewText(RI.partsFor(ctx)));
+  assert.ok(bodies.length>=2);for(const b of bodies)assert.equal(b.system[0].text,RI.reviewText(RI.partsFor(ctx))+'\n\n'+RI.TABLES_TEXT,'Claude: the same text and how to read tables, always');
 });
 test('the scout sends its text for its context, and the size bound counts every part',async()=>{
   const sent=[];const openai=new C.AiClient('k'.repeat(20),async(url,init)=>{sent.push(JSON.parse(init.body));return {ok:false,status:400,text:async()=>'{}',json:async()=>({}),headers:new Map()};});

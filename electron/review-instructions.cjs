@@ -20,7 +20,8 @@ function factsOf(c){return {
   // executable (productRisk.credit.effective; with the switch on since shorts on), in a Korean or combined context.
   short:productRisks(c).some(p=>p?.credit?.short?.allowed===true&&p.credit.effective?.short?.executable===true&&p.credit.effective?.cover?.executable===true),
   discovery:c?.discovery?.enabled===true,
-  scoutPlan:Boolean(c?.scoutPlan?.targets?.length),
+  // targets can be a table in a context saved as it was sent (context-tables.cjs).
+  scoutPlan:Boolean(c?.scoutPlan?.targets?.length||require('./context-tables.cjs').isTable(c?.scoutPlan?.targets)),
   scoutBrief:Boolean(c?.scoutBrief),
   interval:c?.reviewInterval?.auto===true,
   range:c?.reviewInterval?.auto===true&&c.reviewInterval.range===true,
@@ -58,6 +59,20 @@ const SHORT_PART=Object.freeze({id:'short',when:f=>f.short,text:SHORT_TEXT});
 const RANGE_FROM='use set_review_interval to choose a normal cadence of 1–60 minutes with a brief evidence-based reason. Shorten below the user’s interval only for a holding moving at least the price-movement threshold in an open session; a shorter interval lasts an hour.';
 const RANGE_TO='use set_review_interval to choose the review interval with a brief evidence-based reason, from reviewInterval.shortest to reviewInterval.longest minutes; reviewInterval.normal is the user’s own. Go below normal only for a holding moving at least the price-movement threshold in an open session; a shorter interval lasts an hour, or until the review it gives if that is later, and a longer one until the next market open.';
 const RANGE_PART=Object.freeze({id:'interval-range',when:f=>f.range,text:''});
+// Tables (review size Part B, 2027-01-01): how to read the tables of a request (context-tables.cjs). Sent on Claude only and
+// always, also when a request holds no table, so the text and its cache never vary between reviews. It follows the core in
+// the same block; the record then carries the ' tables' version and fingerprint(set,{tables:true}). Same text in both sets.
+const TABLES_TEXT=`TABLES IN THE CONTEXT
+To save room, a list in the context can be given as a table. Nothing is left out of it.
+- columns names the fields and each entry of rows is one record, with its values in that order. The first column says which record it is: a symbol, or an id for an armed order.
+- same holds the fields that have the same value in every record of the table.
+- A name with a dot is a field inside another: sell.netCash is netCash inside sell.
+- "-" means that the record does not have that field. It is not 0, false or null.
+- tables holds two or more tables about the same records, in the same order, matched by the first column.
+- performance.sharedNote is the note of each market named in its markets.
+- more means that the end of a long list is not in this request. rows says how many records are left out and of how many that list has with nothing left out (for texts, the records that have any), symbols says whose they are, and read is where the next one is: call get_context_detail with that section, part and from. What is shown comes first in this order: stocks named by the trigger, in an open or pending order, near the level of an armed order, just sold, then the largest holdings. planGap shows its largest gaps first, and discovery.watchlist keeps its own order. A record left out is not missing data: read it before you act on its stock, when research calls are left.
+- positionMemory can come in two lists: facts has every record without its texts, and texts has the rationale, thesis and invalidation of the first ones. scoutPlan.texts is the same for the thesis of each target.
+Where these instructions name a field of a list, such as tradingCosts.markets[].heldSale[].netCash, read it from its column or from same.`;
 const coreFor=(core,ids)=>Array.isArray(ids)&&ids.includes(RANGE_PART.id)&&core.split(RANGE_FROM).length===2?core.replace(RANGE_FROM,RANGE_TO):core;
 // A set's parts in sending order: the short part after credit, the more-orders part, then the range mark (no text).
 const ordered=parts=>{const i=parts.findIndex(p=>p.id==='credit');return [...parts.slice(0,i+1),SHORT_PART,...parts.slice(i+1),MORE_ORDERS_PART,RANGE_PART];};
@@ -371,7 +386,7 @@ const withOrders=s=>ordered(s.parts);
 // the parts, which change only with a setting): parts is '' when no part with text applies.
 const setReviewText=(ids,set)=>{const s=setOf(set);return assemble(coreFor(s.core,ids),withOrders(s),ids);};
 const setScoutText=(ids,set)=>{const s=setOf(set);return assemble(s.scoutCore,s.scoutParts,ids);};
-function reviewBlocks(ids,set){const s=setOf(set),parts=withOrders(s),core=coreFor(s.core,ids);assemble(core,parts,ids);return {core,parts:parts.filter(p=>ids.includes(p.id)&&p.text).map(p=>p.text).join('\n\n')};}
+function reviewBlocks(ids,set,{tables=false}={}){const s=setOf(set),parts=withOrders(s),core=coreFor(s.core,ids);assemble(core,parts,ids);return {core:tables?core+'\n\n'+TABLES_TEXT:core,parts:parts.filter(p=>ids.includes(p.id)&&p.text).map(p=>p.text).join('\n\n')};}
 // Any change to the review text, a part, its id or position, the decision schema or the review tools needs a new
 // version of that set; tests/instructions-version.test.cjs pins each version to its fingerprint.
 const fingerprints={};
@@ -380,21 +395,24 @@ const fingerprints={};
 // for any count: the count changes only maxItems, not the form).
 // short (B3e): then the short part, after everything the off fingerprints hash, so those stay byte for byte.
 // range (2026-12-17): then the range sentence and the range tool description, last, so every other fingerprint stays.
-function fingerprint(set,{orders=false,short=false,range=false}={}){const s=setOf(set),key=s.name+(orders?':orders':'')+(short?':short':'')+(range?':range':'');if(fingerprints[key])return fingerprints[key];const C=require('./ai-client.cjs');
+// tables (2027-01-01): then the tables text, last, so every other fingerprint stays.
+function fingerprint(set,{orders=false,short=false,range=false,tables=false}={}){const s=setOf(set),key=s.name+(orders?':orders':'')+(short?':short':'')+(range?':range':'')+(tables?':tables':'');if(fingerprints[key])return fingerprints[key];const C=require('./ai-client.cjs');
   const all={reviewInterval:{auto:true},discovery:{enabled:true},agentDesk:{conditionalOrders:{allowed:true}}},trail={...all,agentDesk:{conditionalOrders:{allowed:true,trailing:{allowed:true}}}};
   const inputs=[s.core,s.parts.map(p=>[p.id,p.text]),[false,true].flatMap(a=>[false,true].flatMap(b=>[false,true].map(t=>C.decisionSchema(a,b,t)))),C.reviewTools(all),C.reviewTools(trail)];
   if(orders)inputs.push([MORE_ORDERS_PART.id,MORE_ORDERS_PART.text],[false,true].flatMap(a=>[false,true].flatMap(b=>[false,true].map(t=>C.decisionSchema(a,b,t,1)))));
   if(short)inputs.push([SHORT_PART.id,SHORT_PART.text]);
   if(range)inputs.push([RANGE_PART.id,RANGE_TO,require('./review-interval.cjs').TOOL_RANGE]);
+  if(tables)inputs.push(['tables',TABLES_TEXT]);
   return fingerprints[key]=require('node:crypto').createHash('sha256').update(JSON.stringify(inputs)).digest('hex').slice(0,16);}
 // The review record's instructions: the set's version and fingerprint, and the parts this context was given. A context
 // that may return several orders carries the set's orders version and fingerprint.
-const versionOf=(s,{orders,short,range})=>(orders?(short?s.ordersShortVersion:s.ordersVersion):(short?s.shortVersion:s.version))+(range?' range':'');
+const versionOf=(s,{orders,short,range,tables})=>(orders?(short?s.ordersShortVersion:s.ordersVersion):(short?s.shortVersion:s.version))+(range?' range':'')+(tables?' tables':'');
 // The range variant only where the set's core has the sentence it replaces (the current set; review 1, item 7): the proposed
 // set's record keeps its own version and fingerprint and no 'interval-range' mark.
-const record=(context,set)=>{const s=setOf(set),f=factsOf(context),range=f.range&&s.core.split(RANGE_FROM).length===2;return {version:versionOf(s,{orders:f.moreOrders,short:f.short,range}),fingerprint:fingerprint(set,{orders:f.moreOrders,short:f.short,range}),parts:partsFor(context).filter(id=>range||id!==RANGE_PART.id)};};
+// tables: true for a request on Claude, which is always sent the tables text.
+const record=(context,set,{tables=false}={})=>{const s=setOf(set),f=factsOf(context),range=f.range&&s.core.split(RANGE_FROM).length===2;return {version:versionOf(s,{orders:f.moreOrders,short:f.short,range,tables}),fingerprint:fingerprint(set,{orders:f.moreOrders,short:f.short,range,tables}),parts:partsFor(context).filter(id=>range||id!==RANGE_PART.id)};};
 // The scout's version (design 6): each plan record keeps it with the parts it was given, so the scorecard can be split
 // by text later. Its core changed with item F (scout 2026-12-03); its parts machinery is as in step 1.
 const SCOUT_INSTRUCTIONS_VERSION='scout 2026-12-03';// 2026-12-03: item F, target weights and cash as shares of the whole account (the user's approved sentence); before: 'scout 2026-12-01b'// b: item 7c L3, the screen tool's lendable(S) sentence (scout only)// 2026-12-01: item 8 stage (a), the horizon fields and each field's length (item8a-wording.md); before: 'scout 2026-11-25b'// b: the risk_off cash sentence removed (after the carried-targets sentences)
 const scoutRecord=context=>({version:SCOUT_INSTRUCTIONS_VERSION,parts:scoutPartsFor(context)});
-module.exports={RANGE_FROM,RANGE_TO,RANGE_PART,SHORT_TEXT,SHORT_PART,SHORT_VERSION,ORDERS_SHORT_VERSION,PROPOSED_SHORT_VERSION,PROPOSED_ORDERS_SHORT_VERSION,factsOf,ORDERS_VERSION,PROPOSED_ORDERS_VERSION,MORE_ORDERS_TEXT,MORE_ORDERS_PART,INSTRUCTIONS_VERSION,PROPOSED_VERSION,SCOUT_INSTRUCTIONS_VERSION,fingerprint,record,scoutRecord,REVIEW_CORE,SCOUT_CORE,REVIEW_PARTS,SCOUT_PARTS,PROPOSED_REVIEW_CORE,PROPOSED_REVIEW_PARTS,PROPOSED_SCOUT_CORE,PROPOSED_SCOUT_PARTS,SETS,setOf,factsOf,partsFor,scoutPartsFor,reviewText,scoutText,setReviewText,setScoutText,reviewBlocks,REVIEW_ALL,SCOUT_ALL};
+module.exports={TABLES_TEXT,RANGE_FROM,RANGE_TO,RANGE_PART,SHORT_TEXT,SHORT_PART,SHORT_VERSION,ORDERS_SHORT_VERSION,PROPOSED_SHORT_VERSION,PROPOSED_ORDERS_SHORT_VERSION,factsOf,ORDERS_VERSION,PROPOSED_ORDERS_VERSION,MORE_ORDERS_TEXT,MORE_ORDERS_PART,INSTRUCTIONS_VERSION,PROPOSED_VERSION,SCOUT_INSTRUCTIONS_VERSION,fingerprint,record,scoutRecord,REVIEW_CORE,SCOUT_CORE,REVIEW_PARTS,SCOUT_PARTS,PROPOSED_REVIEW_CORE,PROPOSED_REVIEW_PARTS,PROPOSED_SCOUT_CORE,PROPOSED_SCOUT_PARTS,SETS,setOf,factsOf,partsFor,scoutPartsFor,reviewText,scoutText,setReviewText,setScoutText,reviewBlocks,REVIEW_ALL,SCOUT_ALL};

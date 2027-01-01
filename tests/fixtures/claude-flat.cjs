@@ -18,6 +18,8 @@ function flat(d,schema){
     strategyCheck:Array.isArray(d.strategyCheck)&&d.strategyCheck.length?JSON.stringify(d.strategyCheck):typeof d.strategyCheck==='string'?d.strategyCheck:'',
     execution_bound:ex?.bound??0,execution_cancelAfter:ex?.cancelAfter??'',execution_cancelIf:ex?.cancelIf??[],
     reversal_priorDecisionId:rv?.priorDecisionId??'',reversal_basis:rv?.basis??'none',reversal_whatChanged:rv?.whatChanged??'',reversal_priorRequirement:rv?.priorRequirement??'',reversal_newEvidence:rv?.newEvidence??[],reversal_afterCost:rv?.afterCost??''});
+  // Trailing stops: the two trail fields exist only in the forms sent while trailing stops are allowed; 0 is none.
+  for(const [k,v] of [['plan_trailPct',p.trailPct],['plan_trailAtrMultiple',p.trailAtrMultiple]])if(keys.includes(k))out[k]=v??0;
   if(keys.includes('scoutBrief'))out.scoutBrief=d.scoutBrief?typeof d.scoutBrief==='string'?d.scoutBrief:JSON.stringify(d.scoutBrief):'';
   if(keys.includes('planVerdicts'))out.planVerdicts=Array.isArray(d.planVerdicts)&&d.planVerdicts.length?JSON.stringify(d.planVerdicts):typeof d.planVerdicts==='string'?d.planVerdicts:'';
   // M-4/M-7: the further orders are one text part: a list is written as its JSON text; a string is passed as written (a

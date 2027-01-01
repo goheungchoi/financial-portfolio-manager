@@ -116,13 +116,13 @@ test('every round of one review sends the same proposed text; Claude gets the co
   const bodies=[];const fetch=async(url,init)=>{bodies.push(JSON.parse(init.body));return new Response(JSON.stringify({type:'error',error:{type:'invalid_request_error',message:'x'}}),{status:400,headers:{'content-type':'application/json'}});};
   const claude=new A.AnthropicClient('sk-ant-api03-'+'k'.repeat(40),fetch);
   for(const options of [{research:true},{research:true,final:true}])try{await claude.decide(ctx,{openaiModel:'claude-opus-5-5',reasoningEffort:'medium',...options,instructionSet:'proposed'});}catch{}
-  assert.ok(bodies.length>=2);const blocks=RI.reviewBlocks(RI.partsFor(ctx),'proposed');
+  assert.ok(bodies.length>=2);const blocks=RI.reviewBlocks(RI.partsFor(ctx),'proposed',{tables:true});assert.ok(blocks.core.endsWith(RI.TABLES_TEXT));
   for(const b of bodies){assert.equal(b.system.length,3);assert.equal(b.system[0].text,blocks.core);assert.deepEqual(b.system[0].cache_control,{type:'ephemeral'});
     assert.equal(b.system[1].text,blocks.parts);assert.equal(b.system[1].cache_control,undefined);assert.deepEqual(b.system[2].cache_control,{type:'ephemeral'});}
   assert.equal(JSON.stringify(bodies[0].system),JSON.stringify(bodies.at(-1).system),'the same system blocks in every round');
   // The current set on Claude: the two blocks it had, with no new breakpoint.
   const n=bodies.length;try{await claude.decide(ctx,{openaiModel:'claude-opus-5-5',reasoningEffort:'medium',research:true});}catch{}
-  const cur=bodies.slice(n);assert.ok(cur.length);for(const b of cur){assert.equal(b.system.length,2);assert.equal(b.system[0].text,RI.REVIEW_CORE);assert.equal(b.system[0].cache_control,undefined);}
+  const cur=bodies.slice(n);assert.ok(cur.length);for(const b of cur){assert.equal(b.system.length,2);assert.equal(b.system[0].text,RI.REVIEW_CORE+'\n\n'+RI.TABLES_TEXT);assert.equal(b.system[0].cache_control,undefined);}
 });
 
 test('size bounds computed with the current text hold for the proposed one',()=>{

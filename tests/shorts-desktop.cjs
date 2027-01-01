@@ -31,7 +31,7 @@ if(mode!=='saved-restart'){const db=new DatabaseSync(DB);
   db.prepare('INSERT OR IGNORE INTO securities(symbol,name,englishName,market,type,isin) VALUES(?,?,?,?,?,?)').run(S,'Fixture short A','Fixture short A','KOSPI','stock','');
   const {Exposure}=require('../electron/exposure.cjs');new Exposure(db).savePolicy(ACCOUNT,{short:{enabled:true,auto:false}});
   if(mode==='claude'){const RI=require('../electron/review-instructions.cjs');db.exec('CREATE TABLE IF NOT EXISTS dry_runs(id TEXT PRIMARY KEY,timestamp INTEGER NOT NULL,payload TEXT NOT NULL);CREATE TABLE IF NOT EXISTS ai_calls(id TEXT PRIMARY KEY,day TEXT NOT NULL,payload TEXT NOT NULL)');
-    db.prepare('INSERT INTO dry_runs VALUES(?,?,?)').run('fixture-dry-run',Date.now()-3600000,dryRun(RI.fingerprint(undefined,{orders:true,short:true})));
+    db.prepare('INSERT INTO dry_runs VALUES(?,?,?)').run('fixture-dry-run',Date.now()-3600000,dryRun(RI.fingerprint(undefined,{orders:true,short:true,tables:true})));
     db.prepare('INSERT INTO ai_calls VALUES(?,?,?)').run('fixture-dry-run-call',new Date().toISOString().slice(0,10),JSON.stringify({reviewId:'fixture-dry-run',model:'claude-opus-5-5',status:'completed',usage:{inputTokens:1000,outputTokens:100},accountedMicro:330000}));}
   if(mode==='settings-sent'){const W=require('../electron/watch-while-stopped.cjs');new W.WatchWhileStopped(db).turnOn({account:ACCOUNT,environment:'live',record:{autoSubmit:true,conditionalAutoSubmit:true,scope:'kis',markets:{KR:true,US:false},at:Date.now()-3600000}});}
   db.close();}
@@ -123,7 +123,7 @@ app.once('browser-window-created',(_event,win)=>{win.webContents.setBackgroundTh
     await navigate('Short & leverage');await until(has("Buying a short back: the app's cover stops and loan-end buy-backs are conditional orders. Conditional orders are on now, and a stop or buy-back that is hit is sent by itself."),'the sent line');
     await run(`document.querySelector('[aria-label="Korea Short selling (대주매도)"]').scrollIntoView({block:'start'})`);await capture('settings-sent');}
 
-  if(mode==='claude'){const RI=require('../electron/review-instructions.cjs');const ON=RI.fingerprint(undefined,{orders:true,short:true}),OFF=RI.fingerprint(undefined,{orders:true});
+  if(mode==='claude'){const RI=require('../electron/review-instructions.cjs');const ON=RI.fingerprint(undefined,{orders:true,short:true,tables:true}),OFF=RI.fingerprint(undefined,{orders:true,tables:true});
     const SENTENCE='Trading on Claude Opus 5.5 needs a dry run on this version first: Dashboard → Dry run → Claude Opus 5.5.';
     const header='Array.from(document.querySelectorAll(`button`)).find(b=>/^(Start auto trading|Stop auto trading)$/.test(b.textContent))';
     const note=`Array.from(document.querySelectorAll('p[role=status]')).map(p=>p.textContent).find(t=>/^Auto trading (started|stopped)|Trading on Claude|CLAUDE_|Could not/.test(t))??null`;

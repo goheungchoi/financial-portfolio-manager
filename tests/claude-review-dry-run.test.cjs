@@ -20,7 +20,7 @@ function world(model,{account='acct',db=new DatabaseSync(':memory:'),connected=t
   const review=t=>a.review(t).then(()=>null,e=>e.message);return {a,db,ops,logs,alerts,conn,review,sent:()=>ops.filter(([op])=>op==='decision').length};}
 // A completed dry run as the app stores it.
 let n=0;function dryRun(db,model,key='acct',extra={}){const id='d'+(++n),ts=Date.now()-1000000+n;
-  db.prepare('INSERT INTO dry_runs VALUES(?,?,?)').run(id,ts,JSON.stringify({id,timestamp:ts,mode:'review',summary:{account:{key,label:'KIS'}},review:{model,decision:{action:'Hold'},calls:1,costUSD:0.3,measurement:{totals:{costUSD:0.3},requests:[{answerForm:'enforced'}]},instructions:{version:RI.INSTRUCTIONS_VERSION,fingerprint:RI.fingerprint()},...extra}}));
+  db.prepare('INSERT INTO dry_runs VALUES(?,?,?)').run(id,ts,JSON.stringify({id,timestamp:ts,mode:'review',summary:{account:{key,label:'KIS'}},review:{model,decision:{action:'Hold'},calls:1,costUSD:0.3,measurement:{totals:{costUSD:0.3},requests:[{answerForm:'enforced'}]},instructions:{version:RI.INSTRUCTIONS_VERSION,fingerprint:RI.fingerprint(undefined,{tables:true})},...extra}}));
   db.prepare('INSERT INTO ai_calls VALUES(?,?,?)').run(id+'-c','2026-12-24',JSON.stringify({reviewId:id,model,kind:'dry-run',status:'completed',usage:{inputTokens:1},accountedMicro:300000}));}
 const CASES=[['none',()=>{}],['the other model only',(db,m)=>dryRun(db,m===OLD?OPUS:OLD)],['this model on another account',(db,m)=>dryRun(db,m,'other')],['this model on this account',(db,m)=>dryRun(db,m)]];
 

@@ -17,7 +17,7 @@ const dry=(extra={})=>({id:'D1',timestamp:SINCE+3600000,model:'claude-opus-5-5',
 test('D-1: the dry run that allows trading: the fingerprint where recorded, else the app version, else made after 1.5.60 with its answer form',()=>{
   const {a}=harness();const use=r=>{a.completedClaudeDryRun=()=>r;return a.claudeTradingDryRun();};
   assert.equal(use(null),null,'none');
-  assert.ok(use(dry({appVersion:'1.5.61',instructions:{version:RI.INSTRUCTIONS_VERSION,fingerprint:RI.fingerprint()}})),'the current fingerprint');
+  assert.ok(use(dry({appVersion:'1.5.61',instructions:{version:RI.INSTRUCTIONS_VERSION,fingerprint:RI.fingerprint(undefined,{tables:true})}})),'the current fingerprint');
   assert.equal(use(dry({appVersion:'1.5.61',instructions:{version:'review 2026-11-13',fingerprint:'d50342a570a47586'}})),null,'another fingerprint: a new dry run is needed');
   assert.ok(use(dry({appVersion:'1.5.60'})));assert.ok(use(dry({appVersion:'1.6.0'})));assert.equal(use(dry({appVersion:'1.5.59'})),null);
   assert.ok(use(dry()),'the user\'s 21:38 KST record: after the publish time, with its answer form');
@@ -37,7 +37,7 @@ test('D-1: a dry run records the app version, the instructions of its context an
   const {a,db}=harness();a.live={identity:()=>'acct',context:async()=>({}),getState:()=>({})};a.accountTag=()=>({key:'acct',label:'KIS live'});
   a.assembleReviewContext=async()=>({context:{environment:'kis',universe:[{symbol:'005930'}],positions:{},quotes:[{symbol:'005930',price:100}]}});
   await a.dryRun('review');const row=JSON.parse(db.prepare('SELECT payload FROM dry_runs ORDER BY timestamp DESC LIMIT 1').get().payload);
-  assert.equal(row.review.appVersion,require('../package.json').version);assert.equal(row.review.instructions.version,RI.INSTRUCTIONS_VERSION);assert.equal(row.review.instructions.fingerprint,RI.fingerprint());
+  assert.equal(row.review.appVersion,require('../package.json').version);assert.equal(row.review.instructions.version,RI.INSTRUCTIONS_VERSION+(row.review.vendor==='anthropic'?' tables':''));assert.equal(row.review.instructions.fingerprint,RI.fingerprint(undefined,{tables:row.review.vendor==='anthropic'}));
   assert.ok('answerForm' in row.review,'recorded, null for a request without a form');
 });
 
@@ -86,7 +86,7 @@ test('D-1 F1: after an update that changes the instructions, Claude reviews go o
     for(let i=0;i<3;i++){const r=await a.review('Scheduled review').then(()=>null,e=>e.message);assert.notEqual(r,'CLAUDE_TRADING_BLOCKED','the review is not stopped');}
     assert.deepEqual(advised(),['The review instructions changed in this version; a Claude dry run on it is advised (Dashboard → Dry run).'],'once');assert.equal(alerts.filter(([k])=>k==='claude-dry-run-advised').length,1);
     assert.ok(!events.some(e=>e.title==='Claude review not started'));
-    const c=harness();c.a.config.openaiModel='claude-opus-5-5';c.a.config.reasoningEffort='medium';c.a.completedClaudeDryRun=()=>dry({appVersion:'1.5.61',instructions:{version:RI.INSTRUCTIONS_VERSION,fingerprint:RI.fingerprint()}});
+    const c=harness();c.a.config.openaiModel='claude-opus-5-5';c.a.config.reasoningEffort='medium';c.a.completedClaudeDryRun=()=>dry({appVersion:'1.5.61',instructions:{version:RI.INSTRUCTIONS_VERSION,fingerprint:RI.fingerprint(undefined,{tables:true})}});
     await c.a.review('Scheduled review').catch(()=>{});assert.ok(!c.events.some(e=>e.title==='Claude dry run advised'),'a dry run on the current instructions: no advice');
   }finally{M.setClaudeTradingForTests(null);}
 });

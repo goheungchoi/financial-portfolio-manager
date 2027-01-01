@@ -107,7 +107,7 @@ function claude(){require('./fixtures/order-book.cjs');const {Automation}=requir
 const dry=fingerprint=>({id:'D',timestamp:Date.now(),model:'claude-opus-5-5',calls:3,costUSD:0.33,account:'KIS live',appVersion:'1.6.13',instructions:{version:'x',fingerprint},answerForm:'enforced'});
 test('the dry-run gate: a run with either interval text counts for both, in both directions; nothing else is mapped',()=>{
   const M=require('../electron/ai-models.cjs');M.setClaudeTradingForTests(true);try{
-    const base=RI.fingerprint(),range=RI.fingerprint(undefined,{range:true}),orders=RI.fingerprint(undefined,{orders:true}),ordersRange=RI.fingerprint(undefined,{orders:true,range:true});
+    const base=RI.fingerprint(undefined,{tables:true}),range=RI.fingerprint(undefined,{range:true,tables:true}),orders=RI.fingerprint(undefined,{orders:true,tables:true}),ordersRange=RI.fingerprint(undefined,{orders:true,range:true,tables:true});
     // Saving a range on Claude with a base dry run: Start and an unrelated save pass.
     let a=claude();a.completedClaudeDryRun=()=>dry(base);a.configure({openaiModel:'claude-opus-5-5',claudeTradingConfirmed:true});
     a.configure({autoReviewInterval:true,intervalMinutes:90,intervalShortest:30,intervalLongest:240});a.configure({enabled:true,autoSubmit:true});assert.equal(a.config.enabled,true,'Start');
@@ -117,7 +117,7 @@ test('the dry-run gate: a run with either interval text counts for both, in both
     for(const fp of [base,range,orders,ordersRange]){a.completedClaudeDryRun=()=>dry(fp);assert.ok(a.claudeTradingDryRun(),fp);}
     // The range with another real text change (shorts on) is still refused; so is any other fingerprint.
     a.shortFactsInForce=()=>true;for(const fp of [base,range]){a.completedClaudeDryRun=()=>dry(fp);assert.equal(a.claudeTradingDryRun(),null,'shorts on: '+fp);}
-    a.completedClaudeDryRun=()=>dry(RI.fingerprint(undefined,{short:true,range:true}));assert.ok(a.claudeTradingDryRun(),'a dry run with shorts and the range counts with shorts on');
+    a.completedClaudeDryRun=()=>dry(RI.fingerprint(undefined,{short:true,range:true,tables:true}));assert.ok(a.claudeTradingDryRun(),'a dry run with shorts and the range counts with shorts on');
     a.shortFactsInForce=()=>false;a.completedClaudeDryRun=()=>dry('0123456789abcdef');assert.equal(a.claudeTradingDryRun(),null);
   }finally{M.setClaudeTradingForTests(false);}
 });
