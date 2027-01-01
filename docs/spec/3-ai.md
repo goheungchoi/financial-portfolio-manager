@@ -181,6 +181,21 @@ Related, not a cost skip but the same family:
 - **Same inputs as a failed review** (`size-retry.cjs`, `retryAfterSizeFailure`; `:750-754`): after a failure on the
   app's own size limit, a review is not rebuilt until something decision-relevant changes, an app update, the user's
   request, an emergency or a 30-minute backstop. Logged once per failure.
+- **Early retry after a size failure** (`earlyRetryAt`, `earlyVerdict`, `size-retry.cjs`; the tick): a review refused for
+  its size before anything was sent (`unsent`: the first request did not fit) is tried once more 10 minutes later
+  (`EARLY_RETRY_MS`), instead of only at the next interval. At most one per interval, and none when the scheduled review
+  comes first. It is a `Scheduled review` in every way (closed markets, the order wait, the review gate, the provider
+  wait). Tried once per failure, also when it is refused at entry (the tick marks it, `earlyTried`, before it starts). It
+  builds the request again only when the inputs' hash (`token-saver.cjs` `fingerprint`) changed or something
+  decision-relevant did; time alone is no reason. **Limit:** a change only in armed orders, desk notes or position memory
+  does not change that hash, so such a change waits for the scheduled review. Until a request is sent (`sent`, set right
+  after the call is reserved and before it goes to the provider), whatever ends it, a skip, a second size refusal, a KIS
+  error, changed settings or a gate, leaves the review clock (`lastRun`, `lastStart`, `reviewStart`, the session key)
+  and the first failure (its time and compared inputs) as they were, and does not count toward
+  `maxConsecutiveFailures`. A skip writes one line, **Early retry · nothing to do**, and no saving or gate record. Once
+  a request was sent it is a normal review: paid for, counted if it fails, the interval from its start (a failure: from
+  the failure). A failure after a request was sent (a follow-up too large, the model's own limit) gets no early retry.
+  Kept in memory only: a restart clears it. Home's next review shows its time.
 - **Routine vs broad review** (`routineReviews`: `'full'` default, `'focused'`): with `'focused'` the context gets
   `reviewScope` saying whether this review is broad or routine and what changed (`review-gate.cjs:108-114`,
   `reviewScope`; `:758-761`). It changes the instruction part chosen (section 3.1), not whether a review runs.

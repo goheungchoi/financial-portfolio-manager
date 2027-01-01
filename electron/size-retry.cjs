@@ -5,7 +5,7 @@
 // Before, a review over the size limit could be rebuilt and fail again every 1-2 minutes.
 const RG=require('./review-gate.cjs');
 const ALWAYS=['User request','Emergency loss response','Auto trading started'];
-const BACKSTOP_MS=30*60000;
+const BACKSTOP_MS=30*60000,EARLY_RETRY_MS=10*60000;
 const hhmm=t=>new Date(t).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit',timeZone:'Asia/Seoul'});
 // One-off events in a review's trigger evidence: a price level reached or crossed (a holding's review-watch level, a
 // candidate's entry level), an agent trigger whose conditions were met, a filing that started a news review and an
@@ -39,6 +39,15 @@ function retryAfterSizeFailure(failed,{trigger,evidence=null,emergency=false,ver
   const reasons=g.reasons.filter(r=>!['trigger','backstop','baseline'].includes(r.kind));
   return reasons.length?{retry:true,why:reasons.slice(0,3).map(r=>r.detail).join('; '),kinds:[...new Set(reasons.map(r=>r.kind))]}:{retry:false,why:`nothing decision-relevant changed since the size failure at ${hhmm(failed.at)} KST`};
 }
+// The early retry (2027-01-01): one try 10 minutes after a review was refused for its size before anything was sent, so a
+// long interval is not lost to one large moment. At most one per interval; last: when the previous one started.
+function earlyRetryAt(failed,{interval,last=0}){return Math.max(failed.at+EARLY_RETRY_MS,last>0?last+interval:0);}
+// It builds the request again only when the inputs changed: their hash (token-saver.cjs fingerprint, money left out), or
+// something that can change a decision (verdict.kinds). Time alone is no reason: the same inputs are refused again.
+function earlyVerdict(failed,hash,verdict){
+  if(verdict.retry&&verdict.kinds?.length)return verdict;
+  if(failed.exact!==hash.exact)return {retry:true,why:`early retry: the inputs changed since the failure at ${hhmm(failed.at)} KST`};
+  return {retry:false,why:`Nothing in the inputs changed since the size failure at ${hhmm(failed.at)} KST`};}
 // Whether a price trigger is worth rebuilding a review for while a size failure stands: it reports a level event the
 // failed review did not have, or one of its percentage moves passed the review gate's limit (half the price-move trigger
 // for a holding, the full trigger otherwise) since the failure. A level is an event however small the move that reached it.
@@ -48,4 +57,4 @@ function priceTriggerMoved(failed,trigger,{tolerance=3}={}){if(!failed?.state||!
   // Only levels the failed review already had: held.
   const items=all.filter(x=>!LEVELS.includes(x.kind));if(!items.length)return false;
   return items.some(x=>{const then=failed.state.quotes?.[x.symbol]?.price;if(!(then>0))return true;const limit=x.symbol in (failed.state.positions??{})?Math.max(.1,tolerance/2):tolerance;return Math.abs(x.price/then-1)*100>=limit;});}
-module.exports={retryAfterSizeFailure,priceTriggerMoved,eventItems,eventKeys,orderEventKey,BACKSTOP_MS,ALWAYS};
+module.exports={retryAfterSizeFailure,priceTriggerMoved,eventItems,eventKeys,orderEventKey,earlyRetryAt,earlyVerdict,BACKSTOP_MS,EARLY_RETRY_MS,ALWAYS};

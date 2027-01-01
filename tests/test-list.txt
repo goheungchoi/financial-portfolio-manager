@@ -366,3 +366,4 @@ tests/source-health-record.test.cjs
 tests/agency-dates.test.cjs
 tests/shown-symbols.test.cjs
 tests/context-tables.test.cjs
+tests/early-size-retry.test.cjs
