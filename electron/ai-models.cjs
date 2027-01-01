@@ -51,18 +51,23 @@ function settings(config={}){const model=config.openaiModel??'gpt-6-luna',effort
 // be 80,000 bytes, so the performance section is never shortened (CONTEXT_KEEP) while the rest is trimmed as at 70,000 or
 // less (measured on 27 reviews: at most about 69.2 KB with performance whole). OpenAI models: 70,000, as before. The
 // follow-up limit is 140,000 on OpenAI models.
-// Claude (review-size design 2, 2026-12-29): 208,000 = the first request's refusal limit 96,000 + the review's 12 research
-// calls at 8,000 + 16,000 for the model's own turns, so earlier results stay as they were sent and Claude keeps its
-// reasoning (it is dropped after any change before it) and reads the conversation from its cache.
+// Claude (review-size design 2, 2026-12-29): the follow-up limit is the first request + the review's 12 research calls at
+// 8,000 + 16,000 for the model's own turns, so earlier results stay as they were sent and Claude keeps its reasoning (it
+// is dropped after any change before it) and reads the conversation from its cache. At the first request's refusal limit,
+// 120,000, that is 232,000, the most any follow-up may be. A review keeps to researchFollowUpLimit: 208,000 for a first
+// request of up to 96,000 bytes, as before 2027-01-01, and one byte more for each byte above it.
 // Two numbers for the first request (2026-12-09 hotfix A1, artifacts/reviews/2026-12-09-review-size): reviewByteLimit is
 // the shaping limit, the size the review context is shortened toward; reviewRefusalLimit is the size above which the
-// request is not sent. On Claude the refusal limit is 96,000, so a context still over 80,000 after every shortening step
-// is sent instead of stopping every review. OpenAI and follow-up rounds: the same number for both, as before.
+// request is not sent. On Claude the refusal limit is 120,000 (96,000 until 2027-01-01,
+// artifacts/reviews/2027-01-01-review-size-limit), so a context still over 80,000 after every shortening step is sent
+// instead of stopping every review. OpenAI and follow-up rounds: the same number for both, as before.
 const modelName=model=>typeof model==='string'?model:model?.openaiModel;
 const onClaude=model=>{try{return vendorOf(modelName(model))==='anthropic';}catch{return false;}};
-const CLAUDE_FOLLOW_UP_BYTES=208000,followUpLimit=model=>onClaude(model)?CLAUDE_FOLLOW_UP_BYTES:140000;
+const CLAUDE_REFUSAL_BYTES=120000,CLAUDE_FOLLOW_UP_BYTES=CLAUDE_REFUSAL_BYTES+112000,CLAUDE_FOLLOW_UP_FROM=96000,followUpLimit=model=>onClaude(model)?CLAUDE_FOLLOW_UP_BYTES:140000;
 const reviewByteLimit=(options,model)=>options?.continuation?followUpLimit(model):onClaude(model)?80000:70000;
-const reviewRefusalLimit=(options,model)=>options?.continuation?followUpLimit(model):onClaude(model)?96000:70000;
+const reviewRefusalLimit=(options,model)=>options?.continuation?followUpLimit(model):onClaude(model)?CLAUDE_REFUSAL_BYTES:70000;
+// The follow-up limit of one review, from the bytes of its first request (as review-context.cjs wire measures them).
+const researchFollowUpLimit=(model,firstBytes)=>onClaude(model)?CLAUDE_FOLLOW_UP_BYTES-CLAUDE_REFUSAL_BYTES+Math.min(CLAUDE_REFUSAL_BYTES,Math.max(CLAUDE_FOLLOW_UP_FROM,Number.isFinite(firstBytes)?firstBytes:0)):followUpLimit(model);
 // The review-context sections never shortened in a first request, by model: on Claude, performance (the AI read it back
 // in 19 of 27 reviews when it was shortened).
 const CLAUDE_CONTEXT_KEEP=Object.freeze(['performance']);
@@ -121,4 +126,4 @@ function budgetExceeded(config,usage,reserve,reflection=false){const calls=refle
 // The code reads the decision maker through decisionMaker: 'ai', 'rules' or 'external'.
 // Exactly the stored value the old comparisons accepted: 'openai' is the AI; any other value is not (as before).
 const decisionMaker=config=>{const p=config?.provider;return p==='openai'?'ai':p==='local'?'rules':p==='external'?'external':null;};
-module.exports={keepsConversation:onClaude,displayName,modelNames,mayServe,claudeTradingNames,decisionMaker,contextKeep,CLAUDE_CONTEXT_KEEP,orderCeiling,WORST_ANSWER,FURTHER_ORDER_TOKENS,ANSWER_RESERVE,CLAUDE_TRADING_MODELS,ratesFor,reviewByteLimit,reviewRefusalLimit,MODELS,vendorOf,assertTradingModel,CLAUDE_TRADING_ENABLED,claudeTradingEnabled,setClaudeTradingForTests,settings,reservation,reservationAt,CLAUDE_OUTPUT,outputCap,usageEstimate,normalizeUsage,costDetails,budgetExceeded};
+module.exports={keepsConversation:onClaude,displayName,modelNames,mayServe,claudeTradingNames,decisionMaker,contextKeep,CLAUDE_CONTEXT_KEEP,orderCeiling,WORST_ANSWER,FURTHER_ORDER_TOKENS,ANSWER_RESERVE,CLAUDE_TRADING_MODELS,ratesFor,reviewByteLimit,reviewRefusalLimit,researchFollowUpLimit,MODELS,vendorOf,assertTradingModel,CLAUDE_TRADING_ENABLED,claudeTradingEnabled,setClaudeTradingForTests,settings,reservation,reservationAt,CLAUDE_OUTPUT,outputCap,usageEstimate,normalizeUsage,costDetails,budgetExceeded};

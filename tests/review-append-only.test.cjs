@@ -39,8 +39,18 @@ test('larger model turns make the later results shorter, not the earlier ones; p
   const quiet=await run({drop:0});assert.ok(!quiet.logs.some(([t])=>t.startsWith('Review size')));
   const odd=await run({rounds:1,drop:1});assert.match(odd.logs.find(([t])=>t.startsWith('Review size'))[1],/dropped 1 of its earlier reasoning block in this review, although no earlier result was shortened\.$/);
 });
+// 2027-01-01: the first request may be up to 120,000 bytes; its extra bytes are added to the follow-up limit, no more.
+test('the follow-up limit of a review: 208,000 up to a first request of 96,000 bytes, then a byte for a byte up to 232,000; OpenAI 140,000',async()=>{
+  for(const [first,limit] of [[undefined,LIMIT],[40000,LIMIT],[96000,LIMIT],[96001,LIMIT+1],[108000,220000],[120000,232000],[150000,232000]])assert.equal(M.researchFollowUpLimit(CLAUDE,first),limit,String(first));
+  for(const m of [SOL,null,undefined])assert.equal(M.researchFollowUpLimit(m,120000),140000);
+  const {firstRequestBytes}=require('../electron/research-review.cjs'),RC=require('../electron/review-context.cjs'),context={note:'"한글" '+bytes(500)},text=JSON.stringify(context);
+  assert.equal(firstRequestBytes([{role:'user',content:[{type:'text',text,cache_control:{type:'ephemeral'}}]},{role:'assistant',content:'x'}]),RC.wire(context),'the cache mark is not counted');assert.equal(firstRequestBytes([{role:'user',content:text}]),RC.wire(context));
+  for(const calls of [1,4,12])for(const shape of [null,SHAPES[1]]){const {sent,logs,compacted,r}=await run({first:120000,calls,turn:5333-900*Math.min(calls,4)/4-60*calls,shape});
+    assert.equal(sent.length,4);unchanged(sent);for(const s of sent)assert.ok(cf.size(s)<=232000,String(cf.size(s)));assert.equal(compacted.length,0);assert.equal(r.metrics.contextRewrites,0);assert.ok(!logs.some(([t])=>t==='Research context condensed'));}
+  const big=await run({first:120000,turn:33000,shape:SHAPES[0],drop:1});for(const s of big.sent)assert.ok(cf.size(s)<=232000);assert.match(big.logs.find(([t])=>t==='Review size · reasoning dropped')[1],/to fit 23\d,\d{3} bytes/);
+});
 test('OpenAI models keep the 140,000-byte rules and their metrics',async()=>{
-  assert.equal(M.reviewByteLimit({continuation:[]},SOL),140000);assert.equal(M.reviewByteLimit({continuation:[]}),140000);assert.equal(M.reviewRefusalLimit({continuation:[]},SOL),140000);assert.equal(M.reviewByteLimit({continuation:[]},CLAUDE),LIMIT);assert.equal(M.reviewRefusalLimit({continuation:[]},CLAUDE),LIMIT);
+  assert.equal(M.reviewByteLimit({continuation:[]},SOL),140000);assert.equal(M.reviewByteLimit({continuation:[]}),140000);assert.equal(M.reviewRefusalLimit({continuation:[]},SOL),140000);assert.equal(M.reviewByteLimit({continuation:[]},CLAUDE),232000);assert.equal(M.reviewRefusalLimit({continuation:[]},CLAUDE),232000);
   const none=await run({model:null,first:70000,shape:SHAPES[0]}),sol=await run({model:SOL,first:70000,shape:SHAPES[0]});assert.deepEqual(sol.sent,none.sent);for(const s of sol.sent)assert.ok(cf.size(s)<=140000);assert.ok(sol.logs.some(([t])=>t==='Research context condensed'));
 });
 // Review round 1 of design 2 (2026-12-29).

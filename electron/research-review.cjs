@@ -78,8 +78,10 @@ const models=()=>require('./ai-models.cjs');
 function claudeRoom(size,{limit,round,calls,turnBytes=0}){const run=Math.min(calls,MAX_CALLS),free=limit-size-(calls-run)*NOT_RUN_BYTES,later=Math.max(0,ROUNDS-2-round);if(free/run<LEAST_BYTES)return null;
   const spread=free-later*Math.max(CLAUDE_TURN_BYTES,turnBytes),of=run+later*MAX_CALLS;
   return Math.floor(Math.min(16000,free/run,Math.max(LEAST_BYTES,(spread-CORRECTION_BYTES)/of,Math.min(CALL_BYTES,spread/of))));}
+// The bytes of the first request in a conversation, without the cache mark (what the refusal limit was checked against).
+function firstRequestBytes(items){const c=items?.[0]?.content;return require('./context-fit.cjs').size([{role:'user',content:Array.isArray(c)?c.map(p=>p?.text??'').join(''):c??''}]);}
 async function fitRequest(items,{keepFrom,compact,log,store=null,model=null}){
-  const cf=require('./context-fit.cjs'),rc=require('./review-context.cjs'),limit=models().reviewByteLimit({continuation:true},model),target=limit*cf.TARGET,refs=store?.refs()??null;
+  const cf=require('./context-fit.cjs'),rc=require('./review-context.cjs'),limit=models().researchFollowUpLimit(model,firstRequestBytes(items)),target=limit*cf.TARGET,refs=store?.refs()??null;
   if(models().keepsConversation(model)&&cf.size(items)<=limit)return items;
   const first=await cf.fit(items,{keepFrom,compact,refs,limit});let out=first.items;const steps=[...first.steps];
   const latest=out.map((item,i)=>({item,i})).filter(({item,i})=>i>=keepFrom&&item?.type==='function_call_output');
@@ -98,7 +100,7 @@ async function fitRequest(items,{keepFrom,compact,log,store=null,model=null}){
 // model: the trading model, which sets the follow-up limit and whether earlier results are kept as sent (Claude).
 async function researchReview({context,evidence,request,log:write,model=null,setWatch,setInterval,discovery,actions,compact,detail=null,watched=[]}){
   // Every tool call goes through via(name, fn). The shadow evaluation's evidence sharing hooked in here until step A1.
-  const via=(name,fn)=>fn;const limit=models().reviewByteLimit({continuation:true},model),keepAsSent=models().keepsConversation(model);
+  const via=(name,fn)=>fn;let limit=models().researchFollowUpLimit(model);const keepAsSent=models().keepsConversation(model);
   // How often earlier results were shortened in this review (Claude's metrics, beside the reasoning that cost).
   let rewrites=0;const log=(kind,title,body)=>{if(title==='Research context condensed')rewrites++;return write(kind,title,body);};
   let continuation,keepFrom=0,turnBytes=0;const usage={inputTokens:0,outputTokens:0,cachedTokens:0};const cache=new Map();
@@ -126,6 +128,8 @@ async function researchReview({context,evidence,request,log:write,model=null,set
     // Near the size limit, older results are digested (and if needed condensed by the cheap model) so the agent keeps what it asked for.
     if(round>0)continuation=await fitRequest(continuation,{keepFrom,compact,log,store,model});
     let result=await request({research:Boolean(evidence),final:round===ROUNDS-1,continuation});add(result.usage);drops(result);
+    // The conversation is known from the first answer on: a first request above 96,000 bytes brings its own extra room.
+    if(round===0&&Array.isArray(result.continuation))limit=models().researchFollowUpLimit(model,firstRequestBytes(result.continuation));
     // A tool request on the final round (both clients return it flagged): each call is answered "no tools in this round"
     // and one more final request is made; a tool request in that one fails the review, as before.
     if(round===ROUNDS-1&&result.toolCalls?.length&&evidence&&Array.isArray(result.continuation)){const S=require('./scout.cjs');
@@ -195,4 +199,4 @@ async function researchReview({context,evidence,request,log:write,model=null,set
   throw protocolError(`no decision after ${ROUNDS} research rounds`,{round:ROUNDS});
   }catch(error){if(error&&typeof error==='object'){if(!error.metrics)error.metrics=done();if(changes.length&&!error.applied)error.applied=changes;}throw error;}
 }
-module.exports={claudeRoom,researchReview,fitRequest,preRound,ROUNDS,MAX_CALLS,HARD_MAX_CALLS};
+module.exports={claudeRoom,firstRequestBytes,researchReview,fitRequest,preRound,ROUNDS,MAX_CALLS,HARD_MAX_CALLS};

@@ -1630,7 +1630,7 @@ class Automation {
         let providerContext=saver.compact(context);
         // Item 12 step 1: the trading model's first-request limit and the sections it keeps whole (on Claude, 80,000 and
         // performance; on OpenAI, 70,000 and none, as before). A1 (2026-12-09): shortened toward that limit, refused only
-        // over the refusal limit (on Claude 96,000; on OpenAI the same 70,000).
+        // over the refusal limit (on Claude 120,000; on OpenAI the same 70,000).
         const shaped=require('./review-context.cjs').shape(providerContext,{limit:require('./ai-models.cjs').reviewByteLimit({},selected),refuse:require('./ai-models.cjs').reviewRefusalLimit({},selected),keep:require('./ai-models.cjs').contextKeep(selected)});providerContext=shaped.context;const detail=shaped.detail;
         this.log(id,'System','Review size',JSON.stringify({...shaped.report,mandatoryBytes:shaped.mandatoryBytes,steps:shaped.steps}));
         if(!shaped.fits){const failure=require('./review-context.cjs').sizeFailure(shaped,{stage:'first request'});this.saveSizeFailure(id,failure,{report:{...shaped.report,mandatoryBytes:shaped.mandatoryBytes},steps:shaped.steps,input:providerContext});throw failure;}
@@ -1794,7 +1794,7 @@ class Automation {
       this.db.prepare('INSERT INTO ai_calls VALUES(?,?,?)').run(callId,day,record);this.db.exec('COMMIT');}catch(error){this.db.exec('ROLLBACK');throw error;}}
   // B2: what a Claude dry run reserves with the current settings. firstRequestUSD from the size of the latest review's
   // first request (the "Review size" log), else the first-request refusal limit; upToUSD: four requests at the refusal
-  // limits (the first at 96,000 bytes on Claude, three continuations at 208,000), the most one dry run can reserve. blocked: the
+  // limits (the first at 120,000 bytes on Claude, three continuations at 232,000), the most one dry run can reserve. blocked: the
   // provider's dollar limit is below the first request's reservation, so the run cannot start.
   // B3 review F1: the gate holds at call time too, not only when settings are saved. An agent saved on Claude while one
   // account had a completed dry run must not call Claude after the connection changes to an account without one. The

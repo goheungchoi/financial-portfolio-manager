@@ -18,9 +18,9 @@ function fixture(){const rows=(n,f)=>Array.from({length:n},(_,i)=>f(i));const te
     positionMemory:rows(12,i=>({symbol:`00${1000+i}`,lastEntry:{rationale:text(500),thesis:text(300)}})),marketNarrative:{asOf:'x',regime:'neutral',summary:text(1500),drivers:rows(8,i=>({kind:'trigger',title:text(80),detail:text(400)}))},
     sectorLeads:{KR:{asOf:'x',sectors:rows(20,i=>({name:text(20),pct:i}))}},discovery:{enabled:true,watchlist:rows(15,i=>({symbol:'W'+i,reason:text(200)}))}};}
 const sha=v=>crypto.createHash('sha256').update(JSON.stringify(v)).digest('hex').slice(0,16);
-test('the limit by model: Claude 80,000 for a first request, OpenAI 70,000; a follow-up 208,000 on Claude, 140,000 on OpenAI',()=>{
+test('the limit by model: Claude 80,000 for a first request, OpenAI 70,000; a follow-up 232,000 on Claude, 140,000 on OpenAI',()=>{
   assert.equal(M.reviewByteLimit({},CLAUDE),80000);assert.equal(M.reviewByteLimit({},'claude-opus-5-5'),80000);assert.equal(M.reviewByteLimit({},SOL),70000);assert.equal(M.reviewByteLimit({},{openaiModel:'gpt-6-luna'}),70000);
-  assert.equal(M.reviewByteLimit({}),70000,'no model: as before');for(const m of [SOL,undefined])assert.equal(M.reviewByteLimit({continuation:[]},m),140000);assert.equal(M.reviewByteLimit({continuation:[]},CLAUDE),208000);
+  assert.equal(M.reviewByteLimit({}),70000,'no model: as before');for(const m of [SOL,undefined])assert.equal(M.reviewByteLimit({continuation:[]},m),140000);assert.equal(M.reviewByteLimit({continuation:[]},CLAUDE),232000);
   assert.deepEqual([...M.contextKeep(CLAUDE)],['performance']);assert.deepEqual(M.contextKeep(SOL),[]);
 });
 test('on Claude the first context keeps performance whole (history included), fits 80,000, and no other section is cut more than at 70,000',()=>{
@@ -49,7 +49,7 @@ test('the reservation and replay: a 75,000-byte saved Claude context is not refu
 });
 test('through the app: the review shapes with the trading model\'s limit and kept sections; the dry run with its own model',async()=>{
   const {MockKis}=require('./helpers/mock-kis.cjs');const {appHarness}=require('./helpers/app-harness.cjs');
-  for(const [model,limit,keep,refuse] of [[CLAUDE,80000,['performance'],96000],[SOL,70000,[],70000]]){const m=new MockKis({kr:{cash:10000000},us:{cash:5000},prices:{'005930':70000}});const h=appHarness({mock:m}).enable();const a=h.automation();
+  for(const [model,limit,keep,refuse] of [[CLAUDE,80000,['performance'],120000],[SOL,70000,[],70000]]){const m=new MockKis({kr:{cash:10000000},us:{cash:5000},prices:{'005930':70000}});const h=appHarness({mock:m}).enable();const a=h.automation();
     const agentModel=a.agentModel.bind(a);a.agentModel=agent=>agent==='trading'?{...agentModel(agent),...model}:agentModel(agent);a.claudeTradingRefusal=()=>null;a.missingKey=()=>null;a.config={...a.config,shareKisWithAnthropic:true};
     const calls=[];const shape=RC.shape;RC.shape=(c,o)=>{calls.push(o);return shape(c,o);};
     try{await a.review('User request').catch(()=>{});await a.dryRun('review').catch(()=>{});}finally{RC.shape=shape;}
