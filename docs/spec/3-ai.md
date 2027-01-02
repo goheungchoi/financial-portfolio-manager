@@ -187,11 +187,12 @@ Related, not a cost skip but the same family:
   comes first. It is a `Scheduled review` in every way (closed markets, the order wait, the review gate, the provider
   wait). Tried once per failure, also when it is refused at entry (the tick marks it, `earlyTried`, before it starts). It
   builds the request again only when the inputs' hash (`token-saver.cjs` `fingerprint`) changed or something
-  decision-relevant did; time alone is no reason. **Limit:** a change only in armed orders, desk notes or position memory
-  does not change that hash, so such a change waits for the scheduled review. Until a request is sent (`sent`, set right
-  after the call is reserved and before it goes to the provider), whatever ends it, a skip, a second size refusal, a KIS
-  error, changed settings or a gate, leaves the review clock (`lastRun`, `lastStart`, `reviewStart`, the session key)
-  and the first failure (its time and compared inputs) as they were, and does not count toward
+  decision-relevant did, however late it starts; time alone is no reason. Only the AI's own review gets one: none while
+  another decision maker is chosen, and a saved change of decision maker or trading model ends the one waiting.
+  **Limit:** a change only in armed orders, desk notes or position memory does not change that hash, so such a change
+  waits for the scheduled review. Until a request is sent (`sent`, set right after the call is reserved and before it
+  goes to the provider) or a decision is made, whatever ends it, a skip, a second size refusal, a KIS error, changed
+  settings or a gate, leaves the review clock (`lastRun`, `lastStart`, `reviewStart`, the session key) and the first failure (its time and compared inputs) as they were, and does not count toward
   `maxConsecutiveFailures`. A skip writes one line, **Early retry · nothing to do**, and no saving or gate record. Once
   a request was sent it is a normal review: paid for, counted if it fails, the interval from its start (a failure: from
   the failure). A failure after a request was sent (a follow-up too large, the model's own limit) gets no early retry.
@@ -936,9 +937,9 @@ order:
 
 **The tables text** (`TABLES_TEXT`, 2027-01-01): on Claude every review, dry run and replay request carries it after the
 core, in the same block, also when the request holds no table, so the cached text never varies. Its version ends in
-` tables` and its fingerprint adds the text last (`a0f6c85d3b4bdfdf`, several orders `854f02cd53b85e19`, shorts
-`37804fb4fd3be8ee`, both `99717784210abf3a`). A Claude dry run counts only under these, so one made before it asks for a
-new one at the next Start. OpenAI requests, versions and fingerprints are unchanged.
+` tables` and its fingerprint adds the text last (`ce67c27a744c2dd4`, several orders `22fc170848593fe4`, shorts
+`303e9b09dec9340b`, both `7230a83f00bfec6d`). A Claude dry run counts only under these, so one made before it asks for a
+new one at the next Start. A review's record goes by the model it was sent to, not the id the reply names. OpenAI requests, versions and fingerprints are unchanged.
 
 The several-orders fingerprint adds the more-orders part and the eight schema variants with `moreOrders`. The short
 fingerprint (`{short:true}`, B3e) then adds the short part's id and text, so with shorts off both fingerprints are
@@ -1017,7 +1018,7 @@ under one text is never counted for another (`:56-58`).
      logged and counted as a detail read. Nothing is paged that saves under 300 bytes. Never paged: holdings, cash, open
      orders, limits, guidelines, quotes, the universe, sale estimates of holdings and armed orders;
    - **last step** (Claude only, after references): `tradingCosts` keeps `oneShare` rows only for stocks held, ordered,
-     triggered, pending or planned, with `more` for the others. They stay in the universe and can be traded;
+     triggered, pending or planned, with `more` for the others, in the list's own order. They stay in the universe and can be traded;
    - shortening aims below the shaping limit (`reviewByteLimit`, target 0.92) and stops there; the request is sent
      if it is at or under the refusal limit (`reviewRefusalLimit`, Claude 120,000), even when it is still over the
      shaping limit after every step;

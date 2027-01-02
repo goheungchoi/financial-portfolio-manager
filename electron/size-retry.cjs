@@ -27,13 +27,14 @@ const eventKeys=evidence=>eventItems(evidence).map(e=>e.key);
 // failed: {at, code, version, state (decisionState of the failed inputs), seen (news keys known then), eventKeys (the
 // one-off events it had)}. evidence: this review's trigger evidence. Returns {retry, why}: why says what allowed the
 // retry, or why it was not tried.
-function retryAfterSizeFailure(failed,{trigger,evidence=null,emergency=false,version=null,state=null,events=[],config={},now=Date.now()}){
+function retryAfterSizeFailure(failed,{trigger,evidence=null,emergency=false,version=null,state=null,events=[],config={},backstop=true,now=Date.now()}){
   if(ALWAYS.includes(trigger))return {retry:true,why:trigger};
   const fresh=eventItems(evidence).filter(e=>!(failed.eventKeys??[]).includes(e.key));
   if(fresh.length)return {retry:true,why:fresh.map(e=>e.label).join('; ')+', new since the failure',kinds:['event']};
   if(emergency)return {retry:true,why:'the daily loss limit is active'};
   if(failed.version&&version&&failed.version!==version)return {retry:true,why:`the app was updated (${failed.version} to ${version})`};
-  if(now-failed.at>=BACKSTOP_MS)return {retry:true,why:`${Math.round((now-failed.at)/60000)} minutes since the failure at ${hhmm(failed.at)} KST`};
+  // backstop false (the early retry): time alone is no reason, so a late one still compares what changed.
+  if(backstop&&now-failed.at>=BACKSTOP_MS)return {retry:true,why:`${Math.round((now-failed.at)/60000)} minutes since the failure at ${hhmm(failed.at)} KST`};
   if(!failed.state||!state)return {retry:true,why:'the failed inputs were not recorded'};
   const g=RG.compare({...failed.state,at:failed.at,seen:failed.seen??[]},state,{trigger:'Scheduled review',now,config:{...config,maxSkipMinutes:1e9},events});
   const reasons=g.reasons.filter(r=>!['trigger','backstop','baseline'].includes(r.kind));

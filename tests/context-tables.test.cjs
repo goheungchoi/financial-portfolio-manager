@@ -63,7 +63,7 @@ test('Claude: the tables are sent as shaped, with the text that explains them; e
   // Everything but the context is the same as for the rows: the text, its parts, the tools and the answer form.
   assert.deepEqual({...r.sent,messages:0},{...rows.sent,messages:0});
   const small=await ask('claude',saver.compact(account(4,8,3)),answer('990001'),{research:true});assert.equal(small.sent.system[0].text,r.sent.system[0].text,'the text does not depend on whether a table is used');
-  assert.match(RI.TABLES_TEXT,/for texts, the records that have any/);assert.match(RI.TABLES_TEXT,/discovery\.watchlist keeps its own order/);for(const k of ['columns','same','tables','"-"','sharedNote'])assert.ok(RI.TABLES_TEXT.includes(k),k);
+  assert.match(RI.TABLES_TEXT,/for texts, the records that have any/);assert.match(RI.TABLES_TEXT,/discovery\.watchlist and tradingCosts keep their own order/);for(const k of ['columns','same','tables','"-"','sharedNote'])assert.ok(RI.TABLES_TEXT.includes(k),k);
 });
 test('a stored Claude context replayed on an OpenAI model is sent with its rows and no tables text',async()=>{
   const s=shaped(saver.compact(account(8,16,12)),CLAUDE,{limit:20000}).context;assert.ok(CT.isTable(s.universe));const r=await ask('openai',s,answer('990001'),{validation:{positionMemory:null}});
@@ -83,11 +83,21 @@ test('the Claude dry run: tables are sent, while its tools read rows, and the re
   await a.dryRun('review',{model:CLAUDE});const row=JSON.parse(db.prepare('SELECT payload FROM dry_runs').get().payload);
   assert.ok(CT.isTable(sent[0].context.quotes)&&CT.isTable(sent[0].context.universe));assert.ok(Array.isArray(desk.universe)&&Array.isArray(desk.quotes)&&desk.universe.length===50);
   assert.match(row.review.instructions.version,/ tables$/);assert.ok(row.review.size.steps.some(x=>x.kind===TABLED));
-  await a.dryRun('review',{model:GPT}).catch(()=>{});for(const p of sent.slice(1))assert.equal(RC.untabled(p.context),p.context,'OpenAI: no tables');
+  // A smaller account for OpenAI, which fits its limit: a request is sent.
+  const fits=account(8,16,8);a.assembleReviewContext=async()=>({context:fits});sent.length=0;await a.dryRun('review',{model:GPT});
+  assert.ok(sent.length>=1,'a request was sent');for(const p of sent){assert.equal(p.context.universe.length,16);assert.equal(RC.untabled(p.context),p.context,'OpenAI: no tables');}
+});
+test('a review on Claude records the tables text that was sent, also when the reply names a dated model id',async()=>{
+  const {Automation}=require('../electron/automation.cjs'),{PaperEngine}=require('../electron/paper-engine.cjs');
+  for(const [model,reply,want] of [[CLAUDE.openaiModel,CLAUDE.openaiModel,true],[CLAUDE.openaiModel,CLAUDE.openaiModel+'-20261221',true],[GPT.openaiModel,GPT.openaiModel,false]]){
+    const db=new DatabaseSync(':memory:');const paper=new PaperEngine(db,[{symbol:'990001',name:'F',price:50000}],()=>[{symbol:'990001',price:50000,sequence:1,timestamp:Date.now(),volume:10,stale:false}]);let asked=0;
+    const a=new Automation(db,paper,{request:async()=>{asked++;return {provider:'openai',vendor:model===GPT.openaiModel?'openai':'anthropic',model:reply,decision:{action:'Hold',symbol:'',quantity:0,explanation:'x'}};}},()=>{});
+    a.providerStatus={aiConnected:true,openaiConnected:true,anthropicConnected:true};a.notify=()=>{};a.claudeTradingRefusal=()=>null;a.reviewDryRunMissing=()=>false;a.config={...a.config,provider:'openai',openaiModel:model,reasoningEffort:'medium',skipUnchanged:false,anthropicUnlimitedCalls:true,anthropicUnlimitedBudget:true};
+    try{await a.review('User request');assert.equal(asked,1);const r=JSON.parse(db.prepare('SELECT payload FROM reviews').get().payload);assert.equal(r.model,reply);assert.equal(/ tables$/.test(r.instructions.version),want,reply);}finally{db.close();}}
 });
 test('the tables text is part of every Claude version and fingerprint; the others are unchanged',()=>{
-  const ctx={environment:'kis',extendedSessions:[]};assert.deepEqual([{},{orders:true},{short:true},{orders:true,short:true}].map(o=>RI.fingerprint(undefined,{...o,tables:true})),['a0f6c85d3b4bdfdf','854f02cd53b85e19','37804fb4fd3be8ee','99717784210abf3a']);
-  assert.equal(RI.fingerprint(),'1004c642ceabd60d');assert.equal(RI.record(ctx).version,RI.INSTRUCTIONS_VERSION);assert.deepEqual(RI.record(ctx,undefined,{tables:true}),{version:RI.INSTRUCTIONS_VERSION+' tables',fingerprint:'a0f6c85d3b4bdfdf',parts:[]});
+  const ctx={environment:'kis',extendedSessions:[]};assert.deepEqual([{},{orders:true},{short:true},{orders:true,short:true}].map(o=>RI.fingerprint(undefined,{...o,tables:true})),['ce67c27a744c2dd4','22fc170848593fe4','303e9b09dec9340b','7230a83f00bfec6d']);
+  assert.equal(RI.fingerprint(),'1004c642ceabd60d');assert.equal(RI.record(ctx).version,RI.INSTRUCTIONS_VERSION);assert.deepEqual(RI.record(ctx,undefined,{tables:true}),{version:RI.INSTRUCTIONS_VERSION+' tables',fingerprint:'ce67c27a744c2dd4',parts:[]});
 });
 test('tables come before anything is shortened: a request they bring within the target loses nothing',()=>{
   const c=saver.compact(account(14,30,18)),s=shaped(c);assert.ok(s.steps.length);assert.deepEqual([...new Set(s.steps.map(x=>x.kind))],[TABLED]);same(RC.untabled(s.context),c);assert.equal('detailAvailable' in s.context,false);

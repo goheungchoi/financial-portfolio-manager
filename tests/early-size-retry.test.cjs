@@ -92,3 +92,30 @@ test('time alone is no reason for an early retry',()=>{
   assert.equal(SR.earlyVerdict({at:now,exact:'a'},{exact:'a'},{retry:true,why:'31 minutes since'}).retry,false);
   assert.equal(SR.earlyVerdict({at:now,exact:'a'},{exact:'a'},{retry:true,why:'x',kinds:['price']}).retry,true);
 });
+
+// Round 3 (2027-01-02), F1: only the AI's own review gets an early retry.
+test('another decision maker or trading model ends the waiting early retry; the next review comes as scheduled',async()=>{
+  for(const back of [false,true]){const {db,a,calls}=fixture();try{const t=await fail(a);assert.equal(a.nextReviewAt(),t+10*MIN);
+    a.configure({provider:'local'});if(back)a.configure({provider:'openai'});a.change();tooLarge=false;
+    assert.equal(a.earlyRetryAt(),null);assert.equal(a.nextReviewAt(),t+120*MIN);for(const m of [10,11,40,119])await at(a,t+m*MIN);assert.equal(a.reviewsSeen,0);assert.equal(calls.length,0);
+    await at(a,t+120*MIN);assert.equal(a.reviewsSeen,1);}finally{db.close();}}
+  {const {db,a}=fixture();try{const t=await fail(a);a.configure({openaiModel:a.config.openaiModel==='gpt-6-luna'?'gpt-6-sol':'gpt-6-luna'});assert.equal(a.nextReviewAt(),t+120*MIN);}finally{db.close();}}
+  {const {db,a}=fixture();try{const t=await fail(a);a.configure({guidelines:'Invented'});assert.equal(a.nextReviewAt(),t+10*MIN,'another setting keeps it');}finally{db.close();}}
+  // Changed while the failing review still ran: the failure belongs to the earlier choice.
+  {const {db,a}=fixture();try{const real=RC.shape;RC.shape=(...x)=>{a.config={...a.config,provider:'local'};return real(...x);};await assert.rejects(a.review('Scheduled review'));assert.match(a.lastError,/^CONTEXT_/);assert.equal(a.failedInput.unsent,false);}finally{db.close();}}
+});
+
+test('an early retry that fails after a decision counts, also when no AI request was sent',async()=>{
+  const {db,a,calls,titles}=fixture();try{const t=await fail(a);a.change();const build=a.assembleReviewContext.bind(a);a.assembleReviewContext=async x=>{const r=await build(x);a.config.provider='local';return r;};
+    const log=a.log.bind(a);a.log=(id,who,title,body)=>{if(title==='Decision')throw new Error('INVENTED');return log(id,who,title,body);};
+    await at(a,t+10*MIN);assert.equal(a.reviewsSeen,1);assert.equal(calls.length,0);assert.equal(titles('Review failed').length,2);assert.doesNotMatch(titles('Review failed').at(-1)[1],/nothing was sent/);
+    assert.equal(a.guardrails.failureStreak,2);assert.equal(a.lastStart,t+10*MIN);}finally{db.close();}});
+
+// F2: past the 30-minute backstop a late retry still compares what can change a decision.
+test('an early retry delayed past 30 minutes runs for a price move and is skipped when nothing moved',async()=>{
+  for(const moved of [true,false]){const {db,a,calls,titles}=fixture();try{const t=await fail(a),f=a.failedInput;
+    // The failed review held one share at 100; the price is now 105 or still 100. The inputs' hash does not show it.
+    const RG=require('../electron/review-gate.cjs'),state=RG.decisionState;const row=price=>s=>({...s,positions:{...s.positions,'990001':1},quotes:{...s.quotes,'990001':{price,stale:false}}});
+    f.state=row(100)(f.state);RG.decisionState=c=>row(moved?105:100)(state(c));tooLarge=false;a.deferForPendingOrder=(x=Date.now())=>x<t+40*MIN?{orders:[{id:'o1',side:'Buy',quantity:1,symbol:'990001',status:'Accepted'}],until:t+40*MIN}:null;
+    try{await at(a,t+10*MIN);assert.equal(a.reviewsSeen,0);await at(a,t+40*MIN);}finally{RG.decisionState=state;}
+    assert.equal(a.reviewsSeen,1);assert.equal(calls.length,moved?1:0);assert.equal(titles('Early retry · nothing to do').length,moved?0:1);}finally{db.close();}}});

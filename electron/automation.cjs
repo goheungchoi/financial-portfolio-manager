@@ -263,7 +263,9 @@ class Automation {
     const switchesChanged=next.conditionalAutoSubmit!==this.config.conditionalAutoSubmit||next.autoSubmit!==this.config.autoSubmit;
     // New Claude models M3: another model for any agent, or Start, ends the holds (one more try each).
     const endHolds=value.enabled===true||JSON.stringify(require('./agent-models.cjs').agentModels(next))!==JSON.stringify(require('./agent-models.cjs').agentModels(this.config));
-    this.config=next;this.revision=(this.revision??0)+1;this.saveConfig();if(endHolds)this.clearModelHolds();this.savedAt=Date.now();if(Object.hasOwn(value,'enabled')&&!next.enabled)this.sessionArmed=false;
+    // Another decision maker or trading model ends a waiting early retry (size-retry.cjs): it belongs to the review that failed.
+    const maker=this.tradingMaker();this.config=next;if(this.failedInput&&this.tradingMaker()!==maker)this.failedInput.unsent=false;
+    this.revision=(this.revision??0)+1;this.saveConfig();if(endHolds)this.clearModelHolds();this.savedAt=Date.now();if(Object.hasOwn(value,'enabled')&&!next.enabled)this.sessionArmed=false;
     // Orders while stopped, B-3: a switch saved while auto trading runs is the last running value.
     if(switchesChanged)this.refreshWatchRecord();
     // Claude trading D-3 (D-0 note section 8; review C): the switch to Claude makes the first review wait for your press;
@@ -370,9 +372,11 @@ class Automation {
   nextReviewAt(){if(!this.config.enabled||!this.sessionArmed)return null;this.restoreClock();const next=this.reviewTimeFrom({base:this.scheduleBase(),lastRun:this.lastRun,reviewStart:this.reviewStart});return this.earlyRetryStart(next)??next;}
   // The interval the tick measures against now.
   intervalMs(){return this.reviewInterval.get(this.watchScope(),this.config,{lastStart:this.reviewStart}).minutes*60000*this.slowFactor();}
+  // Who decides the trading reviews: the decision maker and, for the AI, its model.
+  tradingMaker(){return `${this.config.provider}|${this.agentModel('trading').openaiModel}`;}
   // When the early retry after a size failure may start (size-retry.cjs), or null: not before a wait of the trading model's
-  // provider or the format backoff ends, and none when the scheduled review comes first.
-  earlyRetryAt(){const f=this.failedInput,scope=this.watchScope();if(f?.scope!==scope||!f.unsent||f.earlyTried||this.emergencyState().active)return null;
+  // provider or the format backoff ends, none when the scheduled review comes first, and none unless the AI decides.
+  earlyRetryAt(){const f=this.failedInput,scope=this.watchScope();if(f?.scope!==scope||!f.unsent||f.earlyTried||require('./ai-models.cjs').decisionMaker(this.config)!=='ai'||this.emergencyState().active)return null;
     const interval=this.intervalMs(),at=Math.max(require('./size-retry.cjs').earlyRetryAt(f,{interval,last:this.lastEarlyRetry?.scope===scope?this.lastEarlyRetry.at:0}),this.reviewBackoff().until??0,this.providerWaitFor(this.agentModel('trading').openaiModel)||0);
     return at<this.scheduleBase()+interval?at:null;}
   // The same for Home: the time the tick really starts it (open markets, the order wait), or null when next comes first.
@@ -1620,13 +1624,13 @@ class Automation {
       // changed (electron/size-retry.cjs); the skip is logged once per failure and every retry says what allowed it.
       const failed=this.failedInput?.scope===watchScope?this.failedInput:null;const inputState=require('./review-gate.cjs').decisionState(context);
       const eventKeys=require('./size-retry.cjs').eventKeys(entryEvidence);
-      if(failed){let verdict=require('./size-retry.cjs').retryAfterSizeFailure(failed,{trigger,evidence:entryEvidence,emergency:emergency.active,version:this.appVersion(),state:inputState,events:this.newsEvents.list(300),config:this.config});if(early)verdict=require('./size-retry.cjs').earlyVerdict(failed,hash,verdict);
+      if(failed){let verdict=require('./size-retry.cjs').retryAfterSizeFailure(failed,{trigger,evidence:entryEvidence,emergency:emergency.active,version:this.appVersion(),state:inputState,events:this.newsEvents.list(300),config:this.config,backstop:!early});if(early)verdict=require('./size-retry.cjs').earlyVerdict(failed,hash,verdict);
         if(!verdict.retry&&early)return earlySkip(verdict.why+'.');
         if(!verdict.retry){gateLog(false,{failedInputs:true});skippedAt();failed.skipped=(failed.skipped??0)+1;failed.eventKeys=[...new Set([...(failed.eventKeys??[]),...eventKeys])];this.restoreEvents(watchScope,entryEvidence);
           if(failed.skipped===1)this.log(id,'System','Review skipped · same inputs as a failed review',`The review at ${new Date(failed.at).toLocaleTimeString('en-GB',{timeZone:'Asia/Seoul'})} KST failed (${failed.code}) and ${verdict.why.replace(/^nothing/,'nothing')}. No AI call was made. A fill, an order change, a lost stop loss, a risk limit, a filing, a price move past the review gate's limits, a newly reached price level or met agent trigger, an app update, your own request or an emergency tries again; so does a 30-minute backstop. Later skips for this failure are not logged.`);
           return {skipped:true,id};}
         this.log(id,'System','Retrying after a size failure',`${failed.code} at ${new Date(failed.at).toLocaleTimeString('en-GB',{timeZone:'Asia/Seoul'})} KST${failed.skipped?` (${failed.skipped} checks skipped since)`:''}; retried because: ${verdict.why}.`);}
-      this.pendingInput={...hash,cash:require('./review-context.cjs').cashOf(context),scope:watchScope,state:inputState,version:this.appVersion(),seen:this.newsEvents.list(300).map(require('./review-gate.cjs').newsKey),eventKeys:[...new Set([...(failed?.eventKeys??[]),...eventKeys])]};
+      this.pendingInput={...hash,maker:this.tradingMaker(),cash:require('./review-context.cjs').cashOf(context),scope:watchScope,state:inputState,version:this.appVersion(),seen:this.newsEvents.list(300).map(require('./review-gate.cjs').newsKey),eventKeys:[...new Set([...(failed?.eventKeys??[]),...eventKeys])]};
       // Routine reviews focus on what changed (setting routineReviews 'focused'); broad ones compare every strategy. The
       // comparison with the last decision is made here whatever the review gate's mode (audit 2026-11-04, Stage 4).
       if(this.config.routineReviews==='focused'&&!externalDecision)try{const RG=require('./review-gate.cjs');const base=this.reviewGate.baseline(watchScope);
@@ -1697,7 +1701,8 @@ class Automation {
       {const PG=require('./plan-gap.cjs');const missing=PG.missingVerdicts(context,result.decision);const issues=PG.verdictIssues(context,result.decision,{earlier:this.verdictsToday()});if(missing.length||issues.length)this.log(id,'System','Plan verdicts incomplete',[missing.length?`No verdict on ${missing.join(', ')}.`:'',...issues].filter(Boolean).join(' '));}
       if(result.decision.scoutBrief){const {scoutBrief,...decision}=result.decision;result={...result,decision};if(context.scoutBrief){const value=this.briefScout(watchScope,scoutBrief,id);this.log(id,'Tool','Scout brief',JSON.stringify({brief:scoutBrief,result:value}));}}
       const contextEvidence={guidelines:this.config.guidelines,environment:context.environment,marketSession:context.marketSession??null,quote:context.quotes.find(q=>q.symbol===result.decision.symbol)??null,position:context.positions?.[result.decision.symbol]??null,emergency:context.emergency.active,reviewedLessons:context.reviewedLessons,lessonIds};
-      const recorded={model:result.model??null,contextEvidence,id,timestamp:Date.now(),scope:this.config.scope,account:this.accountTag(),trigger,provider:require('./decision-names.cjs').decisionMakerOf(result.provider),...(require('./decision-names.cjs').isAi(result.provider)?(v=>v?{vendor:v}:{})(['openai','anthropic'].includes(result.vendor)?result.vendor:require('./decision-names.cjs').vendorOfModel(result.model)):{}),...(require('./decision-names.cjs').isAi(result.provider)?{instructions:require('./ai-client.cjs').instructions(context,undefined,{tables:require('./ai-models.cjs').contextTables(result.model)})}:{}),...(context.reviewScope?{reviewScope:context.reviewScope.kind}:{}),alerts:this.alertTag(),...reviewSymbols(context,result.decision),decision:result.decision,proposalId:null,orderId:null,usage:result.usage??null,research:result.metrics??null,...((u=>u?{formulaUse:u}:{})((()=>{try{return formulaUse?.summary(result.decision)??null;}catch{return null;}})()))};
+      // The tables text goes by the model the request was sent to, as when it was shaped: a reply may name a dated id.
+      const recorded={model:result.model??null,contextEvidence,id,timestamp:Date.now(),scope:this.config.scope,account:this.accountTag(),trigger,provider:require('./decision-names.cjs').decisionMakerOf(result.provider),...(require('./decision-names.cjs').isAi(result.provider)?(v=>v?{vendor:v}:{})(['openai','anthropic'].includes(result.vendor)?result.vendor:require('./decision-names.cjs').vendorOfModel(result.model)):{}),...(require('./decision-names.cjs').isAi(result.provider)?{instructions:require('./ai-client.cjs').instructions(context,undefined,{tables:require('./ai-models.cjs').contextTables(this.agentModel('trading'))})}:{}),...(context.reviewScope?{reviewScope:context.reviewScope.kind}:{}),alerts:this.alertTag(),...reviewSymbols(context,result.decision),decision:result.decision,proposalId:null,orderId:null,usage:result.usage??null,research:result.metrics??null,...((u=>u?{formulaUse:u}:{})((()=>{try{return formulaUse?.summary(result.decision)??null;}catch{return null;}})()))};
       this.db.prepare('INSERT INTO reviews VALUES(?,?)').run(id,JSON.stringify(recorded));
       // A completed review answers the watchlist alert trial's open alerts on the symbols it assessed.
       if(this.trialRunning())try{this.alertTrial.answered({reviewId:id,assessed:recorded.assessed??[]});}catch{}
@@ -1738,7 +1743,7 @@ class Automation {
       // D-3: the first completed review on Claude ends the wait; automatic reviews continue.
       if(this.vendorOf(this.agentModel('trading').openaiModel)==='anthropic'&&this.claudeFirstReview()?.state==='pending'){const fr=this.claudeFirstReview();this.setClaudeFirstReview({...fr,state:'done',doneAt:Date.now()});this.claudeFirstShown=false;this.log(randomUUID(),'System','First Claude review completed',`Automatic reviews on ${require('./ai-models.cjs').displayName(this.agentModel('trading').openaiModel)} continue at your interval.`);}
       this.noteReviewOutcome(null);this.lastRun=Date.now();this.lastStart=startedAt;this.reviewStart=startedAt;this.lastSuccess=this.lastRun;this.guardrails.succeeded();this.lastError=null;this.failedInput=null;this.eventHold=null;this.lastErrorDetail=null;{const base=this.tradedBaselineQuotes(context.quotes);this.lastPrices=new Map(base.map(row=>[row.symbol,row.price]));this.watches.rebase(watchScope,base);this.tradedBaselines=new Map(this.reviewTraded??[]);}this.lastWatchScope=watchScope;this.log(id,'System','Review completed',result.usage?JSON.stringify(result.usage):'No provider tokens used.');if(result.metrics)this.log(id,'System','Research metrics',JSON.stringify(result.metrics));return review;
-    }catch(error){const failedAt=Date.now(),freeRetry=Boolean(early&&!sent);if(freeRetry)Object.assign(this,early);else{this.lastRun=failedAt;this.lastStart=failedAt;this.reviewStart=startedAt;}
+    }catch(error){const failedAt=Date.now(),freeRetry=Boolean(early&&!sent&&!decided);if(freeRetry)Object.assign(this,early);else{this.lastRun=failedAt;this.lastStart=failedAt;this.reviewStart=startedAt;}
       // The second dry-run check is a gate, as the first is: not a failed review (no "Review failed", no failure count). The
       // attempt still counts for the timing above, since it read the account.
       if(error?.reviewGate){if(entryEvidence){this.restoreEvents(watchScope,entryEvidence);this.holdEvents(watchScope,require('./size-retry.cjs').eventKeys(entryEvidence),Date.now()+EVENT_RETRY_MS);}throw new Error(error.message);}
@@ -1763,7 +1768,7 @@ class Automation {
       const sizeFailed=require('./ai-errors.cjs').SIZE_CODES.includes(this.lastError)&&this.pendingInput;
       // unsent: refused before any request, so trying again costs nothing if it is refused again; only such a failure gets an
       // early retry. An early retry refused again keeps the first failure: its time and the inputs later reviews compare with.
-      if(sizeFailed&&!freeRetry)this.failedInput={...this.pendingInput,code:this.lastError,at:Date.now(),unsent:error?.unsent===true};
+      if(sizeFailed&&!freeRetry)this.failedInput={...this.pendingInput,code:this.lastError,at:Date.now(),unsent:error?.unsent===true&&this.pendingInput.maker===this.tradingMaker()};
       if(freeRetry)this.lastErrorDetail=(this.lastErrorDetail??'')+' This was the early retry; nothing was sent, the schedule is unchanged and it does not count as another failed review in a row.';
       // A review that reached no decision does not use up its one-off events (levels, agent triggers, filings). After a
       // size failure they are held until it clears; after any other failure, for EVENT_RETRY_MS, so a failing provider
